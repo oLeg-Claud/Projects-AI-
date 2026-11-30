@@ -545,17 +545,21 @@ public sealed class MainWindowViewModelTests
 
         var tools = new List<ITool>();
         var docDocks = new List<IDocumentDock>();
-        var documents = new List<IDocument>();
 
-        void Walk(IDockable node)
+
+        void Walk(IDockable node, IDock? parent = null)
         {
             if (node is IDocumentDock dd) docDocks.Add(dd);
-            if (node is IDocument doc) documents.Add(doc);
-            if (node is ITool tool) tools.Add(tool);
+            if (node is IDocument)
+            {
+                // Dock tools also implement IDocument. Verify their role and containing dock.
+                tools.Add(Assert.IsAssignableFrom<ITool>(node));
+                Assert.IsAssignableFrom<IToolDock>(parent);
+            }
             if (node is IDock dock && dock.VisibleDockables is not null)
             {
                 foreach (IDockable child in dock.VisibleDockables)
-                    Walk(child);
+                    Walk(child, dock);
             }
         }
 
@@ -563,7 +567,6 @@ public sealed class MainWindowViewModelTests
 
         Assert.Equal(8, tools.Count);
         Assert.Empty(docDocks);
-        Assert.Empty(documents);
 
         // Legacy saved layout with DocumentDock kind must restore cleanly as ToolDock
         var legacyDto = new DockNodeDto
@@ -593,14 +596,14 @@ public sealed class MainWindowViewModelTests
         IRootDock? migrated = factory.RestoreLayout(legacyDto);
         Assert.NotNull(migrated);
 
+        var rootPanelIds = tools.Select(t => t.Id).OrderBy(id => id).ToArray();
         tools.Clear();
         docDocks.Clear();
-        documents.Clear();
         Walk(migrated!);
+        Assert.Equal(rootPanelIds, tools.Select(t => t.Id).OrderBy(id => id));
 
         Assert.Equal(8, tools.Count);
         Assert.Empty(docDocks);
-        Assert.Empty(documents);
     }
 
     [Fact]
