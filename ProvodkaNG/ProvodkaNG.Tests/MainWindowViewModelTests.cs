@@ -1,6 +1,9 @@
+using Dock.Model.Controls;
+using Dock.Model.Core;
 using ProvodkaNG.Core;
 using ProvodkaNG.Core.Models;
 using ProvodkaNG.Core.Native;
+using ProvodkaNG.Desktop.Docking;
 using ProvodkaNG.Desktop.Services;
 using ProvodkaNG.Desktop.ViewModels;
 using Xunit;
@@ -395,11 +398,135 @@ public sealed class MainWindowViewModelTests
             Assert.Equal(AppThemeMode.NightShift, vmNight.ThemeMode);
             Assert.True(vmNight.IsNightThemeSelected);
             Assert.True(vmNight.IsDarkTheme);
+            Assert.Equal(DockVisualTheme.Fluent, vmNight.DockTheme);
+            Assert.True(vmNight.IsFluentDockThemeSelected);
             Assert.Equal(DspFrameFormat.StdRetr, vmNight.SelectedFormat.Format);
         }
         finally
         {
             if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    [Fact]
+    public void DockThemeMenu_SwitchesAndPersistsFluentSimpleAndBrowser()
+    {
+        string tempPath = Path.Combine(Path.GetTempPath(), $"provodka_dock_theme_{Guid.NewGuid():N}.json");
+        try
+        {
+            var raised = new List<DockVisualTheme>();
+            using (var vm1 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath))
+            {
+                vm1.DockThemeChanged += (_, theme) => raised.Add(theme);
+
+                Assert.Equal(DockVisualTheme.Fluent, vm1.DockTheme);
+                Assert.True(vm1.IsFluentDockThemeSelected);
+                Assert.False(vm1.IsSimpleDockThemeSelected);
+                Assert.False(vm1.IsBrowserDockThemeSelected);
+
+                vm1.IsSimpleDockThemeSelected = true;
+                Assert.Equal(DockVisualTheme.Simple, vm1.DockTheme);
+                Assert.False(vm1.IsFluentDockThemeSelected);
+                Assert.True(vm1.IsSimpleDockThemeSelected);
+                Assert.False(vm1.IsBrowserDockThemeSelected);
+
+                vm1.IsBrowserDockThemeSelected = true;
+                Assert.Equal(DockVisualTheme.Browser, vm1.DockTheme);
+                Assert.False(vm1.IsFluentDockThemeSelected);
+                Assert.False(vm1.IsSimpleDockThemeSelected);
+                Assert.True(vm1.IsBrowserDockThemeSelected);
+            }
+
+            Assert.Equal(new[] { DockVisualTheme.Simple, DockVisualTheme.Browser }, raised);
+
+            // Reload -> restores Browser theme
+            using (var vm2 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath))
+            {
+                Assert.Equal(DockVisualTheme.Browser, vm2.DockTheme);
+                Assert.True(vm2.IsBrowserDockThemeSelected);
+                Assert.False(vm2.IsFluentDockThemeSelected);
+                Assert.False(vm2.IsSimpleDockThemeSelected);
+
+                vm2.SetDockTheme(DockVisualTheme.Simple);
+            }
+
+            // Reload -> restores Simple theme
+            using var vm3 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath);
+
+            Assert.Equal(DockVisualTheme.Simple, vm3.DockTheme);
+            Assert.True(vm3.IsSimpleDockThemeSelected);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    [Fact]
+    public void FloatingUsoPanel_CollapsesLeftDockAndRemainingDocksFillSpace()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            autoStart: false);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
+        Assert.False(mainSplit.IsCollapsable);
+
+        var leftDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
+        Assert.True(leftDock.IsCollapsable);
+
+        IDockable usoTool = Assert.Single(leftDock.VisibleDockables!);
+        Assert.Equal("UsoControlTool", usoTool.Id);
+
+        // SplitToWindow/FloatDockable calls RemoveDockable(dockable, collapse: true)
+        factory.RemoveDockable(usoTool, collapse: true);
+
+        // LeftToolDock must collapse and its adjacent splitter must be removed
+        Assert.DoesNotContain(leftDock, mainSplit.VisibleDockables!);
+        var remainingDocks = mainSplit.VisibleDockables!
+            .Where(d => d is IDock && d is not IProportionalDockSplitter)
+            .Cast<IDock>()
+            .ToList();
+        var remainingSplitters = mainSplit.VisibleDockables!
+            .OfType<IProportionalDockSplitter>()
+            .ToList();
+
+        Assert.Equal(2, remainingDocks.Count);
+        Assert.Single(remainingSplitters);
+
+        double totalProportion = remainingDocks.Sum(d => d.Proportion);
+        Assert.InRange(totalProportion, 0.999, 1.001);
+
+        // Restored layouts must keep inner docks collapsable so floating always frees space
+        DockNodeDto? snapshot = factory.CaptureLayout(root);
+        IRootDock? restored = factory.RestoreLayout(snapshot);
+        Assert.NotNull(restored);
+        var restoredMain = Assert.IsAssignableFrom<IProportionalDock>(restored!.VisibleDockables![0]);
+        Assert.False(restoredMain.IsCollapsable);
+        foreach (IDock inner in restoredMain.VisibleDockables!.OfType<IDock>().Where(d => d is not IProportionalDockSplitter))
+        {
+            Assert.True(inner.IsCollapsable);
         }
     }
 }

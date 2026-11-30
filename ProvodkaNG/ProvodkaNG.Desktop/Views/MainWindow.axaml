@@ -69,6 +69,19 @@
 
         <MenuItem Header="_Вид">
           <MenuItem Header="_Тема">
+            <MenuItem Header="Fluent"
+                      ToggleType="Radio"
+                      GroupName="DockVisualTheme"
+                      IsChecked="{Binding IsFluentDockThemeSelected, Mode=TwoWay}" />
+            <MenuItem Header="Simple"
+                      ToggleType="Radio"
+                      GroupName="DockVisualTheme"
+                      IsChecked="{Binding IsSimpleDockThemeSelected, Mode=TwoWay}" />
+            <MenuItem Header="Browser"
+                      ToggleType="Radio"
+                      GroupName="DockVisualTheme"
+                      IsChecked="{Binding IsBrowserDockThemeSelected, Mode=TwoWay}" />
+            <Separator />
             <MenuItem Header="Ночная вахта"
                       ToggleType="Radio"
                       GroupName="AppThemeMode"

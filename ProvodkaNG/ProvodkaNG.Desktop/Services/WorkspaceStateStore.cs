@@ -25,6 +25,7 @@ public sealed class AppSettingsDto
 {
     public bool IsDarkTheme { get; set; } = true;
     public string? ThemeMode { get; set; }
+    public string? DockTheme { get; set; }
     public int FormatId { get; set; } = 1;
     public int GainIndex { get; set; } = 2;
     public double CarrierFreqHz { get; set; } = 5.0;

@@ -80,6 +80,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool _disposed;
 
     public event EventHandler<AppThemeMode>? ThemeModeChanged;
+    public event EventHandler<DockVisualTheme>? DockThemeChanged;
 
     public Func<Task<string?>>? PickSmpFileAsync { get; set; }
     public Func<WindowPlacementDto?>? CaptureWindowPlacement { get; set; }
@@ -151,8 +152,39 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     // --- Theme & Auto-USO32 Status ---
     [ObservableProperty] private AppThemeMode _themeMode = AppThemeMode.NightShift;
+    [ObservableProperty] private DockVisualTheme _dockTheme = DockVisualTheme.Fluent;
     [ObservableProperty] private bool _isDarkTheme = true;
     [ObservableProperty] private string _themeButtonText = "Ночная вахта";
+
+    public bool IsFluentDockThemeSelected
+    {
+        get => DockTheme == DockVisualTheme.Fluent;
+        set
+        {
+            if (value)
+                SetDockTheme(DockVisualTheme.Fluent);
+        }
+    }
+
+    public bool IsSimpleDockThemeSelected
+    {
+        get => DockTheme == DockVisualTheme.Simple;
+        set
+        {
+            if (value)
+                SetDockTheme(DockVisualTheme.Simple);
+        }
+    }
+
+    public bool IsBrowserDockThemeSelected
+    {
+        get => DockTheme == DockVisualTheme.Browser;
+        set
+        {
+            if (value)
+                SetDockTheme(DockVisualTheme.Browser);
+        }
+    }
 
     public bool IsNightThemeSelected
     {
@@ -466,6 +498,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         SaveSettingsIfReady();
     }
 
+    public void SetDockTheme(DockVisualTheme theme)
+    {
+        DockTheme = theme;
+        NotifyDockThemeSelectionFlags();
+        DockThemeChanged?.Invoke(this, theme);
+        SaveSettingsIfReady();
+    }
+
+    [RelayCommand]
+    private void SelectDockTheme(string? themeName)
+    {
+        DockVisualTheme parsed = AppThemeResolver.ParseDockTheme(themeName);
+        SetDockTheme(parsed);
+    }
+
     public void UpdateSystemTheme(bool systemIsDark)
     {
         _systemIsDark = systemIsDark;
@@ -508,6 +555,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsSystemThemeSelected));
     }
 
+    private void NotifyDockThemeSelectionFlags()
+    {
+        OnPropertyChanged(nameof(IsFluentDockThemeSelected));
+        OnPropertyChanged(nameof(IsSimpleDockThemeSelected));
+        OnPropertyChanged(nameof(IsBrowserDockThemeSelected));
+    }
+
     [RelayCommand]
     private void ResetDockLayout()
     {
@@ -544,6 +598,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             {
                 IsDarkTheme = IsDarkTheme,
                 ThemeMode = AppThemeResolver.ToStoredString(ThemeMode),
+                DockTheme = AppThemeResolver.ToStoredString(DockTheme),
                 FormatId = (int)(SelectedFormat?.Format ?? DspFrameFormat.StdGk),
                 GainIndex = GainIndex,
                 CarrierFreqHz = CarrierFreqHz,
@@ -575,8 +630,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
 
         ThemeMode = AppThemeResolver.ParseStored(s.ThemeMode, s.IsDarkTheme);
+        DockTheme = AppThemeResolver.ParseDockTheme(s.DockTheme);
         ApplyEffectiveThemePresentation();
         NotifyThemeSelectionFlags();
+        NotifyDockThemeSelectionFlags();
 
         FormatOption? fmt = FormatOptions.FirstOrDefault(f => (int)f.Format == s.FormatId);
         if (fmt is not null)

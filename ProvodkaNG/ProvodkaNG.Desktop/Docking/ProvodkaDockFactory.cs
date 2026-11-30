@@ -46,6 +46,17 @@ public sealed class ProvodkaDockFactory : Factory
         base.InitLayout(layout);
     }
 
+    public override void CollapseDock(IDock dock)
+    {
+        IProportionalDock? ownerProportional = dock.Owner as IProportionalDock;
+        base.CollapseDock(dock);
+
+        if (ownerProportional is not null)
+        {
+            NormalizeSiblingProportions(ownerProportional);
+        }
+    }
+
     public override IRootDock CreateLayout()
     {
         Dictionary<string, IDockable> pool = CreateAllPanels();
@@ -55,7 +66,7 @@ public sealed class ProvodkaDockFactory : Factory
             Id = "LeftToolDock",
             Proportion = 0.21,
             Alignment = Alignment.Left,
-            IsCollapsable = false,
+            IsCollapsable = true,
             ActiveDockable = pool["UsoControlTool"],
             VisibleDockables = CreateList<IDockable>(pool["UsoControlTool"])
         };
@@ -64,7 +75,7 @@ public sealed class ProvodkaDockFactory : Factory
         {
             Id = "OscilloscopeDock",
             Proportion = 0.36,
-            IsCollapsable = false,
+            IsCollapsable = true,
             CanCreateDocument = false,
             ActiveDockable = pool["OscilloscopeDoc"],
             VisibleDockables = CreateList<IDockable>(pool["OscilloscopeDoc"])
@@ -74,7 +85,7 @@ public sealed class ProvodkaDockFactory : Factory
         {
             Id = "SpectrumDock",
             Proportion = 0.36,
-            IsCollapsable = false,
+            IsCollapsable = true,
             CanCreateDocument = false,
             ActiveDockable = pool["SpectrumDoc"],
             VisibleDockables = CreateList<IDockable>(pool["SpectrumDoc"])
@@ -84,7 +95,7 @@ public sealed class ProvodkaDockFactory : Factory
         {
             Id = "SyncCorrelationDock",
             Proportion = 0.32,
-            IsCollapsable = false,
+            IsCollapsable = true,
             CanCreateDocument = false,
             ActiveDockable = pool["SyncCorrelationDoc"],
             VisibleDockables = CreateList<IDockable>(pool["SyncCorrelationDoc"])
@@ -94,7 +105,7 @@ public sealed class ProvodkaDockFactory : Factory
         {
             Id = "CorrelationDock",
             Proportion = 0.32,
-            IsCollapsable = false,
+            IsCollapsable = true,
             CanCreateDocument = false,
             ActiveDockable = pool["CorrelationDoc"],
             VisibleDockables = CreateList<IDockable>(pool["CorrelationDoc"])
@@ -105,7 +116,7 @@ public sealed class ProvodkaDockFactory : Factory
             Id = "AnalyticsSplitDock",
             Proportion = 0.34,
             Orientation = Orientation.Horizontal,
-            IsCollapsable = false,
+            IsCollapsable = true,
             VisibleDockables = CreateList<IDockable>(
                 specDock,
                 new ProportionalDockSplitter(),
@@ -119,7 +130,7 @@ public sealed class ProvodkaDockFactory : Factory
             Id = "BottomToolDock",
             Proportion = 0.30,
             Alignment = Alignment.Bottom,
-            IsCollapsable = false,
+            IsCollapsable = true,
             ActiveDockable = pool["InclinometryTool"],
             VisibleDockables = CreateList<IDockable>(pool["InclinometryTool"], pool["VectorsTool"])
         };
@@ -129,7 +140,7 @@ public sealed class ProvodkaDockFactory : Factory
             Id = "CenterDock",
             Proportion = 0.56,
             Orientation = Orientation.Vertical,
-            IsCollapsable = false,
+            IsCollapsable = true,
             VisibleDockables = CreateList<IDockable>(
                 oscDock,
                 new ProportionalDockSplitter(),
@@ -143,7 +154,7 @@ public sealed class ProvodkaDockFactory : Factory
             Id = "RightToolDock",
             Proportion = 0.23,
             Alignment = Alignment.Right,
-            IsCollapsable = false,
+            IsCollapsable = true,
             ActiveDockable = pool["ToolfaceTool"],
             VisibleDockables = CreateList<IDockable>(pool["ToolfaceTool"])
         };
@@ -192,7 +203,7 @@ public sealed class ProvodkaDockFactory : Factory
             DocumentDock? firstDocDock = null;
             ToolDock? firstToolDock = null;
 
-            IDockable? built = BuildNode(savedTree, pool, usedIds, ref firstDocDock, ref firstToolDock);
+            IDockable? built = BuildNode(savedTree, pool, usedIds, ref firstDocDock, ref firstToolDock, isRootContent: true);
             if (built is null || usedIds.Count == 0)
                 return null;
 
@@ -378,7 +389,8 @@ public sealed class ProvodkaDockFactory : Factory
         Dictionary<string, IDockable> pool,
         HashSet<string> usedIds,
         ref DocumentDock? firstDocDock,
-        ref ToolDock? firstToolDock)
+        ref ToolDock? firstToolDock,
+        bool isRootContent = false)
     {
         switch (dto.Kind)
         {
@@ -390,7 +402,7 @@ public sealed class ProvodkaDockFactory : Factory
                 var builtChildren = new List<IDockable>();
                 foreach (DockNodeDto childDto in dto.Children)
                 {
-                    IDockable? child = BuildNode(childDto, pool, usedIds, ref firstDocDock, ref firstToolDock);
+                    IDockable? child = BuildNode(childDto, pool, usedIds, ref firstDocDock, ref firstToolDock, isRootContent: false);
                     if (child is not null)
                         builtChildren.Add(child);
                 }
@@ -411,7 +423,7 @@ public sealed class ProvodkaDockFactory : Factory
                     Orientation = string.Equals(dto.Orientation, "Vertical", StringComparison.OrdinalIgnoreCase)
                         ? Orientation.Vertical
                         : Orientation.Horizontal,
-                    IsCollapsable = false,
+                    IsCollapsable = !isRootContent,
                     VisibleDockables = withSplitters
                 };
                 if (IsValidProportion(dto.Proportion))
@@ -433,7 +445,7 @@ public sealed class ProvodkaDockFactory : Factory
                 {
                     Id = string.IsNullOrWhiteSpace(dto.Id) ? "ToolDock" : dto.Id,
                     Alignment = align,
-                    IsCollapsable = false,
+                    IsCollapsable = !isRootContent,
                     VisibleDockables = CreateList<IDockable>(items.ToArray()),
                     ActiveDockable = PickActive(items, dto.ActiveId)
                 };
@@ -452,7 +464,7 @@ public sealed class ProvodkaDockFactory : Factory
                 var docDock = new DocumentDock
                 {
                     Id = string.IsNullOrWhiteSpace(dto.Id) ? "DocumentDock" : dto.Id,
-                    IsCollapsable = false,
+                    IsCollapsable = !isRootContent,
                     CanCreateDocument = false,
                     VisibleDockables = CreateList<IDockable>(items.ToArray()),
                     ActiveDockable = PickActive(items, dto.ActiveId)
@@ -501,6 +513,57 @@ public sealed class ProvodkaDockFactory : Factory
             }
         }
         return items[0];
+    }
+
+    private static void NormalizeSiblingProportions(IProportionalDock proportionalDock)
+    {
+        if (proportionalDock.VisibleDockables is null || proportionalDock.VisibleDockables.Count == 0)
+            return;
+
+        var siblings = new List<IDock>();
+        foreach (IDockable child in proportionalDock.VisibleDockables)
+        {
+            if (child is IDock childDock && child is not IProportionalDockSplitter)
+            {
+                siblings.Add(childDock);
+            }
+        }
+
+        if (siblings.Count == 0)
+            return;
+
+        if (siblings.Count == 1)
+        {
+            siblings[0].Proportion = 1.0;
+            return;
+        }
+
+        double total = 0.0;
+        int validCount = 0;
+        foreach (IDock sibling in siblings)
+        {
+            if (IsValidProportion(sibling.Proportion))
+            {
+                total += sibling.Proportion;
+                validCount++;
+            }
+        }
+
+        if (validCount == siblings.Count && total > 0.0001)
+        {
+            foreach (IDock sibling in siblings)
+            {
+                sibling.Proportion = sibling.Proportion / total;
+            }
+        }
+        else
+        {
+            double equal = 1.0 / siblings.Count;
+            foreach (IDock sibling in siblings)
+            {
+                sibling.Proportion = equal;
+            }
+        }
     }
 
     private static double SanitizeProportion(double value)

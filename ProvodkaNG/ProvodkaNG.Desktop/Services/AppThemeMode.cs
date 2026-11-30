@@ -13,7 +13,17 @@ public enum AppThemeMode
 }
 
 /// <summary>
-/// Pure helper for theme mode serialization, legacy IsDarkTheme compatibility,
+/// Dock &amp; Avalonia visual theme styles exposed under "Вид → Тема".
+/// </summary>
+public enum DockVisualTheme
+{
+    Fluent = 0,
+    Simple = 1,
+    Browser = 2
+}
+
+/// <summary>
+/// Pure helper for theme mode &amp; Dock visual style serialization, legacy IsDarkTheme compatibility,
 /// Avalonia ThemeVariant mapping, and effective dark/light resolution.
 /// </summary>
 public static class AppThemeResolver
@@ -21,6 +31,10 @@ public static class AppThemeResolver
     public const string NightShiftKey = "NightShift";
     public const string DayShiftKey = "DayShift";
     public const string SystemKey = "System";
+
+    public const string FluentDockThemeKey = "Fluent";
+    public const string SimpleDockThemeKey = "Simple";
+    public const string BrowserDockThemeKey = "Browser";
 
     public static AppThemeMode ParseStored(string? storedThemeMode, bool legacyIsDarkTheme)
     {
@@ -53,11 +67,39 @@ public static class AppThemeResolver
         return legacyIsDarkTheme ? AppThemeMode.NightShift : AppThemeMode.DayShift;
     }
 
+    public static DockVisualTheme ParseDockTheme(string? storedDockTheme)
+    {
+        if (!string.IsNullOrWhiteSpace(storedDockTheme))
+        {
+            string normalized = storedDockTheme.Trim();
+            if (normalized.Equals(SimpleDockThemeKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return DockVisualTheme.Simple;
+            }
+
+            if (normalized.Equals(BrowserDockThemeKey, StringComparison.OrdinalIgnoreCase) ||
+                normalized.Equals("BrowserTab", StringComparison.OrdinalIgnoreCase) ||
+                normalized.Equals("Brouser", StringComparison.OrdinalIgnoreCase))
+            {
+                return DockVisualTheme.Browser;
+            }
+        }
+
+        return DockVisualTheme.Fluent;
+    }
+
     public static string ToStoredString(AppThemeMode mode) => mode switch
     {
         AppThemeMode.DayShift => DayShiftKey,
         AppThemeMode.System => SystemKey,
         _ => NightShiftKey
+    };
+
+    public static string ToStoredString(DockVisualTheme theme) => theme switch
+    {
+        DockVisualTheme.Simple => SimpleDockThemeKey,
+        DockVisualTheme.Browser => BrowserDockThemeKey,
+        _ => FluentDockThemeKey
     };
 
     public static bool ResolveEffectiveIsDark(AppThemeMode mode, bool systemIsDark) => mode switch
@@ -81,6 +123,13 @@ public static class AppThemeResolver
         AppThemeMode.DayShift => "Дневная вахта",
         AppThemeMode.System => "Как в системе",
         _ => "Ночная вахта"
+    };
+
+    public static string GetDisplayName(DockVisualTheme theme) => theme switch
+    {
+        DockVisualTheme.Simple => "Simple",
+        DockVisualTheme.Browser => "Browser",
+        _ => "Fluent"
     };
 
     public static string GetCompactButtonText(AppThemeMode mode, bool effectiveIsDark) => mode switch
