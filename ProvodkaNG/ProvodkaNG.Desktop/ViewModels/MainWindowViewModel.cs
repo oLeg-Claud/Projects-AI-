@@ -261,6 +261,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int[]? _latestCodeScoresPct;
     [ObservableProperty] private int _latestWinningCode5Bit = -1;
     [ObservableProperty] private IReadOnlyList<int> _syncCorrHistory = Array.Empty<int>();
+    [ObservableProperty] private int _syncWindowPoints;
+    [ObservableProperty] private int[]? _lockedProfile;
     [ObservableProperty] private int[]? _liveSyncCorrTrace;
     [ObservableProperty] private int _liveSyncCorrSignedPct;
     [ObservableProperty] private int _liveSyncPeakPct;
@@ -860,7 +862,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             try
             {
-                spTrace = eng.GetSyncCorrTrace(1024);
+                spTrace = eng.GetSyncCorrTrace(4096);
             }
             catch (ObjectDisposedException)
             {
@@ -905,8 +907,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             if (spTrace is not null)
             {
-                if (spTrace.TraceSignedPct.Length > 0)
-                    LiveSyncCorrTrace = spTrace.TraceSignedPct;
+                SyncWindowPoints = spTrace.WindowPoints;
+                LockedProfile = spTrace.LockedProfile;
+                LiveSyncCorrTrace = spTrace.TraceSignedPct;
                 LiveSyncCorrSignedPct = spTrace.LiveSignedPct;
                 LiveSyncPeakPct = spPeak;
 
@@ -1230,6 +1233,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _lastSpLockCount = 0;
         _dispatchToUi(() =>
         {
+            LockedProfile = null;
             LiveSyncCorrTrace = null;
             LiveSyncCorrSignedPct = 0;
             LiveSyncPeakPct = 0;

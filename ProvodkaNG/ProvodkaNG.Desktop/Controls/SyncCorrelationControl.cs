@@ -13,6 +13,10 @@ namespace ProvodkaNG.Desktop.Controls;
 /// </summary>
 public sealed class SyncCorrelationControl : Control
 {
+    public static readonly StyledProperty<int> WindowPointsProperty =
+        AvaloniaProperty.Register<SyncCorrelationControl, int>(nameof(WindowPoints));
+    public int WindowPoints { get => GetValue(WindowPointsProperty); set => SetValue(WindowPointsProperty, value); }
+
     public static readonly StyledProperty<int[]?> LiveSyncCorrTraceProperty =
         AvaloniaProperty.Register<SyncCorrelationControl, int[]?>(nameof(LiveSyncCorrTrace));
 
@@ -40,7 +44,7 @@ public sealed class SyncCorrelationControl : Control
     static SyncCorrelationControl()
     {
         AffectsRender<SyncCorrelationControl>(
-            LiveSyncCorrTraceProperty,
+            WindowPointsProperty, LiveSyncCorrTraceProperty,
             SyncCorrHistoryProperty,
             LiveSyncCorrSignedPctProperty,
             LiveSyncPeakPctProperty,
@@ -139,11 +143,15 @@ public sealed class SyncCorrelationControl : Control
         double plotH = Math.Max(10, h - padTop - padBottom);
         double midY = padTop + plotH * 0.5;
 
-        double ValToY(double pct) => midY - (Math.Clamp(pct, -100.0, 100.0) / 100.0) * (plotH * 0.48);
+        int[]? trace = LiveSyncCorrTrace;
+        int peak = trace is { Length: > 0 } ? trace.Max(v => Math.Abs(v))
+            : SyncCorrHistory is { Count: > 0 } history ? history.Max(v => Math.Abs(v)) : 0;
+        int scale = Math.Clamp(((peak + 9) / 10) * 10, 10, 100);
+        double ValToY(double pct) => midY - (Math.Clamp(pct, -scale, scale) / scale) * (plotH * 0.48);
 
         // Plot border & horizontal grid (+100, +50, 0, -50, -100)
         context.DrawRectangle(null, gridPen, new Rect(padL, padTop, plotW, plotH));
-        int[] yTicks = [100, 50, 0, -50, -100];
+        int[] yTicks = [scale, scale / 2, 0, -scale / 2, -scale];
         foreach (int tick in yTicks)
         {
             double y = ValToY(tick);
@@ -162,12 +170,14 @@ public sealed class SyncCorrelationControl : Control
 
         // ±DCP threshold dashed lines
         int thr = Math.Clamp(DcpThreshold, 10, 100);
-        double posThrY = ValToY(thr);
-        double negThrY = ValToY(-thr);
-        context.DrawLine(threshPen, new Point(padL, posThrY), new Point(padL + plotW, posThrY));
-        context.DrawLine(threshPen, new Point(padL, negThrY), new Point(padL + plotW, negThrY));
+        if (thr <= scale)
+        {
+            double posThrY = ValToY(thr);
+            double negThrY = ValToY(-thr);
+            context.DrawLine(threshPen, new Point(padL, posThrY), new Point(padL + plotW, posThrY));
+            context.DrawLine(threshPen, new Point(padL, negThrY), new Point(padL + plotW, negThrY));
+        }
 
-        int[]? trace = LiveSyncCorrTrace;
         if (trace is { Length: > 0 })
         {
             int count = trace.Length;
@@ -179,7 +189,7 @@ public sealed class SyncCorrelationControl : Control
                 double lastX = padL;
                 for (int i = 0; i < count; i++)
                 {
-                    double x = count == 1 ? padL + plotW * 0.5 : padL + (double)i / (count - 1) * plotW;
+                    double x = padL + (double)i / Math.Max(1, WindowPoints - 1) * plotW;
                     double y = ValToY(trace[i]);
                     lastX = x;
 
@@ -202,44 +212,22 @@ public sealed class SyncCorrelationControl : Control
             context.DrawGeometry(fillBrush, null, fillGeo);
             context.DrawGeometry(null, tracePen, lineGeo);
 
-            // Highlight every point that reaches or exceeds ±DCP threshold
-            for (int i = 0; i < count; i++)
+            var extrema = Enumerable.Range(0, count).Where(i =>
+                trace[i] != 0 &&
+                (i == 0 || Math.Sign(trace[i]) * trace[i-1] < Math.Abs(trace[i])) &&
+                (i == count-1 || Math.Sign(trace[i]) * trace[i+1] <= Math.Abs(trace[i])));
+            foreach (int i in extrema.GroupBy(i => Math.Sign(trace[i]))
+                         .SelectMany(g => g.OrderByDescending(i => Math.Abs(trace[i])).Take(2)))
             {
                 int v = trace[i];
-                if (Math.Abs(v) < thr) continue;
-                double x = count == 1 ? padL + plotW * 0.5 : padL + (double)i / (count - 1) * plotW;
+                double x = padL + (double)i / Math.Max(1, WindowPoints - 1) * plotW;
                 double y = ValToY(v);
                 bool pos = v >= 0;
                 context.DrawLine(pos ? posPeakPen : negPeakPen, new Point(x, midY), new Point(x, y));
                 context.DrawEllipse(pos ? posPeakBrush : negPeakBrush, null, new Point(x, y), 3.0, 3.0);
             }
         }
-        else if (SyncCorrHistory is { Count: > 0 } hist)
-        {
-            // Fallback when running against an older native library without live trace export
-            int count = hist.Count;
-            if (count > 1)
-            {
-                var geo = new StreamGeometry();
-                using (var ctx = geo.Open())
-                {
-                    for (int i = 0; i < count; i++)
-                    {
-                        double x = padL + (double)i / (count - 1) * plotW;
-                        double y = ValToY(hist[i]);
-                        if (i == 0) ctx.BeginFigure(new Point(x, y), false);
-                        else ctx.LineTo(new Point(x, y));
-                    }
-                }
-                context.DrawGeometry(null, posPeakPen, geo);
-            }
-            for (int i = 0; i < count; i++)
-            {
-                double x = count == 1 ? padL + plotW * 0.5 : padL + (double)i / (count - 1) * plotW;
-                double y = ValToY(hist[i]);
-                context.DrawEllipse(posPeakBrush, null, new Point(x, y), 3.5, 3.5);
-            }
-        }
+
         else
         {
             var waitText = new FormattedText(

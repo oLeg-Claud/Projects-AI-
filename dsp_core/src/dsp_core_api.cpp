@@ -75,7 +75,7 @@ struct DspEngine {
      * 1024 buckets x 32 virtual samples = 32,768 virtual samples (~1.83 full frames visible on screen).
      * Within each 32-sample bucket we evaluate every 4 samples and keep the signed max-abs peak so
      * narrow 13-sample SP crests are NEVER attenuated or missed. */
-    static constexpr size_t  kSyncTraceCapacity   = 1024;
+    static constexpr size_t  kSyncTraceCapacity   = 4096;
     static constexpr int64_t kSyncTraceEvalStep   = 4;
     static constexpr int32_t kSyncTraceEvalsPerPt = 8; /* 8 * 4 = 32 virtual samples per trace point */
     int32_t  sync_trace_ring[kSyncTraceCapacity]{};
@@ -98,18 +98,24 @@ struct DspEngine {
         }
     }
 
+    std::vector<double> trace_input;
+    int64_t trace_base{0}, pending_peak{-1};
+    double peak_step{1};
+    std::vector<int32_t> locked_profile;
+
     void update_sync_trace_locked() {
-        if (virtual_buf.size() < static_cast<size_t>(DSP_SYNC_SAMPLES)) {
-            return;
-        }
-        const int64_t max_valid_abs =
-            total_virtual_consumed + static_cast<int64_t>(virtual_buf.size() - static_cast<size_t>(DSP_SYNC_SAMPLES));
-        if (sync_trace_next_abs < total_virtual_consumed) {
-            sync_trace_next_abs = total_virtual_consumed;
+        const auto max_valid_abs = trace_base + static_cast<int64_t>(trace_input.size()) - DSP_SYNC_SAMPLES;
+        if (pending_peak >= 0 && pending_peak + std::llround(26 / peak_step) <= max_valid_abs) {
+            locked_profile.resize(53);
+            for (int i = -26; i <= 26; ++i) {
+                auto offset = pending_peak + std::llround(i / peak_step) - trace_base;
+                locked_profile[i + 26] = offset < 0 ? 0 : correlator.correlate_sync_at(trace_input.data() + offset);
+            }
+            pending_peak = -1;
         }
         while (sync_trace_next_abs <= max_valid_abs) {
-            const size_t offset = static_cast<size_t>(sync_trace_next_abs - total_virtual_consumed);
-            const int32_t pct = correlator.correlate_sync_at(virtual_buf.data() + offset);
+            const size_t offset = static_cast<size_t>(sync_trace_next_abs - trace_base);
+            const int32_t pct = correlator.correlate_sync_at(trace_input.data() + offset);
             live_sync_corr_pct = pct;
             if (std::abs(pct) >= std::abs(sync_bucket_peak)) {
                 sync_bucket_peak = pct;
@@ -141,6 +147,8 @@ struct DspEngine {
         next_vec_pos           = 0;
         total_virtual_consumed = 0;
         last_sync_abs_pos      = -1;
+        trace_input.clear(); locked_profile.clear(); trace_base = 0; pending_peak = -1;
+        sync_trace_head = sync_trace_count = 0;
         sync_trace_next_abs    = 0;
         sync_bucket_evals      = 0;
         sync_bucket_peak       = 0;
@@ -208,6 +216,8 @@ struct DspEngine {
                             resampler.report_sync_drift(drift, cfg.enable_step_track != 0);
                         }
                     }
+                    pending_peak = abs_sync;
+                    peak_step = resampler.step_h();
                     last_sync_abs_pos = abs_sync;
 
                     frame_number++;
@@ -359,9 +369,18 @@ struct DspEngine {
             rebuild_pipeline_locked();
             return;
         }
+        const auto old_size = virtual_buf.size();
         resampler.push_filtered(filtered_scratch.data(), static_cast<size_t>(count), virtual_buf);
+        trace_input.insert(trace_input.end(), virtual_buf.begin() + old_size, virtual_buf.end());
         update_sync_trace_locked();
         process_virtual_buffer_locked(out_cb);
+        update_sync_trace_locked();
+        const int64_t keep = std::max<int64_t>(0, std::min(total_virtual_consumed, sync_trace_next_abs)
+            - std::llround(26 / resampler.step_h()) - DSP_VEC_SAMPLES);
+        if (keep - trace_base >= 1024) {
+            trace_input.erase(trace_input.begin(), trace_input.begin() + (keep - trace_base));
+            trace_base = keep;
+        }
     }
 
     void dispatch_callbacks_unlocked(const PendingCallbacks& cb) const {
@@ -895,7 +914,8 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_get_sync_corr_trace(
 
     const size_t has_partial = (engine->sync_bucket_evals > 0) ? 1u : 0u;
     const size_t total = engine->sync_trace_count + has_partial;
-    const size_t copy_n = std::min<size_t>(total, static_cast<size_t>(max_count));
+    const size_t frame_points = ((DSP_SYNC_SAMPLES + engine->total_phys_vecs * DSP_VEC_SAMPLES) + 31) / 32;
+    const size_t copy_n = std::min({total, frame_points, static_cast<size_t>(max_count)});
     const size_t ring_copy = (has_partial && copy_n > 0) ? (copy_n - 1u) : copy_n;
     const size_t oldest = (engine->sync_trace_head + DspEngine::kSyncTraceCapacity - engine->sync_trace_count)
                           % DspEngine::kSyncTraceCapacity;
@@ -908,6 +928,19 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_get_sync_corr_trace(
         out_trace[ring_copy] = engine->sync_bucket_peak;
     }
     return static_cast<int32_t>(copy_n);
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_sync_window_points(DspEngine* engine) {
+    if (!engine) return 0;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    return (DSP_SYNC_SAMPLES + engine->total_phys_vecs * DSP_VEC_SAMPLES + 31) / 32;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_get_locked_profile(DspEngine* engine, int32_t* out, int32_t capacity) {
+    if (!engine || !out || capacity < 53) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    std::copy(engine->locked_profile.begin(), engine->locked_profile.end(), out);
+    return static_cast<int32_t>(engine->locked_profile.size());
 }
 
 } /* extern "C" */

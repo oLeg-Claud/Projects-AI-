@@ -648,6 +648,16 @@ void test_recorded_format13_16hz() {
         CHECK(dsp_push_samples(engine, signal.data() + i,
             static_cast<int>(std::min<size_t>(100, signal.size() - i)), 0) == DSP_OK);
     }
+    int32_t overview[4096]{}, profile[53]{};
+    int n = dsp_get_sync_corr_trace(engine, overview, 4096, nullptr, nullptr, nullptr);
+    CHECK(n == 533 && n == dsp_sync_window_points(engine)); // one format-13 frame, 32 virtual samples per bin
+    int peaks = 0, previous = -100;
+    for (int k = 0; k < n; ++k) {
+        if (std::abs(overview[k]) >= 80 && k - previous > 10) { ++peaks; previous = k; }
+    }
+    CHECK(peaks == 1);
+    CHECK(dsp_get_locked_profile(engine, profile, 53) == 53);
+    CHECK(profile[26] < -85);
     dsp_destroy(engine);
     CHECK(frames.size() == 3);
     for (size_t f = 0; f < frames.size(); ++f) {

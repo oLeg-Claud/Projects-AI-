@@ -341,4 +341,4 @@ public sealed record SyncCorrTraceSnapshot(
     int[] TraceSignedPct,
     int LiveSignedPct,
     int LastLockedPct,
-    int LockCount);
+    int LockCount, int[]? LockedProfile = null, int WindowPoints = 0);

@@ -252,7 +252,7 @@
     <!-- 4. Окно: Корреляция СП (живой график 128-чиповой СП) -->
     <DataTemplate x:DataType="dp:SyncCorrelationDocument">
       <Border Background="{DynamicResource BgPanelBrush}" Padding="6">
-        <ctrl:SyncCorrelationControl LiveSyncCorrTrace="{Binding Main.LiveSyncCorrTrace}"
+        <ctrl:SyncCorrelationControl WindowPoints="{Binding Main.SyncWindowPoints}" LiveSyncCorrTrace="{Binding Main.LiveSyncCorrTrace}"
                                      SyncCorrHistory="{Binding Main.SyncCorrHistory}"
                                      LiveSyncCorrSignedPct="{Binding Main.LiveSyncCorrSignedPct}"
                                      LiveSyncPeakPct="{Binding Main.LiveSyncPeakPct}"
@@ -266,7 +266,7 @@
     <!-- 5. Окно: Корреляция RM(1,4) и СП -->
     <DataTemplate x:DataType="dp:CorrelationDocument">
       <Border Background="{DynamicResource BgPanelBrush}" Padding="6">
-        <ctrl:CorrelationControl LiveSyncCorrTrace="{Binding Main.LiveSyncCorrTrace}"
+        <ctrl:CorrelationControl LiveSyncCorrTrace="{Binding Main.LockedProfile}"
                                  LiveSyncPeakPct="{Binding Main.LiveSyncPeakPct}"
                                  CodeScoresPct="{Binding Main.LatestCodeScoresPct}"
                                  SyncCorrHistory="{Binding Main.SyncCorrHistory}"

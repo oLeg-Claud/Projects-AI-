@@ -362,6 +362,9 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_uso_refresh_diag(DspEngine* engine);
  * evaluated in real time on the resampled virtual grid.
  * Returns number of trace points written into out_trace (0..max_count), or < 0 on error.
  */
+DSPCORE_API int32_t DSPCORE_CALL dsp_sync_window_points(DspEngine* engine);
+DSPCORE_API int32_t DSPCORE_CALL dsp_get_locked_profile(DspEngine* engine, int32_t* out, int32_t capacity);
+
 DSPCORE_API int32_t DSPCORE_CALL dsp_get_sync_corr_trace(
     DspEngine* engine,
     int32_t* out_trace,

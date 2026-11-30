@@ -345,7 +345,7 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
 
     public SyncCorrTraceSnapshot? GetSyncCorrTrace(int maxCount = 1024)
     {
-        int cap = Math.Clamp(maxCount, 16, 2048);
+        int cap = Math.Clamp(maxCount, 16, 4096);
         _handleLock.EnterReadLock();
         try
         {
@@ -364,7 +364,13 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
                     return null;
 
                 int[] trace = n == cap ? buf : buf[..n];
-                return new SyncCorrTraceSnapshot(trace, livePct, lockedPct, lockCount);
+                int[] profile = new int[53];
+                fixed (int* dst = profile) {
+                    int size;
+                    try { size = DspNativeMethods.GetLockedProfile(_handle, dst, profile.Length); }
+                    catch (EntryPointNotFoundException) { size = 0; }
+                    return new SyncCorrTraceSnapshot(trace, livePct, lockedPct, lockCount, size == 53 ? profile : null, DspNativeMethods.SyncWindowPoints(_handle));
+                }
             }
         }
         catch (EntryPointNotFoundException)
