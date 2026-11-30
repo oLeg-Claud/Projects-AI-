@@ -13,6 +13,7 @@ public partial class MainWindow : Window
     private double _lastNormalWidth = 1500;
     private double _lastNormalHeight = 920;
     private bool _placementApplied;
+    private bool _suppressSaveOnClose;
 
     public MainWindow()
     {
@@ -66,9 +67,19 @@ public partial class MainWindow : Window
         }
     }
 
+    public void PrepareForThemeReload()
+    {
+        _suppressSaveOnClose = true;
+        if (MainDockControl is not null)
+        {
+            MainDockControl.Layout = null;
+        }
+        DataContext = null;
+    }
+
     protected override void OnClosing(WindowClosingEventArgs e)
     {
-        if (DataContext is MainWindowViewModel vm)
+        if (!_suppressSaveOnClose && DataContext is MainWindowViewModel vm)
         {
             vm.SaveWorkspaceState(CaptureWindowPlacement());
         }

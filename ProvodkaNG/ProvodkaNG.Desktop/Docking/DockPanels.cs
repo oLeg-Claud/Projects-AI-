@@ -16,7 +16,7 @@ public sealed class UsoControlTool : Tool
     }
 }
 
-public sealed class OscilloscopeDocument : Document
+public sealed class OscilloscopeDocument : Tool
 {
     public MainWindowViewModel Main { get; }
 
@@ -29,7 +29,7 @@ public sealed class OscilloscopeDocument : Document
     }
 }
 
-public sealed class SpectrumDocument : Document
+public sealed class SpectrumDocument : Tool
 {
     public MainWindowViewModel Main { get; }
 
@@ -42,7 +42,7 @@ public sealed class SpectrumDocument : Document
     }
 }
 
-public sealed class SyncCorrelationDocument : Document
+public sealed class SyncCorrelationDocument : Tool
 {
     public MainWindowViewModel Main { get; }
 
@@ -55,7 +55,7 @@ public sealed class SyncCorrelationDocument : Document
     }
 }
 
-public sealed class CorrelationDocument : Document
+public sealed class CorrelationDocument : Tool
 {
     public MainWindowViewModel Main { get; }
 

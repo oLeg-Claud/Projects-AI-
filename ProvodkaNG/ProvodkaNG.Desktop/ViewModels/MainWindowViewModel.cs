@@ -161,7 +161,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         get => DockTheme == DockVisualTheme.Fluent;
         set
         {
-            if (value)
+            if (value && DockTheme != DockVisualTheme.Fluent)
                 SetDockTheme(DockVisualTheme.Fluent);
         }
     }
@@ -171,7 +171,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         get => DockTheme == DockVisualTheme.Simple;
         set
         {
-            if (value)
+            if (value && DockTheme != DockVisualTheme.Simple)
                 SetDockTheme(DockVisualTheme.Simple);
         }
     }
@@ -181,7 +181,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         get => DockTheme == DockVisualTheme.Browser;
         set
         {
-            if (value)
+            if (value && DockTheme != DockVisualTheme.Browser)
                 SetDockTheme(DockVisualTheme.Browser);
         }
     }
@@ -191,7 +191,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         get => ThemeMode == AppThemeMode.NightShift;
         set
         {
-            if (value)
+            if (value && ThemeMode != AppThemeMode.NightShift)
                 SetThemeMode(AppThemeMode.NightShift);
         }
     }
@@ -201,7 +201,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         get => ThemeMode == AppThemeMode.DayShift;
         set
         {
-            if (value)
+            if (value && ThemeMode != AppThemeMode.DayShift)
                 SetThemeMode(AppThemeMode.DayShift);
         }
     }
@@ -211,7 +211,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         get => ThemeMode == AppThemeMode.System;
         set
         {
-            if (value)
+            if (value && ThemeMode != AppThemeMode.System)
                 SetThemeMode(AppThemeMode.System);
         }
     }
@@ -482,6 +482,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public void SetThemeMode(AppThemeMode mode)
     {
+        if (ThemeMode == mode)
+            return;
+
         ThemeMode = mode;
         ApplyEffectiveThemePresentation();
         NotifyThemeSelectionFlags();
@@ -500,10 +503,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public void SetDockTheme(DockVisualTheme theme)
     {
+        if (DockTheme == theme)
+            return;
+
         DockTheme = theme;
         NotifyDockThemeSelectionFlags();
         DockThemeChanged?.Invoke(this, theme);
         SaveSettingsIfReady();
+    }
+
+    public DockNodeDto? CaptureCurrentDockLayout()
+        => _dockFactory.CaptureLayout(Layout);
+
+    public void RebuildDockLayout(DockNodeDto? snapshot)
+    {
+        IRootDock? restored = snapshot is not null ? _dockFactory.RestoreLayout(snapshot) : null;
+        IRootDock layout = restored ?? _dockFactory.CreateLayout();
+        _dockFactory.InitLayout(layout);
+        Layout = layout;
     }
 
     [RelayCommand]

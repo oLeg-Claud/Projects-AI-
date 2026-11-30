@@ -21,6 +21,7 @@ public partial class App : Application
     private IClassicDesktopStyleApplicationLifetime? _desktop;
     private DockVisualTheme? _appliedDockTheme;
     private bool _isSyncingTheme;
+    private bool _isReloadingWindows;
 
     public override void Initialize()
     {
@@ -42,7 +43,8 @@ public partial class App : Application
             vm.DockThemeChanged += OnViewModelDockThemeChanged;
             ActualThemeVariantChanged += OnApplicationActualThemeVariantChanged;
 
-            ApplyDockThemeToApplication(vm.DockTheme);
+            // Safe before any Window is created: swap root Styles while visual tree is empty.
+            SwapApplicationThemeStyles(vm.DockTheme);
             ApplyThemeModeToApplication(vm.ThemeMode);
 
             var mainWindow = new MainWindow
@@ -65,36 +67,25 @@ public partial class App : Application
 
     private void OnViewModelThemeModeChanged(object? sender, AppThemeMode mode)
     {
-        if (Dispatcher.UIThread.CheckAccess())
-        {
-            ApplyThemeModeToApplication(mode);
-        }
-        else
-        {
-            Dispatcher.UIThread.Post(() => ApplyThemeModeToApplication(mode));
-        }
+        // Always defer past MenuItem/Popup click handling to avoid mid-input re-templating crashes.
+        Dispatcher.UIThread.Post(() => ApplyThemeModeToApplication(mode), DispatcherPriority.Background);
     }
 
     private void OnViewModelDockThemeChanged(object? sender, DockVisualTheme dockTheme)
     {
-        if (Dispatcher.UIThread.CheckAccess())
-        {
-            ApplyDockThemeToApplication(dockTheme);
-        }
-        else
-        {
-            Dispatcher.UIThread.Post(() => ApplyDockThemeToApplication(dockTheme));
-        }
+        // Always defer past MenuItem/Popup click handling; Avalonia does not allow swapping
+        // FluentTheme/SimpleTheme/BrowserTabTheme in-place on live open windows (#15798).
+        Dispatcher.UIThread.Post(() => ReloadWindowsForDockTheme(dockTheme), DispatcherPriority.Background);
     }
 
     private void OnApplicationActualThemeVariantChanged(object? sender, EventArgs e)
     {
-        if (_isSyncingTheme || _mainViewModel is null)
+        if (_isSyncingTheme || _isReloadingWindows || _mainViewModel is null)
             return;
 
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => OnApplicationActualThemeVariantChanged(sender, e));
+            Dispatcher.UIThread.Post(() => OnApplicationActualThemeVariantChanged(sender, e), DispatcherPriority.Background);
             return;
         }
 
@@ -102,74 +93,135 @@ public partial class App : Application
         {
             bool systemIsDark = ActualThemeVariant != ThemeVariant.Light;
             _mainViewModel.UpdateSystemTheme(systemIsDark);
-            RefreshOpenWindowsVisuals(relayout: false);
+            RefreshOpenWindowsVisuals();
         }
     }
 
-    private void ApplyDockThemeToApplication(DockVisualTheme dockTheme)
+    private void ReloadWindowsForDockTheme(DockVisualTheme dockTheme)
+    {
+        if (_appliedDockTheme == dockTheme || _isReloadingWindows)
+            return;
+
+        if (_desktop is null || _mainViewModel is null)
+        {
+            SwapApplicationThemeStyles(dockTheme);
+            return;
+        }
+
+        _isReloadingWindows = true;
+        _isSyncingTheme = true;
+        ShutdownMode previousShutdownMode = _desktop.ShutdownMode;
+        try
+        {
+            MainWindowViewModel vm = _mainViewModel;
+
+            // Preserve current window geometry, settings, and Dock splits before detaching old windows.
+            WindowPlacementDto? placement = vm.CaptureWindowPlacement?.Invoke();
+            DockNodeDto? dockSnapshot = vm.CaptureCurrentDockLayout();
+            vm.SaveWorkspaceState(placement);
+
+            // Prevent application exit while old MainWindow closes before new MainWindow is shown.
+            _desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+            Window[] openWindows = _desktop.Windows.ToArray();
+            MainWindow? oldMainWindow = _desktop.MainWindow as MainWindow;
+
+            // Close floating HostWindows first so DockManager releases them cleanly.
+            foreach (Window w in openWindows)
+            {
+                if (!ReferenceEquals(w, oldMainWindow))
+                {
+                    try { w.Close(); } catch { /* ignore closing errors on stale floating windows */ }
+                }
+            }
+
+            if (oldMainWindow is not null)
+            {
+                oldMainWindow.PrepareForThemeReload();
+                try { oldMainWindow.Close(); } catch { /* ignore */ }
+            }
+
+            // Now ZERO live windows exist in the visual tree — root Styles swap is completely safe.
+            try
+            {
+                SwapApplicationThemeStyles(dockTheme);
+            }
+            catch
+            {
+                // Fallback to Fluent if an optional theme package fails to initialize.
+                _appliedDockTheme = null;
+                SwapApplicationThemeStyles(DockVisualTheme.Fluent);
+            }
+
+            ThemeVariant variant = AppThemeResolver.ToThemeVariant(vm.ThemeMode);
+            RequestedThemeVariant = variant;
+
+            // Rebuild a clean IRootDock tree with the saved splits/tabs so the new DockControl
+            // never reuses visual elements from the old theme.
+            vm.RebuildDockLayout(dockSnapshot);
+
+            var newMainWindow = new MainWindow
+            {
+                DataContext = vm,
+                RequestedThemeVariant = variant
+            };
+
+            _desktop.MainWindow = newMainWindow;
+            newMainWindow.Show();
+
+            if (vm.ThemeMode == AppThemeMode.System)
+            {
+                bool systemIsDark = ActualThemeVariant != ThemeVariant.Light;
+                vm.UpdateSystemTheme(systemIsDark);
+            }
+        }
+        finally
+        {
+            _desktop.ShutdownMode = previousShutdownMode;
+            _isSyncingTheme = false;
+            _isReloadingWindows = false;
+        }
+    }
+
+    private void SwapApplicationThemeStyles(DockVisualTheme dockTheme)
     {
         if (_appliedDockTheme == dockTheme)
             return;
 
-        _isSyncingTheme = true;
-        try
+        IStyle[] nextThemes = CreateThemeStyles(dockTheme);
+
+        // Remove existing base Avalonia and Dock theme entries while preserving ShiftThemes.axaml.
+        for (int i = Styles.Count - 1; i >= 0; i--)
         {
-            // Remove existing base Avalonia and Dock theme entries while preserving ShiftThemes.axaml.
-            for (int i = Styles.Count - 1; i >= 0; i--)
+            IStyle style = Styles[i];
+            if (style is FluentTheme or SimpleTheme or DockFluentTheme or DockSimpleTheme or BrowserTabTheme)
             {
-                IStyle style = Styles[i];
-                if (style is FluentTheme or SimpleTheme or DockFluentTheme or DockSimpleTheme or BrowserTabTheme)
-                {
-                    Styles.RemoveAt(i);
-                }
+                Styles.RemoveAt(i);
             }
-
-            // Insert the selected base Avalonia + Dock theme pair before ShiftThemes.axaml.
-            // Note: BrowserTabTheme already embeds DockFluentTheme internally.
-            switch (dockTheme)
-            {
-                case DockVisualTheme.Simple:
-                    Styles.Insert(0, new DockSimpleTheme());
-                    Styles.Insert(0, new SimpleTheme());
-                    break;
-
-                case DockVisualTheme.Browser:
-                    Styles.Insert(0, new BrowserTabTheme());
-                    Styles.Insert(0, new FluentTheme());
-                    break;
-
-                default:
-                    Styles.Insert(0, new DockFluentTheme());
-                    Styles.Insert(0, new FluentTheme());
-                    break;
-            }
-
-            _appliedDockTheme = dockTheme;
-
-            if (_mainViewModel is not null)
-            {
-                ThemeVariant variant = AppThemeResolver.ToThemeVariant(_mainViewModel.ThemeMode);
-                RequestedThemeVariant = variant;
-
-                if (_desktop is not null)
-                {
-                    foreach (Window window in _desktop.Windows)
-                    {
-                        window.RequestedThemeVariant = variant;
-                    }
-                }
-            }
-
-            RefreshOpenWindowsVisuals(relayout: true);
         }
-        finally
+
+        // Insert new base Avalonia + Dock theme entries before ShiftThemes.axaml.
+        for (int i = nextThemes.Length - 1; i >= 0; i--)
         {
-            _isSyncingTheme = false;
+            Styles.Insert(0, nextThemes[i]);
         }
+
+        _appliedDockTheme = dockTheme;
     }
+
+    private static IStyle[] CreateThemeStyles(DockVisualTheme dockTheme) => dockTheme switch
+    {
+        DockVisualTheme.Simple => [new SimpleTheme(), new DockSimpleTheme()],
+        // BrowserTabTheme embeds DockFluentTheme internally.
+        DockVisualTheme.Browser => [new FluentTheme(), new BrowserTabTheme()],
+        _ => [new FluentTheme(), new DockFluentTheme()]
+    };
 
     private void ApplyThemeModeToApplication(AppThemeMode mode)
     {
+        if (_isReloadingWindows)
+            return;
+
         _isSyncingTheme = true;
         try
         {
@@ -178,7 +230,7 @@ public partial class App : Application
 
             if (_desktop is not null)
             {
-                foreach (Window window in _desktop.Windows)
+                foreach (Window window in _desktop.Windows.ToArray())
                 {
                     window.RequestedThemeVariant = variant;
                 }
@@ -190,7 +242,7 @@ public partial class App : Application
                 _mainViewModel.UpdateSystemTheme(systemIsDark);
             }
 
-            RefreshOpenWindowsVisuals(relayout: false);
+            RefreshOpenWindowsVisuals();
         }
         finally
         {
@@ -198,18 +250,13 @@ public partial class App : Application
         }
     }
 
-    private void RefreshOpenWindowsVisuals(bool relayout)
+    private void RefreshOpenWindowsVisuals()
     {
         if (_desktop is null)
             return;
 
-        foreach (Window window in _desktop.Windows)
+        foreach (Window window in _desktop.Windows.ToArray())
         {
-            if (relayout)
-            {
-                window.InvalidateMeasure();
-                window.InvalidateArrange();
-            }
             window.InvalidateVisual();
         }
     }

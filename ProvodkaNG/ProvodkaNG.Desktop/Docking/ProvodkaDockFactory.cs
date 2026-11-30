@@ -71,42 +71,42 @@ public sealed class ProvodkaDockFactory : Factory
             VisibleDockables = CreateList<IDockable>(pool["UsoControlTool"])
         };
 
-        var oscDock = new DocumentDock
+        var oscDock = new ToolDock
         {
             Id = "OscilloscopeDock",
             Proportion = 0.36,
+            Alignment = Alignment.Unset,
             IsCollapsable = true,
-            CanCreateDocument = false,
             ActiveDockable = pool["OscilloscopeDoc"],
             VisibleDockables = CreateList<IDockable>(pool["OscilloscopeDoc"])
         };
 
-        var specDock = new DocumentDock
+        var specDock = new ToolDock
         {
             Id = "SpectrumDock",
             Proportion = 0.36,
+            Alignment = Alignment.Unset,
             IsCollapsable = true,
-            CanCreateDocument = false,
             ActiveDockable = pool["SpectrumDoc"],
             VisibleDockables = CreateList<IDockable>(pool["SpectrumDoc"])
         };
 
-        var syncCorrDock = new DocumentDock
+        var syncCorrDock = new ToolDock
         {
             Id = "SyncCorrelationDock",
             Proportion = 0.32,
+            Alignment = Alignment.Unset,
             IsCollapsable = true,
-            CanCreateDocument = false,
             ActiveDockable = pool["SyncCorrelationDoc"],
             VisibleDockables = CreateList<IDockable>(pool["SyncCorrelationDoc"])
         };
 
-        var corrDock = new DocumentDock
+        var corrDock = new ToolDock
         {
             Id = "CorrelationDock",
             Proportion = 0.32,
+            Alignment = Alignment.Unset,
             IsCollapsable = true,
-            CanCreateDocument = false,
             ActiveDockable = pool["CorrelationDoc"],
             VisibleDockables = CreateList<IDockable>(pool["CorrelationDoc"])
         };
@@ -432,6 +432,7 @@ public sealed class ProvodkaDockFactory : Factory
             }
 
             case "ToolDock":
+            case "DocumentDock": // Backward compatibility: migrate legacy saved DocumentDock containers to ToolDock.
             {
                 var items = ResolveLeafPanels(dto.Children, pool, usedIds);
                 if (items.Count == 0)
@@ -453,26 +454,6 @@ public sealed class ProvodkaDockFactory : Factory
                     toolDock.Proportion = dto.Proportion;
                 firstToolDock ??= toolDock;
                 return toolDock;
-            }
-
-            case "DocumentDock":
-            {
-                var items = ResolveLeafPanels(dto.Children, pool, usedIds);
-                if (items.Count == 0)
-                    return null;
-
-                var docDock = new DocumentDock
-                {
-                    Id = string.IsNullOrWhiteSpace(dto.Id) ? "DocumentDock" : dto.Id,
-                    IsCollapsable = !isRootContent,
-                    CanCreateDocument = false,
-                    VisibleDockables = CreateList<IDockable>(items.ToArray()),
-                    ActiveDockable = PickActive(items, dto.ActiveId)
-                };
-                if (IsValidProportion(dto.Proportion))
-                    docDock.Proportion = dto.Proportion;
-                firstDocDock ??= docDock;
-                return docDock;
             }
 
             default:

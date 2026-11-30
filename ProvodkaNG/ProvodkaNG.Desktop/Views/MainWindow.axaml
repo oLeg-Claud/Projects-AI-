@@ -161,7 +161,8 @@
     </Border>
 
     <!-- ==================== AVALONIA DOCK MANAGER WORKSPACE ==================== -->
-    <dock:DockControl Grid.Row="2"
+    <dock:DockControl x:Name="MainDockControl"
+                      Grid.Row="2"
                       Layout="{Binding Layout}"
                       Margin="4" />
 

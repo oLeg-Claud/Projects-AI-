@@ -529,4 +529,110 @@ public sealed class MainWindowViewModelTests
             Assert.True(inner.IsCollapsable);
         }
     }
+
+    [Fact]
+    public void AllWorkspacePanels_AreToolsInsideToolDocks_AndLegacyDocumentDockMigrates()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            autoStart: false);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        var tools = new List<ITool>();
+        var docDocks = new List<IDocumentDock>();
+        var documents = new List<IDocument>();
+
+        void Walk(IDockable node)
+        {
+            if (node is IDocumentDock dd) docDocks.Add(dd);
+            if (node is IDocument doc) documents.Add(doc);
+            if (node is ITool tool) tools.Add(tool);
+            if (node is IDock dock && dock.VisibleDockables is not null)
+            {
+                foreach (IDockable child in dock.VisibleDockables)
+                    Walk(child);
+            }
+        }
+
+        Walk(root);
+
+        Assert.Equal(8, tools.Count);
+        Assert.Empty(docDocks);
+        Assert.Empty(documents);
+
+        // Legacy saved layout with DocumentDock kind must restore cleanly as ToolDock
+        var legacyDto = new DockNodeDto
+        {
+            Kind = "Proportional",
+            Id = "MainSplitDock",
+            Orientation = "Horizontal",
+            Children =
+            [
+                new DockNodeDto
+                {
+                    Kind = "DocumentDock",
+                    Id = "OscilloscopeDock",
+                    Proportion = 0.5,
+                    Children = [new DockNodeDto { Kind = "Panel", Id = "OscilloscopeDoc" }]
+                },
+                new DockNodeDto
+                {
+                    Kind = "ToolDock",
+                    Id = "LeftToolDock",
+                    Proportion = 0.5,
+                    Children = [new DockNodeDto { Kind = "Panel", Id = "UsoControlTool" }]
+                }
+            ]
+        };
+
+        IRootDock? migrated = factory.RestoreLayout(legacyDto);
+        Assert.NotNull(migrated);
+
+        tools.Clear();
+        docDocks.Clear();
+        documents.Clear();
+        Walk(migrated!);
+
+        Assert.Equal(8, tools.Count);
+        Assert.Empty(docDocks);
+        Assert.Empty(documents);
+    }
+
+    [Fact]
+    public void ThemeSwitching_IsIdempotent_AndRebuildDockLayoutPreservesWorkspace()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            autoStart: false);
+
+        int dockEvents = 0;
+        int modeEvents = 0;
+        vm.DockThemeChanged += (_, _) => dockEvents++;
+        vm.ThemeModeChanged += (_, _) => modeEvents++;
+
+        // Re-selecting already active defaults must be a no-op
+        vm.SetDockTheme(DockVisualTheme.Fluent);
+        vm.IsFluentDockThemeSelected = true;
+        vm.SetThemeMode(AppThemeMode.NightShift);
+        vm.IsNightThemeSelected = true;
+
+        Assert.Equal(0, dockEvents);
+        Assert.Equal(0, modeEvents);
+
+        // Capturing and rebuilding Dock layout for theme reload yields a fresh valid layout
+        IRootDock? previousLayout = vm.Layout;
+        DockNodeDto? snapshot = vm.CaptureCurrentDockLayout();
+        Assert.NotNull(snapshot);
+
+        vm.RebuildDockLayout(snapshot);
+        Assert.NotNull(vm.Layout);
+        Assert.NotSame(previousLayout, vm.Layout);
+    }
 }
