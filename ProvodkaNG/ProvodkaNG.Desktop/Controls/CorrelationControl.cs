@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Styling;
 
 namespace ProvodkaNG.Desktop.Controls;
 
@@ -57,6 +58,7 @@ public sealed class CorrelationControl : Control
     {
         MinHeight = 140;
         ClipToBounds = true;
+        ActualThemeVariantChanged += (_, _) => InvalidateVisual();
     }
 
     public int[]? LiveSyncCorrTrace
@@ -122,18 +124,18 @@ public sealed class CorrelationControl : Control
         if (w < 80 || h < 70)
             return;
 
-        bool dark = IsDarkTheme;
+        bool dark = IsSet(IsDarkThemeProperty) ? IsDarkTheme : ActualThemeVariant != ThemeVariant.Light;
         var bg = new SolidColorBrush(dark ? Color.Parse("#090D12") : Color.Parse("#FFFFFF"));
         var gridPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#1E293B") : Color.Parse("#E2E8F0")), 1.0);
         var zeroPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#334155") : Color.Parse("#94A3B8")), 1.2);
-        var threshPen = new Pen(new SolidColorBrush(Color.Parse("#F59E0B")), 1.3, DashStyle.Dash);
+        var threshPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#F59E0B") : Color.Parse("#B45309")), 1.3, DashStyle.Dash);
         var mutedBrush = new SolidColorBrush(dark ? Color.Parse("#94A3B8") : Color.Parse("#475569"));
-        var okBrush = new SolidColorBrush(Color.Parse("#10B981"));
+        var okBrush = new SolidColorBrush(dark ? Color.Parse("#10B981") : Color.Parse("#047857"));
         var barIdleBrush = new SolidColorBrush(dark ? Color.Parse("#334155") : Color.Parse("#94A3B8"));
-        var barWinPosBrush = new SolidColorBrush(Color.Parse("#10B981"));
-        var barWinNegBrush = new SolidColorBrush(Color.Parse("#22D3EE"));
-        var syncPen = new Pen(new SolidColorBrush(Color.Parse("#10B981")), 1.6);
-        var syncFill = new SolidColorBrush(dark ? Color.FromArgb(46, 16, 185, 129) : Color.FromArgb(36, 16, 185, 129));
+        var barWinPosBrush = new SolidColorBrush(dark ? Color.Parse("#10B981") : Color.Parse("#047857"));
+        var barWinNegBrush = new SolidColorBrush(dark ? Color.Parse("#22D3EE") : Color.Parse("#0284C7"));
+        var syncPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#10B981") : Color.Parse("#047857")), 1.6);
+        var syncFill = new SolidColorBrush(dark ? Color.FromArgb(46, 16, 185, 129) : Color.FromArgb(36, 4, 120, 87));
         var typeface = new Typeface("Consolas", FontStyle.Normal, FontWeight.SemiBold);
 
         context.FillRectangle(bg, new Rect(0, 0, w, h));

@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Styling;
 using ProvodkaNG.Core;
 
 namespace ProvodkaNG.Desktop.Controls;
@@ -33,6 +34,7 @@ public sealed class SpectrumControl : Control
     {
         MinHeight = 140;
         ClipToBounds = true;
+        ActualThemeVariantChanged += (_, _) => InvalidateVisual();
     }
 
     public SpectrumSnapshot? Spectrum
@@ -62,12 +64,12 @@ public sealed class SpectrumControl : Control
         if (w < 60 || h < 50)
             return;
 
-        bool dark = IsDarkTheme;
+        bool dark = IsSet(IsDarkThemeProperty) ? IsDarkTheme : ActualThemeVariant != ThemeVariant.Light;
         var bg = new SolidColorBrush(dark ? Color.Parse("#090D12") : Color.Parse("#FFFFFF"));
         var gridPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#1E293B") : Color.Parse("#E2E8F0")), 1.0);
         var linePen = new Pen(new SolidColorBrush(dark ? Color.Parse("#22D3EE") : Color.Parse("#0284C7")), 1.6);
         var fillBrush = new SolidColorBrush(dark ? Color.FromArgb(48, 34, 211, 238) : Color.FromArgb(40, 2, 132, 199));
-        var carrierPen = new Pen(new SolidColorBrush(Color.Parse("#F59E0B")), 1.5, DashStyle.Dash);
+        var carrierPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#F59E0B") : Color.Parse("#B45309")), 1.5, DashStyle.Dash);
         var mutedBrush = new SolidColorBrush(dark ? Color.Parse("#94A3B8") : Color.Parse("#475569"));
         var accentBrush = new SolidColorBrush(dark ? Color.Parse("#F59E0B") : Color.Parse("#B45309"));
         var typeface = new Typeface("Consolas", FontStyle.Normal, FontWeight.SemiBold);

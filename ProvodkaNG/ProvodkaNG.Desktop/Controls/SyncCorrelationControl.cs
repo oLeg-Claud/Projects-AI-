@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Styling;
 
 namespace ProvodkaNG.Desktop.Controls;
 
@@ -53,6 +54,7 @@ public sealed class SyncCorrelationControl : Control
     {
         MinHeight = 140;
         ClipToBounds = true;
+        ActualThemeVariantChanged += (_, _) => InvalidateVisual();
     }
 
     public int[]? LiveSyncCorrTrace
@@ -112,14 +114,14 @@ public sealed class SyncCorrelationControl : Control
         if (w < 80 || h < 60)
             return;
 
-        bool dark = IsDarkTheme;
+        bool dark = IsSet(IsDarkThemeProperty) ? IsDarkTheme : ActualThemeVariant != ThemeVariant.Light;
         var bg = new SolidColorBrush(dark ? Color.Parse("#090D12") : Color.Parse("#FFFFFF"));
         var gridPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#1E293B") : Color.Parse("#E2E8F0")), 1.0);
         var zeroPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#334155") : Color.Parse("#94A3B8")), 1.2);
-        var threshPen = new Pen(new SolidColorBrush(Color.Parse("#F59E0B")), 1.3, DashStyle.Dash);
+        var threshPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#F59E0B") : Color.Parse("#B45309")), 1.3, DashStyle.Dash);
         var tracePen = new Pen(new SolidColorBrush(dark ? Color.Parse("#38BDF8") : Color.Parse("#0284C7")), 1.4);
-        var posPeakBrush = new SolidColorBrush(Color.Parse("#10B981"));
-        var negPeakBrush = new SolidColorBrush(Color.Parse("#22D3EE"));
+        var posPeakBrush = new SolidColorBrush(dark ? Color.Parse("#10B981") : Color.Parse("#047857"));
+        var negPeakBrush = new SolidColorBrush(dark ? Color.Parse("#22D3EE") : Color.Parse("#0284C7"));
         var posPeakPen = new Pen(posPeakBrush, 2.0);
         var negPeakPen = new Pen(negPeakBrush, 2.0);
         var fillBrush = new SolidColorBrush(dark ? Color.FromArgb(42, 56, 189, 248) : Color.FromArgb(32, 2, 132, 199));

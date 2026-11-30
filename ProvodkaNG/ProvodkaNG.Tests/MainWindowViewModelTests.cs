@@ -177,6 +177,10 @@ public sealed class MainWindowViewModelTests
                 stateFilePath: tempPath);
 
             Assert.False(vm2.IsDarkTheme);
+            Assert.Equal(AppThemeMode.DayShift, vm2.ThemeMode);
+            Assert.True(vm2.IsDayThemeSelected);
+            Assert.False(vm2.IsNightThemeSelected);
+            Assert.False(vm2.IsSystemThemeSelected);
             Assert.Equal(16.0, vm2.CarrierFreqHz);
             Assert.Equal(4, vm2.GainIndex);
             Assert.Equal(1, vm2.Ncod);
@@ -188,6 +192,210 @@ public sealed class MainWindowViewModelTests
             Assert.Equal(1600, vm2.SavedWindowPlacement.Width);
             Assert.True(vm2.SavedWindowPlacement.IsMaximized);
             Assert.NotNull(vm2.Layout);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    [Fact]
+    public void ThemeMenu_SelectsAllThreeModesAndReactsToSystemThemeChanges()
+    {
+        var raisedModes = new List<AppThemeMode>();
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            autoStart: false,
+            initialSystemIsDark: false);
+
+        vm.ThemeModeChanged += (_, mode) => raisedModes.Add(mode);
+
+        // Default is NightShift
+        Assert.Equal(AppThemeMode.NightShift, vm.ThemeMode);
+        Assert.True(vm.IsNightThemeSelected);
+        Assert.False(vm.IsDayThemeSelected);
+        Assert.False(vm.IsSystemThemeSelected);
+        Assert.True(vm.IsDarkTheme);
+
+        // Select DayShift via radio menu property
+        vm.IsDayThemeSelected = true;
+        Assert.Equal(AppThemeMode.DayShift, vm.ThemeMode);
+        Assert.False(vm.IsNightThemeSelected);
+        Assert.True(vm.IsDayThemeSelected);
+        Assert.False(vm.IsSystemThemeSelected);
+        Assert.False(vm.IsDarkTheme);
+        Assert.Equal("Дневная вахта", vm.ThemeButtonText);
+
+        // Select System via radio menu property (OS currently light)
+        vm.IsSystemThemeSelected = true;
+        Assert.Equal(AppThemeMode.System, vm.ThemeMode);
+        Assert.False(vm.IsNightThemeSelected);
+        Assert.False(vm.IsDayThemeSelected);
+        Assert.True(vm.IsSystemThemeSelected);
+        Assert.False(vm.IsDarkTheme);
+        Assert.Equal("Система (День)", vm.ThemeButtonText);
+
+        // OS switches from light to dark -> System mode updates effective theme live
+        vm.UpdateSystemTheme(true);
+        Assert.Equal(AppThemeMode.System, vm.ThemeMode);
+        Assert.True(vm.IsSystemThemeSelected);
+        Assert.True(vm.IsDarkTheme);
+        Assert.Equal("Система (Ночь)", vm.ThemeButtonText);
+
+        // OS switches back to light
+        vm.UpdateSystemTheme(false);
+        Assert.False(vm.IsDarkTheme);
+        Assert.Equal("Система (День)", vm.ThemeButtonText);
+
+        // Fixed NightShift mode must ignore OS theme changes
+        vm.IsNightThemeSelected = true;
+        Assert.True(vm.IsDarkTheme);
+        vm.UpdateSystemTheme(false);
+        Assert.True(vm.IsDarkTheme);
+
+        Assert.Equal(
+            new[] { AppThemeMode.DayShift, AppThemeMode.System, AppThemeMode.NightShift },
+            raisedModes);
+    }
+
+    [Fact]
+    public void ThemePersistence_SavesAndRestoresSystemNightAndDayModes()
+    {
+        string tempPath = Path.Combine(Path.GetTempPath(), $"provodka_theme_{Guid.NewGuid():N}.json");
+        try
+        {
+            // 1. Save System mode
+            using (var vm1 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath,
+                initialSystemIsDark: true))
+            {
+                vm1.SetThemeMode(AppThemeMode.System);
+            }
+
+            // Reload when OS is Light -> keeps System selection and resolves Light
+            using (var vm2 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath,
+                initialSystemIsDark: false))
+            {
+                Assert.Equal(AppThemeMode.System, vm2.ThemeMode);
+                Assert.True(vm2.IsSystemThemeSelected);
+                Assert.False(vm2.IsNightThemeSelected);
+                Assert.False(vm2.IsDayThemeSelected);
+                Assert.False(vm2.IsDarkTheme);
+
+                // Switch to NightShift and persist
+                vm2.SetThemeMode(AppThemeMode.NightShift);
+            }
+
+            // Reload NightShift even when OS is Light -> stays Dark
+            using (var vm3 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath,
+                initialSystemIsDark: false))
+            {
+                Assert.Equal(AppThemeMode.NightShift, vm3.ThemeMode);
+                Assert.True(vm3.IsNightThemeSelected);
+                Assert.True(vm3.IsDarkTheme);
+
+                // Switch to DayShift and persist
+                vm3.SetThemeMode(AppThemeMode.DayShift);
+            }
+
+            // Reload DayShift even when OS is Dark -> stays Light
+            using var vm4 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath,
+                initialSystemIsDark: true);
+
+            Assert.Equal(AppThemeMode.DayShift, vm4.ThemeMode);
+            Assert.True(vm4.IsDayThemeSelected);
+            Assert.False(vm4.IsDarkTheme);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    [Fact]
+    public void ThemePersistence_BackwardCompatibleWithLegacyIsDarkThemeOnlyState()
+    {
+        string tempPath = Path.Combine(Path.GetTempPath(), $"provodka_legacy_theme_{Guid.NewGuid():N}.json");
+        try
+        {
+            // Legacy JSON containing only IsDarkTheme = false (no ThemeMode property)
+            File.WriteAllText(tempPath, """
+                {
+                  "Version": 1,
+                  "Settings": {
+                    "IsDarkTheme": false,
+                    "FormatId": 1,
+                    "GainIndex": 2,
+                    "CarrierFreqHz": 5.0
+                  }
+                }
+                """);
+
+            using (var vmDay = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath,
+                initialSystemIsDark: true))
+            {
+                Assert.Equal(AppThemeMode.DayShift, vmDay.ThemeMode);
+                Assert.True(vmDay.IsDayThemeSelected);
+                Assert.False(vmDay.IsDarkTheme);
+            }
+
+            // Re-saved state must preserve both ThemeMode and legacy IsDarkTheme
+            WorkspaceStateDto? savedDay = WorkspaceStateStore.Load(tempPath);
+            Assert.NotNull(savedDay?.Settings);
+            Assert.Equal(AppThemeResolver.DayShiftKey, savedDay!.Settings!.ThemeMode);
+            Assert.False(savedDay.Settings.IsDarkTheme);
+
+            // Legacy JSON containing only IsDarkTheme = true (no ThemeMode property)
+            File.WriteAllText(tempPath, """
+                {
+                  "Version": 1,
+                  "Settings": {
+                    "IsDarkTheme": true,
+                    "FormatId": 13,
+                    "GainIndex": 1,
+                    "CarrierFreqHz": 16.0
+                  }
+                }
+                """);
+
+            using var vmNight = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath,
+                initialSystemIsDark: false);
+
+            Assert.Equal(AppThemeMode.NightShift, vmNight.ThemeMode);
+            Assert.True(vmNight.IsNightThemeSelected);
+            Assert.True(vmNight.IsDarkTheme);
+            Assert.Equal(DspFrameFormat.StdRetr, vmNight.SelectedFormat.Format);
         }
         finally
         {

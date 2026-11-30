@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Media;
-using Avalonia.Styling;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -70,6 +69,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private long _lastSampleTickMs;
     private int _lastSpLockCount;
     private bool _isLoadingState;
+    private bool _systemIsDark;
     private volatile bool _forceReinitRequested;
     private volatile string? _pendingSmpPath;
     private volatile bool _isSmpMode;
@@ -78,6 +78,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private Task? _supervisorTask;
     private DispatcherTimer? _uiPlotTimer;
     private bool _disposed;
+
+    public event EventHandler<AppThemeMode>? ThemeModeChanged;
 
     public Func<Task<string?>>? PickSmpFileAsync { get; set; }
     public Func<WindowPlacementDto?>? CaptureWindowPlacement { get; set; }
@@ -148,8 +150,39 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private IRootDock? _layout;
 
     // --- Theme & Auto-USO32 Status ---
+    [ObservableProperty] private AppThemeMode _themeMode = AppThemeMode.NightShift;
     [ObservableProperty] private bool _isDarkTheme = true;
     [ObservableProperty] private string _themeButtonText = "Ночная вахта";
+
+    public bool IsNightThemeSelected
+    {
+        get => ThemeMode == AppThemeMode.NightShift;
+        set
+        {
+            if (value)
+                SetThemeMode(AppThemeMode.NightShift);
+        }
+    }
+
+    public bool IsDayThemeSelected
+    {
+        get => ThemeMode == AppThemeMode.DayShift;
+        set
+        {
+            if (value)
+                SetThemeMode(AppThemeMode.DayShift);
+        }
+    }
+
+    public bool IsSystemThemeSelected
+    {
+        get => ThemeMode == AppThemeMode.System;
+        set
+        {
+            if (value)
+                SetThemeMode(AppThemeMode.System);
+        }
+    }
     [ObservableProperty] private bool _isConnected;
     [ObservableProperty] private bool _isSmpPlayerActive;
     [ObservableProperty] private string _activeSmpFileName = string.Empty;
@@ -234,13 +267,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Action<Action>? uiDispatcher = null,
         Func<UsoProbeResult>? usoScanner = null,
         bool autoStart = true,
-        string? stateFilePath = null)
+        string? stateFilePath = null,
+        bool initialSystemIsDark = true)
     {
         _engineFactory = engineFactory ?? (cfg => new DspEngineClient(cfg));
         _dispatchToUi = uiDispatcher ?? (action => Dispatcher.UIThread.Post(action, DispatcherPriority.Render));
         _usoScanner = usoScanner ?? DspEngineClient.ScanLegacyUso;
         _stateFilePath = stateFilePath
             ?? (engineFactory is null && usoScanner is null ? WorkspaceStateStore.DefaultFilePath : null);
+        _systemIsDark = initialSystemIsDark;
 
         _selectedFormat = FormatOptions[0];
         _selectedSpeed = SpeedOptions[0];
@@ -413,17 +448,64 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         };
     }
 
+    public void SetThemeMode(AppThemeMode mode)
+    {
+        ThemeMode = mode;
+        ApplyEffectiveThemePresentation();
+        NotifyThemeSelectionFlags();
+
+        if (ThemeModeChanged is not null)
+        {
+            ThemeModeChanged.Invoke(this, mode);
+        }
+        else if (Application.Current is not null)
+        {
+            Application.Current.RequestedThemeVariant = AppThemeResolver.ToThemeVariant(mode);
+        }
+
+        SaveSettingsIfReady();
+    }
+
+    public void UpdateSystemTheme(bool systemIsDark)
+    {
+        _systemIsDark = systemIsDark;
+        if (ThemeMode == AppThemeMode.System)
+        {
+            ApplyEffectiveThemePresentation();
+        }
+    }
+
+    [RelayCommand]
+    private void SelectThemeMode(string? modeName)
+    {
+        AppThemeMode parsed = AppThemeResolver.ParseStored(modeName, IsDarkTheme);
+        SetThemeMode(parsed);
+    }
+
     [RelayCommand]
     private void ToggleShiftTheme()
     {
-        IsDarkTheme = !IsDarkTheme;
-        ThemeButtonText = IsDarkTheme ? "Ночная вахта" : "Дневная вахта";
-
-        if (Application.Current is not null)
+        AppThemeMode next = ThemeMode switch
         {
-            Application.Current.RequestedThemeVariant = IsDarkTheme ? ThemeVariant.Dark : ThemeVariant.Light;
-        }
-        SaveSettingsIfReady();
+            AppThemeMode.NightShift => AppThemeMode.DayShift,
+            AppThemeMode.DayShift => AppThemeMode.NightShift,
+            _ => IsDarkTheme ? AppThemeMode.DayShift : AppThemeMode.NightShift
+        };
+        SetThemeMode(next);
+    }
+
+    private void ApplyEffectiveThemePresentation()
+    {
+        bool effectiveDark = AppThemeResolver.ResolveEffectiveIsDark(ThemeMode, _systemIsDark);
+        IsDarkTheme = effectiveDark;
+        ThemeButtonText = AppThemeResolver.GetCompactButtonText(ThemeMode, effectiveDark);
+    }
+
+    private void NotifyThemeSelectionFlags()
+    {
+        OnPropertyChanged(nameof(IsNightThemeSelected));
+        OnPropertyChanged(nameof(IsDayThemeSelected));
+        OnPropertyChanged(nameof(IsSystemThemeSelected));
     }
 
     [RelayCommand]
@@ -461,6 +543,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Settings = new AppSettingsDto
             {
                 IsDarkTheme = IsDarkTheme,
+                ThemeMode = AppThemeResolver.ToStoredString(ThemeMode),
                 FormatId = (int)(SelectedFormat?.Format ?? DspFrameFormat.StdGk),
                 GainIndex = GainIndex,
                 CarrierFreqHz = CarrierFreqHz,
@@ -491,8 +574,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (s is null)
             return;
 
-        IsDarkTheme = s.IsDarkTheme;
-        ThemeButtonText = IsDarkTheme ? "Ночная вахта" : "Дневная вахта";
+        ThemeMode = AppThemeResolver.ParseStored(s.ThemeMode, s.IsDarkTheme);
+        ApplyEffectiveThemePresentation();
+        NotifyThemeSelectionFlags();
 
         FormatOption? fmt = FormatOptions.FirstOrDefault(f => (int)f.Format == s.FormatId);
         if (fmt is not null)

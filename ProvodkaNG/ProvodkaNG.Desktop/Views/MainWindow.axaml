@@ -68,7 +68,20 @@
         </MenuItem>
 
         <MenuItem Header="_Вид">
-          <MenuItem Header="Переключить тему (Ночная / Дневная вахта)" Command="{Binding ToggleShiftThemeCommand}" />
+          <MenuItem Header="_Тема">
+            <MenuItem Header="Ночная вахта"
+                      ToggleType="Radio"
+                      GroupName="AppThemeMode"
+                      IsChecked="{Binding IsNightThemeSelected, Mode=TwoWay}" />
+            <MenuItem Header="Дневная вахта"
+                      ToggleType="Radio"
+                      GroupName="AppThemeMode"
+                      IsChecked="{Binding IsDayThemeSelected, Mode=TwoWay}" />
+            <MenuItem Header="Как в системе"
+                      ToggleType="Radio"
+                      GroupName="AppThemeMode"
+                      IsChecked="{Binding IsSystemThemeSelected, Mode=TwoWay}" />
+          </MenuItem>
         </MenuItem>
       </Menu>
     </Border>

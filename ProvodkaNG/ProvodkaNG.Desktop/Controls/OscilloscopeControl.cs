@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Styling;
 
 namespace ProvodkaNG.Desktop.Controls;
 
@@ -41,6 +42,7 @@ public sealed class OscilloscopeControl : Control
     {
         MinHeight = 140;
         ClipToBounds = true;
+        ActualThemeVariantChanged += (_, _) => InvalidateVisual();
     }
 
     public double[]? RawSamples
@@ -82,7 +84,7 @@ public sealed class OscilloscopeControl : Control
         if (w < 40 || h < 40)
             return;
 
-        bool dark = IsDarkTheme;
+        bool dark = IsSet(IsDarkThemeProperty) ? IsDarkTheme : ActualThemeVariant != ThemeVariant.Light;
         var bg = new SolidColorBrush(dark ? Color.Parse("#090D12") : Color.Parse("#FFFFFF"));
         var gridPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#1E293B") : Color.Parse("#E2E8F0")), 1.0);
         var zeroPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#334155") : Color.Parse("#94A3B8")), 1.2);

@@ -1,3 +1,5 @@
+using Avalonia;
+using Dock.Avalonia.Controls;
 using Dock.Model.Controls;
 using Dock.Model.Core;
 using Dock.Model.Mvvm;
@@ -24,6 +26,24 @@ public sealed class ProvodkaDockFactory : Factory
     public ProvodkaDockFactory(MainWindowViewModel main)
     {
         _main = main;
+    }
+
+    public override void InitLayout(IDockable layout)
+    {
+        HostWindowLocator = new Dictionary<string, Func<IHostWindow?>>
+        {
+            [nameof(IDockWindow)] = () =>
+            {
+                var host = new HostWindow();
+                if (Application.Current is { } app)
+                {
+                    host.RequestedThemeVariant = app.RequestedThemeVariant;
+                }
+                return host;
+            }
+        };
+
+        base.InitLayout(layout);
     }
 
     public override IRootDock CreateLayout()

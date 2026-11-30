@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Styling;
 using ProvodkaNG.Core.Native;
 
 namespace ProvodkaNG.Desktop.Controls;
@@ -39,6 +40,11 @@ public sealed class ToolfaceDialControl : Control
             ChannelProperty,
             HistoryAnglesProperty,
             IsDarkThemeProperty);
+    }
+
+    public ToolfaceDialControl()
+    {
+        ActualThemeVariantChanged += (_, _) => InvalidateVisual();
     }
 
     public double AngleDeg
@@ -91,7 +97,7 @@ public sealed class ToolfaceDialControl : Control
         double outerRadius = (size * 0.5) - 12.0;
         double innerRadius = outerRadius * 0.62;
 
-        bool dark = IsDarkTheme;
+        bool dark = IsSet(IsDarkThemeProperty) ? IsDarkTheme : ActualThemeVariant != ThemeVariant.Light;
         var faceBg = new SolidColorBrush(dark ? Color.Parse("#0F151D") : Color.Parse("#FFFFFF"));
         var ringColor = dark ? Color.Parse("#2B384A") : Color.Parse("#94A3B8");
         var tickMajorColor = dark ? Color.Parse("#CBD5E1") : Color.Parse("#334155");
@@ -101,9 +107,9 @@ public sealed class ToolfaceDialControl : Control
 
         Color accentColor = Channel switch
         {
-            DspToolfaceChannel.Magnetic => Color.Parse("#22D3EE"),
-            DspToolfaceChannel.Static => Color.Parse("#10B981"),
-            _ => Color.Parse("#F59E0B")
+            DspToolfaceChannel.Magnetic => dark ? Color.Parse("#22D3EE") : Color.Parse("#0284C7"),
+            DspToolfaceChannel.Static => dark ? Color.Parse("#10B981") : Color.Parse("#047857"),
+            _ => dark ? Color.Parse("#F59E0B") : Color.Parse("#B45309")
         };
 
         var accentBrush = new SolidColorBrush(accentColor);

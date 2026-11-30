@@ -4,7 +4,7 @@
              xmlns:vm="using:ProvodkaNG.Desktop.ViewModels"
              xmlns:ctrl="using:ProvodkaNG.Desktop.Controls"
              x:Class="ProvodkaNG.Desktop.App"
-             RequestedThemeVariant="Dark">
+             RequestedThemeVariant="Default">
 
   <Application.Styles>
     <FluentTheme />
