@@ -365,11 +365,17 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
 
                 int[] trace = n == cap ? buf : buf[..n];
                 int[] profile = new int[53];
-                fixed (int* dst = profile) {
+                fixed (int* dst = profile)
+                {
                     int size;
                     try { size = DspNativeMethods.GetLockedProfile(_handle, dst, profile.Length); }
                     catch (EntryPointNotFoundException) { size = 0; }
-                    return new SyncCorrTraceSnapshot(trace, livePct, lockedPct, lockCount, size == 53 ? profile : null, DspNativeMethods.SyncWindowPoints(_handle));
+
+                    int windowPoints;
+                    try { windowPoints = DspNativeMethods.SyncWindowPoints(_handle); }
+                    catch (EntryPointNotFoundException) { windowPoints = trace.Length; }
+
+                    return new SyncCorrTraceSnapshot(trace, livePct, lockedPct, lockCount, size == 53 ? profile : null, windowPoints);
                 }
             }
         }

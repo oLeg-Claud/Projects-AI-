@@ -181,6 +181,8 @@ public sealed class SyncCorrelationControl : Control
         if (trace is { Length: > 0 })
         {
             int count = trace.Length;
+            int spanPoints = Math.Max(WindowPoints, count);
+            double xDenom = Math.Max(1, spanPoints - 1);
             var lineGeo = new StreamGeometry();
             var fillGeo = new StreamGeometry();
             using (var lctx = lineGeo.Open())
@@ -189,7 +191,7 @@ public sealed class SyncCorrelationControl : Control
                 double lastX = padL;
                 for (int i = 0; i < count; i++)
                 {
-                    double x = padL + (double)i / Math.Max(1, WindowPoints - 1) * plotW;
+                    double x = spanPoints <= 1 ? padL + plotW * 0.5 : padL + (double)i / xDenom * plotW;
                     double y = ValToY(trace[i]);
                     lastX = x;
 
@@ -220,7 +222,7 @@ public sealed class SyncCorrelationControl : Control
                          .SelectMany(g => g.OrderByDescending(i => Math.Abs(trace[i])).Take(2)))
             {
                 int v = trace[i];
-                double x = padL + (double)i / Math.Max(1, WindowPoints - 1) * plotW;
+                double x = spanPoints <= 1 ? padL + plotW * 0.5 : padL + (double)i / xDenom * plotW;
                 double y = ValToY(v);
                 bool pos = v >= 0;
                 context.DrawLine(pos ? posPeakPen : negPeakPen, new Point(x, midY), new Point(x, y));

@@ -44,7 +44,8 @@ public sealed record VectorCellViewModel(
 /// </summary>
 public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
-    private const int SignalWindowLength = 1024;
+    private const int DefaultSignalWindowLength = 1024;
+    private const int MaxSignalWindowLength = 4096;
     private const int FftWindowLength = 512;
     private const int MaxToolfaceTrail = 6;
     private const int MaxSyncHistory = 40;
@@ -54,8 +55,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly Func<DspSettings, IDspEngineClient> _engineFactory;
     private readonly Func<UsoProbeResult> _usoScanner;
     private readonly object _signalLock = new();
-    private readonly double[] _rawRing = new double[SignalWindowLength];
-    private readonly double[] _firRing = new double[SignalWindowLength];
+    private double[] _rawRing = new double[DefaultSignalWindowLength];
+    private double[] _firRing = new double[DefaultSignalWindowLength];
     private readonly CancellationTokenSource _supervisorCts = new();
     private readonly SemaphoreSlim _wakeupSignal = new(0, 1);
     private readonly ProvodkaDockFactory _dockFactory;
@@ -257,6 +258,85 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private double[]? _oscFilteredSamples;
     [ObservableProperty] private bool _adcOverflowFlag;
     [ObservableProperty] private long _totalSamplesReceived;
+    [ObservableProperty] private OscilloscopeSweepMode _oscSweepMode = OscilloscopeSweepMode.Cyclic;
+    [ObservableProperty] private OscilloscopeDisplayUnit _oscDisplayUnit = OscilloscopeDisplayUnit.Volts;
+    [ObservableProperty] private OscilloscopeCoupling _oscCoupling = OscilloscopeCoupling.Ac;
+    [ObservableProperty] private bool _oscShowRaw = true;
+    [ObservableProperty] private bool _oscShowFiltered = true;
+    [ObservableProperty] private bool _oscShowGrid = true;
+    [ObservableProperty] private bool _oscDivideByPga = true;
+    [ObservableProperty] private bool _oscIsFrozen;
+    [ObservableProperty] private int _oscWindowLength = DefaultSignalWindowLength;
+    [ObservableProperty] private double _oscManualRangeVolts;
+    [ObservableProperty] private int _oscSweepWriteIndex;
+    [ObservableProperty] private int _oscSweepFilledCount;
+
+    public bool IsOscCyclicMode
+    {
+        get => OscSweepMode == OscilloscopeSweepMode.Cyclic;
+        set { if (value) SetOscSweepMode(OscilloscopeSweepMode.Cyclic); }
+    }
+
+    public bool IsOscScrollMode
+    {
+        get => OscSweepMode == OscilloscopeSweepMode.Scroll;
+        set { if (value) SetOscSweepMode(OscilloscopeSweepMode.Scroll); }
+    }
+
+    public bool IsOscVoltsUnit
+    {
+        get => OscDisplayUnit == OscilloscopeDisplayUnit.Volts;
+        set { if (value) SetOscDisplayUnit(OscilloscopeDisplayUnit.Volts); }
+    }
+
+    public bool IsOscCountsUnit
+    {
+        get => OscDisplayUnit == OscilloscopeDisplayUnit.AdcCounts;
+        set { if (value) SetOscDisplayUnit(OscilloscopeDisplayUnit.AdcCounts); }
+    }
+
+    public bool IsOscAcCoupling
+    {
+        get => OscCoupling == OscilloscopeCoupling.Ac;
+        set { if (value) SetOscCoupling(OscilloscopeCoupling.Ac); }
+    }
+
+    public bool IsOscDcCoupling
+    {
+        get => OscCoupling == OscilloscopeCoupling.Dc;
+        set { if (value) SetOscCoupling(OscilloscopeCoupling.Dc); }
+    }
+
+    public bool IsOscAutoScale
+    {
+        get => OscManualRangeVolts <= 0.0;
+        set { if (value) SetOscManualRangeVolts(0.0); }
+    }
+
+    public bool IsOscWindow512
+    {
+        get => OscWindowLength == 512;
+        set { if (value) SetOscWindowLength(512); }
+    }
+
+    public bool IsOscWindow1024
+    {
+        get => OscWindowLength == 1024;
+        set { if (value) SetOscWindowLength(1024); }
+    }
+
+    public bool IsOscWindow2048
+    {
+        get => OscWindowLength == 2048;
+        set { if (value) SetOscWindowLength(2048); }
+    }
+
+    public bool IsOscWindow4096
+    {
+        get => OscWindowLength == 4096;
+        set { if (value) SetOscWindowLength(4096); }
+    }
+
     [ObservableProperty] private SpectrumSnapshot? _latestSpectrum;
     [ObservableProperty] private int[]? _latestCodeScoresPct;
     [ObservableProperty] private int _latestWinningCode5Bit = -1;
@@ -441,6 +521,171 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     partial void OnChopEnabledChanged(bool value) => ApplyV2OptionsLiveIfRunning();
+
+    partial void OnOscShowRawChanged(bool value) => SaveSettingsIfReady();
+    partial void OnOscShowFilteredChanged(bool value) => SaveSettingsIfReady();
+    partial void OnOscShowGridChanged(bool value) => SaveSettingsIfReady();
+    partial void OnOscDivideByPgaChanged(bool value) => SaveSettingsIfReady();
+
+    partial void OnOscIsFrozenChanged(bool value)
+    {
+        if (!value)
+        {
+            ForceRefreshOscilloscopeBuffer();
+        }
+    }
+
+    public void SetOscSweepMode(OscilloscopeSweepMode mode)
+    {
+        if (OscSweepMode == mode)
+            return;
+
+        OscSweepMode = mode;
+        OnPropertyChanged(nameof(IsOscCyclicMode));
+        OnPropertyChanged(nameof(IsOscScrollMode));
+        ForceRefreshOscilloscopeBuffer();
+        SaveSettingsIfReady();
+    }
+
+    public void SetOscDisplayUnit(OscilloscopeDisplayUnit unit)
+    {
+        if (OscDisplayUnit == unit)
+            return;
+
+        OscDisplayUnit = unit;
+        OnPropertyChanged(nameof(IsOscVoltsUnit));
+        OnPropertyChanged(nameof(IsOscCountsUnit));
+        SaveSettingsIfReady();
+    }
+
+    public void SetOscCoupling(OscilloscopeCoupling coupling)
+    {
+        if (OscCoupling == coupling)
+            return;
+
+        OscCoupling = coupling;
+        OnPropertyChanged(nameof(IsOscAcCoupling));
+        OnPropertyChanged(nameof(IsOscDcCoupling));
+        SaveSettingsIfReady();
+    }
+
+    public void SetOscManualRangeVolts(double volts)
+    {
+        double clamped = double.IsFinite(volts) && volts > 0.0 ? volts : 0.0;
+        if (Math.Abs(OscManualRangeVolts - clamped) < 1e-9)
+            return;
+
+        OscManualRangeVolts = clamped;
+        OnPropertyChanged(nameof(IsOscAutoScale));
+        SaveSettingsIfReady();
+    }
+
+    [RelayCommand]
+    private void SetOscManualRange(string? voltsStr)
+    {
+        if (double.TryParse(voltsStr, NumberStyles.Float, CultureInfo.InvariantCulture, out double volts))
+        {
+            SetOscManualRangeVolts(volts);
+        }
+    }
+
+    public void SetOscWindowLength(int length)
+    {
+        int normalized = length switch
+        {
+            <= 512 => 512,
+            <= 1024 => 1024,
+            <= 2048 => 2048,
+            _ => MaxSignalWindowLength
+        };
+
+        if (OscWindowLength == normalized && _rawRing.Length == normalized)
+            return;
+
+        ResizeSignalRings(normalized);
+        OscWindowLength = normalized;
+        OnPropertyChanged(nameof(IsOscWindow512));
+        OnPropertyChanged(nameof(IsOscWindow1024));
+        OnPropertyChanged(nameof(IsOscWindow2048));
+        OnPropertyChanged(nameof(IsOscWindow4096));
+        ForceRefreshOscilloscopeBuffer();
+        SaveSettingsIfReady();
+    }
+
+    [RelayCommand]
+    private void ClearOscilloscope()
+    {
+        lock (_signalLock)
+        {
+            Array.Clear(_rawRing);
+            Array.Clear(_firRing);
+            _ringHead = 0;
+            _ringFilled = 0;
+            _signalDirty = false;
+        }
+
+        _dispatchToUi(() =>
+        {
+            OscRawSamples = new double[_rawRing.Length];
+            OscFilteredSamples = new double[_firRing.Length];
+            OscSweepWriteIndex = 0;
+            OscSweepFilledCount = 0;
+        });
+    }
+
+    private void ResizeSignalRings(int newLength)
+    {
+        lock (_signalLock)
+        {
+            if (_rawRing.Length == newLength)
+                return;
+
+            int oldLen = _rawRing.Length;
+            int valid = Math.Min(_ringFilled, oldLen);
+            double[] linearRaw = new double[valid];
+            double[] linearFir = new double[valid];
+
+            if (valid > 0)
+            {
+                int start = (_ringHead - valid + oldLen) % oldLen;
+                int firstPart = Math.Min(valid, oldLen - start);
+                Array.Copy(_rawRing, start, linearRaw, 0, firstPart);
+                Array.Copy(_firRing, start, linearFir, 0, firstPart);
+                int secondPart = valid - firstPart;
+                if (secondPart > 0)
+                {
+                    Array.Copy(_rawRing, 0, linearRaw, firstPart, secondPart);
+                    Array.Copy(_firRing, 0, linearFir, firstPart, secondPart);
+                }
+            }
+
+            var nextRaw = new double[newLength];
+            var nextFir = new double[newLength];
+            int keep = Math.Min(valid, newLength);
+            if (keep > 0)
+            {
+                int srcOffset = valid - keep;
+                Array.Copy(linearRaw, srcOffset, nextRaw, 0, keep);
+                Array.Copy(linearFir, srcOffset, nextFir, 0, keep);
+            }
+
+            _rawRing = nextRaw;
+            _firRing = nextFir;
+            _ringFilled = keep;
+            _ringHead = keep % newLength;
+            _signalDirty = keep > 0;
+        }
+    }
+
+    private void ForceRefreshOscilloscopeBuffer()
+    {
+        lock (_signalLock)
+        {
+            if (_ringFilled > 0)
+                _signalDirty = true;
+        }
+        FlushPlotsToUi();
+    }
 
     public UsoV2Options BuildUsoV2Options() => new()
     {
@@ -629,7 +874,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 RateModeIndex = rateIdx,
                 AdcFilterCode = SelectedAdcFilter?.FilterCode ?? 3,
                 McuLpfModeCode = SelectedMcuLpfMode?.ModeCode ?? 1,
-                InputMuxCode = SelectedInputMux?.MuxCode ?? 0x89
+                InputMuxCode = SelectedInputMux?.MuxCode ?? 0x89,
+                OscSweepMode = OscilloscopeVoltageFormatter.ToStoredString(OscSweepMode),
+                OscDisplayUnit = OscilloscopeVoltageFormatter.ToStoredString(OscDisplayUnit),
+                OscCoupling = OscilloscopeVoltageFormatter.ToStoredString(OscCoupling),
+                OscShowRaw = OscShowRaw,
+                OscShowFiltered = OscShowFiltered,
+                OscShowGrid = OscShowGrid,
+                OscDivideByPga = OscDivideByPga,
+                OscWindowLength = OscWindowLength,
+                OscManualRangeVolts = OscManualRangeVolts
             },
             DockLayout = _dockFactory.CaptureLayout(Layout)
         };
@@ -690,6 +944,39 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         InputMuxOption? mux = InputMuxOptions.FirstOrDefault(o => o.MuxCode == s.InputMuxCode);
         if (mux is not null)
             SelectedInputMux = mux;
+
+        OscSweepMode = OscilloscopeVoltageFormatter.ParseSweepMode(s.OscSweepMode);
+        OscDisplayUnit = OscilloscopeVoltageFormatter.ParseDisplayUnit(s.OscDisplayUnit);
+        OscCoupling = OscilloscopeVoltageFormatter.ParseCoupling(s.OscCoupling);
+        OscShowRaw = s.OscShowRaw;
+        OscShowFiltered = s.OscShowFiltered;
+        OscShowGrid = s.OscShowGrid;
+        OscDivideByPga = s.OscDivideByPga;
+        OscManualRangeVolts = double.IsFinite(s.OscManualRangeVolts) && s.OscManualRangeVolts > 0.0
+            ? s.OscManualRangeVolts
+            : 0.0;
+
+        int savedWin = s.OscWindowLength switch
+        {
+            512 => 512,
+            2048 => 2048,
+            4096 => 4096,
+            _ => DefaultSignalWindowLength
+        };
+        ResizeSignalRings(savedWin);
+        OscWindowLength = savedWin;
+
+        OnPropertyChanged(nameof(IsOscCyclicMode));
+        OnPropertyChanged(nameof(IsOscScrollMode));
+        OnPropertyChanged(nameof(IsOscVoltsUnit));
+        OnPropertyChanged(nameof(IsOscCountsUnit));
+        OnPropertyChanged(nameof(IsOscAcCoupling));
+        OnPropertyChanged(nameof(IsOscDcCoupling));
+        OnPropertyChanged(nameof(IsOscAutoScale));
+        OnPropertyChanged(nameof(IsOscWindow512));
+        OnPropertyChanged(nameof(IsOscWindow1024));
+        OnPropertyChanged(nameof(IsOscWindow2048));
+        OnPropertyChanged(nameof(IsOscWindow4096));
     }
 
     [RelayCommand]
@@ -830,10 +1117,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         double[]? rawSnap = null;
         double[]? firSnap = null;
+        double[]? fftLinearSnap = null;
         bool overflow = false;
         long totalSamples = 0;
         int validCount = 0;
+        int writeIdx = 0;
         bool hasSignal = false;
+        bool isCyclic = OscSweepMode == OscilloscopeSweepMode.Cyclic;
+        bool isFrozen = OscIsFrozen;
 
         lock (_signalLock)
         {
@@ -842,17 +1133,46 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 _signalDirty = false;
                 hasSignal = true;
 
+                int ringLen = _rawRing.Length;
                 validCount = _ringFilled;
+                writeIdx = _ringHead;
                 overflow = _latestOverflow;
                 totalSamples = _totalSamples;
 
-                rawSnap = new double[SignalWindowLength];
-                firSnap = new double[SignalWindowLength];
-                int tailLen = SignalWindowLength - _ringHead;
-                Array.Copy(_rawRing, _ringHead, rawSnap, 0, tailLen);
-                Array.Copy(_rawRing, 0, rawSnap, tailLen, _ringHead);
-                Array.Copy(_firRing, _ringHead, firSnap, 0, tailLen);
-                Array.Copy(_firRing, 0, firSnap, tailLen, _ringHead);
+                // Always build chronological tail for FFT spectrum
+                int fftCount = Math.Min(validCount, FftWindowLength);
+                if (fftCount >= 64)
+                {
+                    fftLinearSnap = new double[fftCount];
+                    int start = (_ringHead - fftCount + ringLen) % ringLen;
+                    int firstPart = Math.Min(fftCount, ringLen - start);
+                    Array.Copy(_firRing, start, fftLinearSnap, 0, firstPart);
+                    int secondPart = fftCount - firstPart;
+                    if (secondPart > 0)
+                        Array.Copy(_firRing, 0, fftLinearSnap, firstPart, secondPart);
+                }
+
+                if (!isFrozen)
+                {
+                    rawSnap = new double[ringLen];
+                    firSnap = new double[ringLen];
+
+                    if (isCyclic)
+                    {
+                        // Stationary cyclic buffer: new samples overwrite at _ringHead without scrolling
+                        Array.Copy(_rawRing, 0, rawSnap, 0, ringLen);
+                        Array.Copy(_firRing, 0, firSnap, 0, ringLen);
+                    }
+                    else
+                    {
+                        // Scrolling chronological ribbon (oldest -> newest)
+                        int tailLen = ringLen - _ringHead;
+                        Array.Copy(_rawRing, _ringHead, rawSnap, 0, tailLen);
+                        Array.Copy(_rawRing, 0, rawSnap, tailLen, _ringHead);
+                        Array.Copy(_firRing, _ringHead, firSnap, 0, tailLen);
+                        Array.Copy(_firRing, 0, firSnap, tailLen, _ringHead);
+                    }
+                }
             }
         }
 
@@ -874,13 +1194,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
 
         SpectrumSnapshot? spec = null;
-        if (hasSignal && firSnap is not null && validCount >= 64)
+        if (fftLinearSnap is { Length: >= 64 })
         {
             double fsForFft = ActiveSampleRateHz > 1.0 ? ActiveSampleRateHz : 250.0;
-            spec = SignalAnalyzer.ComputeSpectrum(
-                firSnap.AsSpan(Math.Max(0, SignalWindowLength - Math.Min(validCount, FftWindowLength))),
-                fsForFft,
-                FftWindowLength);
+            spec = SignalAnalyzer.ComputeSpectrum(fftLinearSnap, fsForFft, FftWindowLength);
         }
 
         int spPeak = 0;
@@ -895,10 +1212,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         _dispatchToUi(() =>
         {
-            if (hasSignal && rawSnap is not null && firSnap is not null)
+            if (hasSignal)
             {
-                OscRawSamples = rawSnap;
-                OscFilteredSamples = firSnap;
+                if (!isFrozen && rawSnap is not null && firSnap is not null)
+                {
+                    OscRawSamples = rawSnap;
+                    OscFilteredSamples = firSnap;
+                    OscSweepWriteIndex = writeIdx;
+                    OscSweepFilledCount = validCount;
+                }
                 AdcOverflowFlag = overflow;
                 TotalSamplesReceived = totalSamples;
                 if (spec is not null)
@@ -1383,15 +1705,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         bool shouldFlushImmediately = false;
         lock (_signalLock)
         {
+            int ringLen = _rawRing.Length;
             int n = Math.Min(block.RawSamples.Length, block.FilteredSamples.Length);
             bool wasEmpty = _totalSamples == 0;
             for (int i = 0; i < n; i++)
             {
                 _rawRing[_ringHead] = block.RawSamples[i];
                 _firRing[_ringHead] = block.FilteredSamples[i];
-                _ringHead = (_ringHead + 1) % SignalWindowLength;
+                _ringHead = (_ringHead + 1) % ringLen;
             }
-            _ringFilled = Math.Min(SignalWindowLength, _ringFilled + n);
+            _ringFilled = Math.Min(ringLen, _ringFilled + n);
             _totalSamples += n;
             _latestOverflow = block.OverflowDetected;
             _signalDirty = true;

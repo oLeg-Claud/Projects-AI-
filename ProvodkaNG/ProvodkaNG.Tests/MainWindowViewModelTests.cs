@@ -638,4 +638,176 @@ public sealed class MainWindowViewModelTests
         Assert.NotNull(vm.Layout);
         Assert.NotSame(previousLayout, vm.Layout);
     }
+
+    [Fact]
+    public void OscilloscopeVoltageFormatter_ConvertsAds1262CountsToHumanReadableVolts()
+    {
+        // Full-scale ADS1262: 2^31 counts = 2.5 V at PGA x1 (gainIndex=0)
+        Assert.Equal(2.5, OscilloscopeVoltageFormatter.CountsToVolts(2147483648.0, gainIndex: 0), precision: 9);
+        Assert.Equal(0.625, OscilloscopeVoltageFormatter.CountsToVolts(2147483648.0, gainIndex: 2), precision: 9);
+        Assert.Equal(2.5 / 32.0, OscilloscopeVoltageFormatter.CountsToVolts(2147483648.0, gainIndex: 5), precision: 9);
+
+        // DivideByPga=false ignores PGA gain step
+        Assert.Equal(2.5, OscilloscopeVoltageFormatter.CountsToVolts(2147483648.0, gainIndex: 5, divideByPga: false), precision: 9);
+
+        // Human-readable SI unit formatting (В, мВ, мкВ, нВ)
+        Assert.Equal("2.500 В", OscilloscopeVoltageFormatter.FormatVolts(2.5));
+        Assert.Equal("+12.40 мВ", OscilloscopeVoltageFormatter.FormatVolts(0.0124, showPlusSign: true));
+        Assert.Equal("-58.2 мкВ", OscilloscopeVoltageFormatter.FormatVolts(-58.2e-6, showPlusSign: true));
+        Assert.Equal("500 нВ", OscilloscopeVoltageFormatter.FormatVolts(500e-9));
+        Assert.Equal("0.0 мкВ", OscilloscopeVoltageFormatter.FormatVolts(0.0));
+
+        // Amplitude & signed count helpers
+        Assert.Equal("±2.500 В", OscilloscopeVoltageFormatter.FormatAmplitude(2147483648.0, OscilloscopeDisplayUnit.Volts, 0));
+        Assert.Equal("±50.0k", OscilloscopeVoltageFormatter.FormatAmplitude(50_000.0, OscilloscopeDisplayUnit.AdcCounts, 0));
+        Assert.Equal("+10.00M", OscilloscopeVoltageFormatter.FormatSignedValue(10_000_000.0, OscilloscopeDisplayUnit.AdcCounts, 0));
+    }
+
+    [Fact]
+    public void OscilloscopeSweepMode_CyclicOverwritesWithoutScrolling_AndPersistsSettings()
+    {
+        string tempPath = Path.Combine(Path.GetTempPath(), $"provodka_osc_{Guid.NewGuid():N}.json");
+        try
+        {
+            var fake = new FakeDspEngine();
+            using (var vm1 = new MainWindowViewModel(
+                engineFactory: _ => fake,
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult("COM4", true, 206, DspStatusCode.Ok),
+                autoStart: false,
+                stateFilePath: tempPath))
+            {
+                // Default mode is Cyclic + Volts + AC
+                Assert.Equal(OscilloscopeSweepMode.Cyclic, vm1.OscSweepMode);
+                Assert.True(vm1.IsOscCyclicMode);
+                Assert.Equal(OscilloscopeDisplayUnit.Volts, vm1.OscDisplayUnit);
+                Assert.Equal(OscilloscopeCoupling.Ac, vm1.OscCoupling);
+
+                // Resize window to 512 and push samples via direct engine session
+                vm1.SetOscWindowLength(512);
+                Assert.Equal(512, vm1.OscWindowLength);
+                Assert.True(vm1.IsOscWindow512);
+
+                // Configure settings and persist
+                vm1.SetOscSweepMode(OscilloscopeSweepMode.Scroll);
+                vm1.SetOscDisplayUnit(OscilloscopeDisplayUnit.AdcCounts);
+                vm1.SetOscCoupling(OscilloscopeCoupling.Dc);
+                vm1.OscShowRaw = false;
+                vm1.OscShowGrid = false;
+                vm1.OscDivideByPga = false;
+                vm1.SetOscManualRangeVolts(0.05);
+            }
+
+            using var vm2 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath);
+
+            Assert.Equal(OscilloscopeSweepMode.Scroll, vm2.OscSweepMode);
+            Assert.True(vm2.IsOscScrollMode);
+            Assert.Equal(OscilloscopeDisplayUnit.AdcCounts, vm2.OscDisplayUnit);
+            Assert.True(vm2.IsOscCountsUnit);
+            Assert.Equal(OscilloscopeCoupling.Dc, vm2.OscCoupling);
+            Assert.True(vm2.IsOscDcCoupling);
+            Assert.False(vm2.OscShowRaw);
+            Assert.True(vm2.OscShowFiltered);
+            Assert.False(vm2.OscShowGrid);
+            Assert.False(vm2.OscDivideByPga);
+            Assert.Equal(512, vm2.OscWindowLength);
+            Assert.Equal(0.05, vm2.OscManualRangeVolts, precision: 6);
+            Assert.False(vm2.IsOscAutoScale);
+
+            // Clear command resets cursor and filled count cleanly
+            vm2.ClearOscilloscopeCommand.Execute(null);
+            Assert.Equal(0, vm2.OscSweepWriteIndex);
+            Assert.Equal(0, vm2.OscSweepFilledCount);
+            Assert.NotNull(vm2.OscRawSamples);
+            Assert.Equal(512, vm2.OscRawSamples!.Length);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    [Fact]
+    public void FloatingPanel_EnablesDockViaOriginalOwner_AndRedocksToExactLastSlot()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            autoStart: false);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
+        var leftDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
+        IDockable usoTool = Assert.Single(leftDock.VisibleDockables!);
+
+        // 1. Float a single-panel dock (LeftToolDock collapses so remaining docks fill space)
+        factory.FloatDockable(usoTool);
+
+        Assert.True(factory.IsFloatingInWindow(usoTool));
+        Assert.NotNull(usoTool.OriginalOwner); // Enables Dock 12.2.0 built-in "Dock" menu item
+        Assert.DoesNotContain(leftDock, mainSplit.VisibleDockables!);
+
+        // 2. Invoke PinDockable (the command bound to the "Dock" MenuItem) -> restores to LeftToolDock at index 0
+        factory.PinDockable(usoTool);
+
+        Assert.False(factory.IsFloatingInWindow(usoTool));
+        Assert.Null(usoTool.OriginalOwner);
+        Assert.True(root.Windows is null || root.Windows.Count == 0);
+
+        var restoredMainDocks = mainSplit.VisibleDockables!
+            .Where(d => d is IDock && d is not IProportionalDockSplitter)
+            .Cast<IDock>()
+            .ToList();
+        Assert.Equal(3, restoredMainDocks.Count);
+        Assert.Equal("LeftToolDock", restoredMainDocks[0].Id);
+        Assert.Equal("CenterDock", restoredMainDocks[1].Id);
+        Assert.Equal("RightToolDock", restoredMainDocks[2].Id);
+        Assert.Contains(usoTool, restoredMainDocks[0].VisibleDockables!);
+        Assert.InRange(restoredMainDocks.Sum(d => d.Proportion), 0.999, 1.001);
+
+        // 3. Float one tab from multi-tab BottomToolDock (InclinometryTool + VectorsTool) -> redocks into same ToolDock at index 0
+        var centerDock = Assert.IsAssignableFrom<IProportionalDock>(restoredMainDocks[1]);
+        var bottomDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "BottomToolDock");
+        IDockable inclinometryTool = bottomDock.VisibleDockables!.Single(d => d.Id == "InclinometryTool");
+
+        factory.FloatDockable(inclinometryTool);
+        Assert.True(factory.IsFloatingInWindow(inclinometryTool));
+        Assert.NotNull(inclinometryTool.OriginalOwner);
+        Assert.Single(bottomDock.VisibleDockables!);
+
+        factory.PinDockable(inclinometryTool);
+        Assert.False(factory.IsFloatingInWindow(inclinometryTool));
+        Assert.Null(inclinometryTool.OriginalOwner);
+        Assert.Equal(2, bottomDock.VisibleDockables!.Count);
+        Assert.Equal("InclinometryTool", bottomDock.VisibleDockables![0].Id);
+        Assert.Equal("VectorsTool", bottomDock.VisibleDockables![1].Id);
+
+        // 4. Drag-to-float via DockService passes targetWindowOwner=mainSplit (IProportionalDock) and sourceToolDock as dockable
+        var oscDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "OscilloscopeDock");
+        IDockable oscPanel = Assert.Single(oscDock.VisibleDockables!);
+
+        factory.SplitToWindow(mainSplit, oscDock, 100, 100, 600, 320);
+        Assert.True(factory.IsFloatingInWindow(oscPanel));
+        Assert.NotNull(oscPanel.OriginalOwner);
+        Assert.DoesNotContain(oscDock, centerDock.VisibleDockables!);
+
+        factory.PinDockable(oscPanel);
+        Assert.False(factory.IsFloatingInWindow(oscPanel));
+        Assert.Null(oscPanel.OriginalOwner);
+        var restoredCenterDocks = centerDock.VisibleDockables!
+            .Where(d => d is IDock && d is not IProportionalDockSplitter)
+            .Cast<IDock>()
+            .ToList();
+        Assert.Equal("OscilloscopeDock", restoredCenterDocks[0].Id);
+        Assert.Contains(oscPanel, restoredCenterDocks[0].VisibleDockables!);
+    }
 }

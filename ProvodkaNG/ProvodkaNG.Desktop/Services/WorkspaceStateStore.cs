@@ -38,6 +38,17 @@ public sealed class AppSettingsDto
     public int AdcFilterCode { get; set; } = 3;
     public int McuLpfModeCode { get; set; } = 1;
     public int InputMuxCode { get; set; } = 0x89;
+
+    // Oscilloscope display preferences
+    public string? OscSweepMode { get; set; }
+    public string? OscDisplayUnit { get; set; }
+    public string? OscCoupling { get; set; }
+    public bool OscShowRaw { get; set; } = true;
+    public bool OscShowFiltered { get; set; } = true;
+    public bool OscShowGrid { get; set; } = true;
+    public bool OscDivideByPga { get; set; } = true;
+    public int OscWindowLength { get; set; } = 1024;
+    public double OscManualRangeVolts { get; set; } = 0.0;
 }
 
 public sealed class DockNodeDto

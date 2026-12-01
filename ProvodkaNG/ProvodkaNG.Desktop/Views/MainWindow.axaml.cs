@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
+using ProvodkaNG.Desktop.Docking;
 using ProvodkaNG.Desktop.Services;
 using ProvodkaNG.Desktop.ViewModels;
 
@@ -14,6 +15,7 @@ public partial class MainWindow : Window
     private double _lastNormalHeight = 920;
     private bool _placementApplied;
     private bool _suppressSaveOnClose;
+    private bool _oscMenuAttached;
 
     public MainWindow()
     {
@@ -32,6 +34,12 @@ public partial class MainWindow : Window
             vm.CaptureWindowPlacement = CaptureWindowPlacement;
             vm.RequestExit = Close;
             ApplySavedPlacementPreOpen(vm.SavedWindowPlacement);
+
+            if (!_oscMenuAttached)
+            {
+                _oscMenuAttached = true;
+                OscilloscopeContextMenuHelper.AttachToWindow(this, vm);
+            }
         }
     }
 

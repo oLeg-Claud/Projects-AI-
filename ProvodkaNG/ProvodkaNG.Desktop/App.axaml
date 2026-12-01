@@ -232,10 +232,110 @@
     <!-- 2. Окно: Осциллограф -->
     <DataTemplate x:DataType="dp:OscilloscopeDocument">
       <Border Background="{DynamicResource BgPanelBrush}" Padding="6">
+        <Border.ContextMenu>
+          <ContextMenu>
+            <MenuItem Header="Режим развёртки">
+              <MenuItem Header="Циклическая (перезапись без прокрутки)"
+                        ToggleType="Radio"
+                        GroupName="OscSweepMode"
+                        IsChecked="{Binding Main.IsOscCyclicMode, Mode=TwoWay}" />
+              <MenuItem Header="Бегущая лента (прокрутка)"
+                        ToggleType="Radio"
+                        GroupName="OscSweepMode"
+                        IsChecked="{Binding Main.IsOscScrollMode, Mode=TwoWay}" />
+            </MenuItem>
+            <MenuItem Header="Единицы измерения">
+              <MenuItem Header="Вольты (В / мВ / мкВ)"
+                        ToggleType="Radio"
+                        GroupName="OscDisplayUnit"
+                        IsChecked="{Binding Main.IsOscVoltsUnit, Mode=TwoWay}" />
+              <MenuItem Header="Отсчёты АЦП (код)"
+                        ToggleType="Radio"
+                        GroupName="OscDisplayUnit"
+                        IsChecked="{Binding Main.IsOscCountsUnit, Mode=TwoWay}" />
+              <Separator />
+              <MenuItem Header="Приводить ко входу УСО (÷ PGA)"
+                        ToggleType="CheckBox"
+                        IsChecked="{Binding Main.OscDivideByPga, Mode=TwoWay}" />
+            </MenuItem>
+            <MenuItem Header="Связь по входу (AC / DC)">
+              <MenuItem Header="AC (центрирование без DC)"
+                        ToggleType="Radio"
+                        GroupName="OscCoupling"
+                        IsChecked="{Binding Main.IsOscAcCoupling, Mode=TwoWay}" />
+              <MenuItem Header="DC (относительно 0 В)"
+                        ToggleType="Radio"
+                        GroupName="OscCoupling"
+                        IsChecked="{Binding Main.IsOscDcCoupling, Mode=TwoWay}" />
+            </MenuItem>
+            <MenuItem Header="Каналы (RAW / КИХ)">
+              <MenuItem Header="Показывать RAW (входной сигнал)"
+                        ToggleType="CheckBox"
+                        IsChecked="{Binding Main.OscShowRaw, Mode=TwoWay}" />
+              <MenuItem Header="Показывать КИХ (после фильтра)"
+                        ToggleType="CheckBox"
+                        IsChecked="{Binding Main.OscShowFiltered, Mode=TwoWay}" />
+            </MenuItem>
+            <MenuItem Header="Масштаб по вертикали">
+              <MenuItem Header="Автомасштаб"
+                        ToggleType="Radio"
+                        GroupName="OscScale"
+                        IsChecked="{Binding Main.IsOscAutoScale, Mode=TwoWay}" />
+              <Separator />
+              <MenuItem Header="±1.00 мВ" Command="{Binding Main.SetOscManualRangeCommand}" CommandParameter="0.001" />
+              <MenuItem Header="±10.00 мВ" Command="{Binding Main.SetOscManualRangeCommand}" CommandParameter="0.01" />
+              <MenuItem Header="±50.00 мВ" Command="{Binding Main.SetOscManualRangeCommand}" CommandParameter="0.05" />
+              <MenuItem Header="±100.0 мВ" Command="{Binding Main.SetOscManualRangeCommand}" CommandParameter="0.1" />
+              <MenuItem Header="±500.0 мВ" Command="{Binding Main.SetOscManualRangeCommand}" CommandParameter="0.5" />
+              <MenuItem Header="±1.000 В" Command="{Binding Main.SetOscManualRangeCommand}" CommandParameter="1.0" />
+              <MenuItem Header="±2.500 В" Command="{Binding Main.SetOscManualRangeCommand}" CommandParameter="2.5" />
+            </MenuItem>
+            <MenuItem Header="Длина окна">
+              <MenuItem Header="512 отсчётов"
+                        ToggleType="Radio"
+                        GroupName="OscWindowLen"
+                        IsChecked="{Binding Main.IsOscWindow512, Mode=TwoWay}" />
+              <MenuItem Header="1024 отсчёта"
+                        ToggleType="Radio"
+                        GroupName="OscWindowLen"
+                        IsChecked="{Binding Main.IsOscWindow1024, Mode=TwoWay}" />
+              <MenuItem Header="2048 отсчётов"
+                        ToggleType="Radio"
+                        GroupName="OscWindowLen"
+                        IsChecked="{Binding Main.IsOscWindow2048, Mode=TwoWay}" />
+              <MenuItem Header="4096 отсчётов"
+                        ToggleType="Radio"
+                        GroupName="OscWindowLen"
+                        IsChecked="{Binding Main.IsOscWindow4096, Mode=TwoWay}" />
+            </MenuItem>
+            <Separator />
+            <MenuItem Header="Сетка осциллографа"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding Main.OscShowGrid, Mode=TwoWay}" />
+            <MenuItem Header="Пауза (стоп-кадр)"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding Main.OscIsFrozen, Mode=TwoWay}" />
+            <MenuItem Header="Очистить осциллограмму"
+                      Command="{Binding Main.ClearOscilloscopeCommand}" />
+          </ContextMenu>
+        </Border.ContextMenu>
         <ctrl:OscilloscopeControl RawSamples="{Binding Main.OscRawSamples}"
                                   FilteredSamples="{Binding Main.OscFilteredSamples}"
                                   OverflowFlag="{Binding Main.AdcOverflowFlag}"
                                   TotalSamplesReceived="{Binding Main.TotalSamplesReceived}"
+                                  GainIndex="{Binding Main.GainIndex}"
+                                  SampleRateHz="{Binding Main.ActiveSampleRateHz}"
+                                  SweepMode="{Binding Main.OscSweepMode}"
+                                  SweepWriteIndex="{Binding Main.OscSweepWriteIndex}"
+                                  SweepFilledCount="{Binding Main.OscSweepFilledCount}"
+                                  DisplayUnit="{Binding Main.OscDisplayUnit}"
+                                  Coupling="{Binding Main.OscCoupling}"
+                                  ShowRawTrace="{Binding Main.OscShowRaw}"
+                                  ShowFilteredTrace="{Binding Main.OscShowFiltered}"
+                                  ShowGrid="{Binding Main.OscShowGrid}"
+                                  DivideByPga="{Binding Main.OscDivideByPga}"
+                                  ManualRangeVolts="{Binding Main.OscManualRangeVolts}"
+                                  IsFrozen="{Binding Main.OscIsFrozen}"
                                   IsDarkTheme="{Binding Main.IsDarkTheme}" />
       </Border>
     </DataTemplate>
