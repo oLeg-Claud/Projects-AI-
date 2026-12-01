@@ -128,14 +128,11 @@ public sealed class CorrelationControl : Control
         var bg = new SolidColorBrush(dark ? Color.Parse("#090D12") : Color.Parse("#FFFFFF"));
         var gridPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#1E293B") : Color.Parse("#E2E8F0")), 1.0);
         var zeroPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#334155") : Color.Parse("#94A3B8")), 1.2);
-        var threshPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#F59E0B") : Color.Parse("#B45309")), 1.3, DashStyle.Dash);
         var mutedBrush = new SolidColorBrush(dark ? Color.Parse("#94A3B8") : Color.Parse("#475569"));
         var okBrush = new SolidColorBrush(dark ? Color.Parse("#10B981") : Color.Parse("#047857"));
         var barIdleBrush = new SolidColorBrush(dark ? Color.Parse("#334155") : Color.Parse("#94A3B8"));
         var barWinPosBrush = new SolidColorBrush(dark ? Color.Parse("#10B981") : Color.Parse("#047857"));
         var barWinNegBrush = new SolidColorBrush(dark ? Color.Parse("#22D3EE") : Color.Parse("#0284C7"));
-        var syncPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#10B981") : Color.Parse("#047857")), 1.6);
-        var syncFill = new SolidColorBrush(dark ? Color.FromArgb(46, 16, 185, 129) : Color.FromArgb(36, 4, 120, 87));
         var typeface = new Typeface("Consolas", FontStyle.Normal, FontWeight.SemiBold);
 
         context.FillRectangle(bg, new Rect(0, 0, w, h));
@@ -164,9 +161,18 @@ public sealed class CorrelationControl : Control
         if (LiveSyncCorrTrace is { Length: 53 } profile)
         {
             double scale = Math.Max(1, profile.Max(v => Math.Abs(v)));
-            Point PointAt(int i) => new(padL + plotW * i / 52, halfTopY - profile[i] / scale * topH * 0.47);
-            for (int i = 1; i < profile.Length; ++i)
-                context.DrawLine(syncPen, PointAt(i-1), PointAt(i));
+            int center = profile.Length / 2;
+            int polarity = profile[center] < 0 ? -1 : 1;
+            double slot = plotW / profile.Length;
+            double width = slot * 0.65;
+            for (int i = 0; i < profile.Length; ++i)
+            {
+                double height = profile[i] * polarity / scale * topH * 0.47;
+                if (height == 0) continue;
+                double x = padL + (i + 0.5) * slot - width / 2;
+                var brush = i == center ? (polarity < 0 ? barWinNegBrush : barWinPosBrush) : barIdleBrush;
+                context.FillRectangle(brush, new Rect(x, halfTopY - Math.Max(0, height), width, Math.Abs(height)));
+            }
         }
 
         // --- BOTTOM ZONE (65%): 16 RM(1,4) Orthogonal Code Bars ---

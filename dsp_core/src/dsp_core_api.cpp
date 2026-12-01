@@ -88,6 +88,12 @@ struct DspEngine {
     int32_t  last_locked_sync_corr_pct{0};
     int32_t  sync_lock_count{0};
 
+    int32_t sync_window_points() const {
+        constexpr int32_t bin_width = kSyncTraceEvalStep * kSyncTraceEvalsPerPt;
+        const int32_t frame_samples = DSP_SYNC_SAMPLES + total_phys_vecs * DSP_VEC_SAMPLES;
+        return (2 * frame_samples + bin_width - 1) / bin_width;
+    }
+
     void push_sync_trace_point_locked(int32_t signed_pct) {
         if (signed_pct > 100) signed_pct = 100;
         if (signed_pct < -100) signed_pct = -100;
@@ -914,7 +920,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_get_sync_corr_trace(
 
     const size_t has_partial = (engine->sync_bucket_evals > 0) ? 1u : 0u;
     const size_t total = engine->sync_trace_count + has_partial;
-    const size_t frame_points = ((DSP_SYNC_SAMPLES + engine->total_phys_vecs * DSP_VEC_SAMPLES) + 31) / 32;
+    const size_t frame_points = engine->sync_window_points();
     const size_t copy_n = std::min({total, frame_points, static_cast<size_t>(max_count)});
     const size_t ring_copy = (has_partial && copy_n > 0) ? (copy_n - 1u) : copy_n;
     const size_t oldest = (engine->sync_trace_head + DspEngine::kSyncTraceCapacity - engine->sync_trace_count)
@@ -933,7 +939,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_get_sync_corr_trace(
 DSPCORE_API int32_t DSPCORE_CALL dsp_sync_window_points(DspEngine* engine) {
     if (!engine) return 0;
     std::lock_guard<std::mutex> lock(engine->mutex);
-    return (DSP_SYNC_SAMPLES + engine->total_phys_vecs * DSP_VEC_SAMPLES + 31) / 32;
+    return engine->sync_window_points();
 }
 
 DSPCORE_API int32_t DSPCORE_CALL dsp_get_locked_profile(DspEngine* engine, int32_t* out, int32_t capacity) {
