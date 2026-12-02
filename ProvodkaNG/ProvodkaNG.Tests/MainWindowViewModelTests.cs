@@ -659,8 +659,53 @@ public sealed class MainWindowViewModelTests
 
         // Amplitude & signed count helpers
         Assert.Equal("±2.500 В", OscilloscopeVoltageFormatter.FormatAmplitude(2147483648.0, OscilloscopeDisplayUnit.Volts, 0));
+        Assert.Equal("±2.048 В", OscilloscopeVoltageFormatter.FormatAmplitude(2147483648.0, OscilloscopeDisplayUnit.Volts, 0, divideByPga: true, fullScaleVolts: OscilloscopeVoltageFormatter.Ads1282FullScaleVolts));
+        Assert.Equal(2.048 / 32.0, OscilloscopeVoltageFormatter.CountsToVolts(2147483648.0, gainIndex: 5, divideByPga: true, fullScaleVolts: OscilloscopeVoltageFormatter.Ads1282FullScaleVolts), precision: 9);
+        Assert.Equal(2.048, OscilloscopeVoltageFormatter.ResolveFullScaleVolts(isV2: true, adcClockHz: 4_096_000u, sampleRateHz: 250.0), precision: 9);
+        Assert.Equal(2.5, OscilloscopeVoltageFormatter.ResolveFullScaleVolts(isV2: true, adcClockHz: 7_372_800u, sampleRateHz: 400.0), precision: 9);
+        Assert.Equal(2.048, OscilloscopeVoltageFormatter.ResolveFullScaleVolts(isV2: false, adcClockHz: 0u, sampleRateHz: 250.0), precision: 9);
+        Assert.Equal(2.5, OscilloscopeVoltageFormatter.ResolveFullScaleVolts(isV2: false, adcClockHz: 0u, sampleRateHz: 400.0), precision: 9);
         Assert.Equal("±50.0k", OscilloscopeVoltageFormatter.FormatAmplitude(50_000.0, OscilloscopeDisplayUnit.AdcCounts, 0));
         Assert.Equal("+10.00M", OscilloscopeVoltageFormatter.FormatSignedValue(10_000_000.0, OscilloscopeDisplayUnit.AdcCounts, 0));
+    }
+
+    [Fact]
+    public void ApplyHardwareAdcProfile_SwitchesVoltageScaleAndFilterMuxLabelsForAds1282()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            autoStart: false);
+
+        // Default is ADS1262 (±2.5 V)
+        Assert.False(vm.IsAds1282Active);
+        Assert.Equal(2.5, vm.OscFullScaleVolts, precision: 9);
+        Assert.Equal(4, vm.InputMuxOptions.Count);
+        Assert.Contains("Sinc4", vm.SelectedAdcFilter.DisplayName);
+        Assert.Contains("ADS1262", vm.AdcPathExpanderHeader);
+        Assert.Contains(vm.RateModeOptions, r => r.DisplayName.Contains("400 Гц"));
+
+        // Connect USO32-2 (ADS1282, 4.096 MHz)
+        vm.ApplyHardwareAdcProfile(isV2: true, adcClockHz: 4_096_000u, sampleRateHz: 250.0);
+        Assert.True(vm.IsAds1282Active);
+        Assert.Equal(2.048, vm.OscFullScaleVolts, precision: 9);
+        Assert.Equal(2, vm.InputMuxOptions.Count);
+        Assert.Contains("Sinc+FIR", vm.SelectedAdcFilter.DisplayName);
+        Assert.Contains("ADS1282", vm.AdcPathExpanderHeader);
+        Assert.Contains("ADS1282", vm.AdcFilterLabel);
+        Assert.Contains(vm.RateModeOptions, r => r.DisplayName.Contains("250 Гц"));
+        Assert.Equal(3, vm.SelectedAdcFilter.FilterCode);
+        Assert.Equal(0x89, vm.SelectedInputMux.MuxCode);
+
+        // Switch back to ADS1262 (7.3728 MHz)
+        vm.ApplyHardwareAdcProfile(isV2: true, adcClockHz: 7_372_800u, sampleRateHz: 400.0);
+        Assert.False(vm.IsAds1282Active);
+        Assert.Equal(2.5, vm.OscFullScaleVolts, precision: 9);
+        Assert.Equal(4, vm.InputMuxOptions.Count);
+        Assert.Contains("Sinc4", vm.SelectedAdcFilter.DisplayName);
+        Assert.Contains("ADS1262", vm.AdcPathExpanderHeader);
+        Assert.Contains(vm.RateModeOptions, r => r.DisplayName.Contains("400 Гц"));
     }
 
     [Fact]

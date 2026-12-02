@@ -68,6 +68,10 @@ public sealed class OscilloscopeControl : Control
     public static readonly StyledProperty<double> ManualRangeVoltsProperty =
         AvaloniaProperty.Register<OscilloscopeControl, double>(nameof(ManualRangeVolts), 0.0);
 
+    public static readonly StyledProperty<double> FullScaleVoltsProperty =
+        AvaloniaProperty.Register<OscilloscopeControl, double>(
+            nameof(FullScaleVolts), OscilloscopeVoltageFormatter.AdcReferenceVolts);
+
     public static readonly StyledProperty<bool> IsFrozenProperty =
         AvaloniaProperty.Register<OscilloscopeControl, bool>(nameof(IsFrozen), false);
 
@@ -91,6 +95,7 @@ public sealed class OscilloscopeControl : Control
             ShowGridProperty,
             DivideByPgaProperty,
             ManualRangeVoltsProperty,
+            FullScaleVoltsProperty,
             IsFrozenProperty);
     }
 
@@ -203,6 +208,12 @@ public sealed class OscilloscopeControl : Control
         set => SetValue(ManualRangeVoltsProperty, value);
     }
 
+    public double FullScaleVolts
+    {
+        get => GetValue(FullScaleVoltsProperty);
+        set => SetValue(FullScaleVoltsProperty, value);
+    }
+
     public bool IsFrozen
     {
         get => GetValue(IsFrozenProperty);
@@ -282,8 +293,9 @@ public sealed class OscilloscopeControl : Control
             autoSpan = Math.Max(1.0, Coupling == OscilloscopeCoupling.Ac ? rawAcPeak : rawDcPeak);
         }
 
+        double fsVolts = FullScaleVolts;
         double manualCounts = ManualRangeVolts > 0.0
-            ? OscilloscopeVoltageFormatter.VoltsToCounts(ManualRangeVolts, GainIndex, DivideByPga)
+            ? OscilloscopeVoltageFormatter.VoltsToCounts(ManualRangeVolts, GainIndex, DivideByPga, fsVolts)
             : 0.0;
         double span = manualCounts > 0.0 ? manualCounts : autoSpan;
 
@@ -329,11 +341,11 @@ public sealed class OscilloscopeControl : Control
         var axisTypeface = new Typeface("Consolas", FontStyle.Normal, FontWeight.Normal);
         if (TotalSamplesReceived > 0 && validCount > 0)
         {
-            string topTick = OscilloscopeVoltageFormatter.FormatSignedValue(span, DisplayUnit, GainIndex, DivideByPga);
+            string topTick = OscilloscopeVoltageFormatter.FormatSignedValue(span, DisplayUnit, GainIndex, DivideByPga, fsVolts);
             string midTick = Coupling == OscilloscopeCoupling.Ac
                 ? "0"
-                : OscilloscopeVoltageFormatter.FormatSignedValue(0.0, DisplayUnit, GainIndex, DivideByPga);
-            string botTick = OscilloscopeVoltageFormatter.FormatSignedValue(-span, DisplayUnit, GainIndex, DivideByPga);
+                : OscilloscopeVoltageFormatter.FormatSignedValue(0.0, DisplayUnit, GainIndex, DivideByPga, fsVolts);
+            string botTick = OscilloscopeVoltageFormatter.FormatSignedValue(-span, DisplayUnit, GainIndex, DivideByPga, fsVolts);
 
             DrawAxisLabel(context, topTick, new Point(6, topMargin + 2), axisTypeface, axisBrush);
             DrawAxisLabel(context, midTick, new Point(6, midY - 12), axisTypeface, axisBrush);
@@ -356,8 +368,8 @@ public sealed class OscilloscopeControl : Control
 
             double reportedAc = drawRaw ? rawAcPeak : firAcPeak;
             double reportedDc = drawRaw ? rawMean : firMean;
-            string acText = OscilloscopeVoltageFormatter.FormatAmplitude(reportedAc, DisplayUnit, GainIndex, DivideByPga);
-            string dcText = OscilloscopeVoltageFormatter.FormatSignedValue(reportedDc, DisplayUnit, GainIndex, DivideByPga);
+            string acText = OscilloscopeVoltageFormatter.FormatAmplitude(reportedAc, DisplayUnit, GainIndex, DivideByPga, fsVolts);
+            string dcText = OscilloscopeVoltageFormatter.FormatSignedValue(reportedDc, DisplayUnit, GainIndex, DivideByPga, fsVolts);
             string modeTag = isCyclic ? "Цикл" : "Лента";
             string coupTag = Coupling == OscilloscopeCoupling.Ac ? "AC" : "DC";
             string pgaTag = DisplayUnit == OscilloscopeDisplayUnit.Volts

@@ -112,7 +112,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public IReadOnlyList<int> GainIndices { get; } = [0, 1, 2, 3, 4, 5];
     public IReadOnlyList<int> Codebooks { get; } = [0, 1];
 
-    public IReadOnlyList<RateModeOption> RateModeOptions { get; } =
+    private static readonly IReadOnlyList<RateModeOption> Ads1262RateModeOptions =
     [
         new(true,  0x08, 0, "Авто (под несущую)"),
         new(false, 0x08, 1, "400 Гц (×1)"),
@@ -123,13 +123,35 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         new(false, 0x09, 1, "1200 Гц (×1)")
     ];
 
-    public IReadOnlyList<AdcFilterOption> AdcFilterOptions { get; } =
+    private static readonly IReadOnlyList<RateModeOption> Ads1282RateModeOptions =
+    [
+        new(true,  0x08, 0, "Авто (под несущую)"),
+        new(false, 0x08, 1, "250 Гц (×1)"),
+        new(false, 0x08, 2, "125 Гц (250 / 2)"),
+        new(false, 0x06, 4, "62.5 Гц (250 / 4)"),
+        new(false, 0x05, 5, "50 Гц (250 / 5)"),
+        new(false, 0x09, 1, "500 Гц (×1)")
+    ];
+
+    [ObservableProperty] private IReadOnlyList<RateModeOption> _rateModeOptions = Ads1262RateModeOptions;
+
+    private static readonly IReadOnlyList<AdcFilterOption> Ads1262FilterOptions =
     [
         new(3, "Sinc4 (рек.)"),
         new(2, "Sinc3"),
         new(1, "Sinc2"),
         new(0, "Sinc1")
     ];
+
+    private static readonly IReadOnlyList<AdcFilterOption> Ads1282FilterOptions =
+    [
+        new(3, "Sinc+FIR лин. фаза (рек.)"),
+        new(2, "Sinc+FIR мин. фаза"),
+        new(1, "Sinc+FIR+ФВЧ (АЦП)"),
+        new(0, "Sinc (мин. задержка)")
+    ];
+
+    [ObservableProperty] private IReadOnlyList<AdcFilterOption> _adcFilterOptions = Ads1262FilterOptions;
 
     public IReadOnlyList<McuLpfOption> McuLpfOptions { get; } =
     [
@@ -138,13 +160,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         new(2, "Legacy 10-го пор.")
     ];
 
-    public IReadOnlyList<InputMuxOption> InputMuxOptions { get; } =
+    private static readonly IReadOnlyList<InputMuxOption> Ads1262InputMuxOptions =
     [
         new(0x89, "Сейсмодатчик (AIN8/9)"),
         new(0xFF, "Замыкание входа (шум)"),
         new(0xBB, "Датчик темп. АЦП"),
         new(0xCC, "Контроль AVDD")
     ];
+
+    private static readonly IReadOnlyList<InputMuxOption> Ads1282InputMuxOptions =
+    [
+        new(0x89, "Сейсмодатчик (AIN1)"),
+        new(0xFF, "КЗ входа 400 Ом (шум)")
+    ];
+
+    [ObservableProperty] private IReadOnlyList<InputMuxOption> _inputMuxOptions = Ads1262InputMuxOptions;
+
+    private bool _suppressLiveV2Apply;
 
     public ObservableCollection<VectorCellViewModel> DecodedVectors { get; } = [];
 
@@ -268,6 +300,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _oscIsFrozen;
     [ObservableProperty] private int _oscWindowLength = DefaultSignalWindowLength;
     [ObservableProperty] private double _oscManualRangeVolts;
+    [ObservableProperty] private double _oscFullScaleVolts = OscilloscopeVoltageFormatter.AdcReferenceVolts;
+    [ObservableProperty] private bool _isAds1282Active;
+
+    public string AdcPathExpanderHeader => IsAds1282Active
+        ? "Тракт АЦП ADS1282 (Протокол V2)"
+        : "Тракт АЦП ADS1262 (Протокол V2)";
+
+    public string AdcFilterLabel => IsAds1282Active
+        ? "Цифровой фильтр ADS1282"
+        : "Цифровой фильтр ADS1262";
     [ObservableProperty] private int _oscSweepWriteIndex;
     [ObservableProperty] private int _oscSweepFilledCount;
 
@@ -893,7 +935,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void SaveSettingsIfReady()
     {
-        if (!_isLoadingState && !_disposed)
+        if (!_isLoadingState && !_suppressLiveV2Apply && !_disposed)
             SaveWorkspaceState();
     }
 
@@ -1356,6 +1398,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         _dispatchToUi(() =>
         {
+            ApplyHardwareAdcProfile(v2, info?.AdcClockHz ?? 0u, negotiatedFs);
             IsConnected = true;
             IsUsoV2Active = v2;
             ActiveSampleRateHz = negotiatedFs;
@@ -1367,9 +1410,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 : $"{probe.PortName} (УСО32 #{probe.UsoId})";
             ModeBadge = v2 ? "УСО32 V2" : "УСО32 LEGACY";
             StepH = _engine?.CurrentStepH ?? StepH;
+            string adcTag = IsAds1282Active ? "ADS1282 ±2.048 В" : "ADS1262 ±2.5 В";
             StatusBanner = v2
-                ? $"УСО32 #{probe.UsoId} V2 ({info!.FirmwareVersionText}) на {probe.PortName} • Fs={negotiatedFs:0.#} Гц (АЦП {info.HwSampleRateHz:0.#} Гц / ÷{info.Decimation}) • SIMD: {SimdIsa}"
-                : $"УСО32 #{probe.UsoId} (Legacy uco32) на {probe.PortName} • 57600 8N1 • SIMD: {SimdIsa}";
+                ? $"УСО32 #{probe.UsoId} V2 ({info!.FirmwareVersionText}, {adcTag}) на {probe.PortName} • Fs={negotiatedFs:0.#} Гц (АЦП {info.HwSampleRateHz:0.#} Гц / ÷{info.Decimation}) • SIMD: {SimdIsa}"
+                : $"УСО32 #{probe.UsoId} (Legacy uco32, {adcTag}) на {probe.PortName} • 57600 8N1 • SIMD: {SimdIsa}";
         });
 
         // Watchdog loop: monitor hardware stream health, reflect live Fs/StepH changes & poll V2 diagnostics
@@ -1581,8 +1625,57 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// Adapts oscilloscope full-scale voltage (±2.048 V for USO32-2 ADS1282 with ADR392 4.096 V ref,
+    /// ±2.5 V for USO32 ADS1262) and ADC filter / input mux dropdown labels to the detected board.
+    /// </summary>
+    public void ApplyHardwareAdcProfile(bool isV2, uint adcClockHz, double sampleRateHz)
+    {
+        double resolvedFs = OscilloscopeVoltageFormatter.ResolveFullScaleVolts(isV2, adcClockHz, sampleRateHz);
+        bool ads1282 = Math.Abs(resolvedFs - OscilloscopeVoltageFormatter.Ads1282FullScaleVolts) < 1e-6;
+
+        OscFullScaleVolts = resolvedFs;
+        if (IsAds1282Active == ads1282)
+            return;
+
+        bool currentAdaptive = SelectedRateMode?.Adaptive ?? true;
+        int currentDrCode = SelectedRateMode?.DrCode ?? 0x08;
+        int currentFilterCode = SelectedAdcFilter?.FilterCode ?? 3;
+        int currentMuxCode = SelectedInputMux?.MuxCode ?? 0x89;
+
+        _suppressLiveV2Apply = true;
+        try
+        {
+            IsAds1282Active = ads1282;
+            OnPropertyChanged(nameof(AdcPathExpanderHeader));
+            OnPropertyChanged(nameof(AdcFilterLabel));
+
+            IReadOnlyList<RateModeOption> nextRates = ads1282 ? Ads1282RateModeOptions : Ads1262RateModeOptions;
+            IReadOnlyList<AdcFilterOption> nextFilters = ads1282 ? Ads1282FilterOptions : Ads1262FilterOptions;
+            IReadOnlyList<InputMuxOption> nextMuxes = ads1282 ? Ads1282InputMuxOptions : Ads1262InputMuxOptions;
+
+            RateModeOptions = nextRates;
+            SelectedRateMode = currentAdaptive
+                ? nextRates[0]
+                : (nextRates.FirstOrDefault(o => !o.Adaptive && o.DrCode == currentDrCode) ?? nextRates[0]);
+
+            AdcFilterOptions = nextFilters;
+            SelectedAdcFilter = nextFilters.FirstOrDefault(o => o.FilterCode == currentFilterCode) ?? nextFilters[0];
+
+            InputMuxOptions = nextMuxes;
+            SelectedInputMux = nextMuxes.FirstOrDefault(o => o.MuxCode == currentMuxCode) ?? nextMuxes[0];
+        }
+        finally
+        {
+            _suppressLiveV2Apply = false;
+        }
+    }
+
     private void ApplyV2OptionsLiveIfRunning()
     {
+        if (_suppressLiveV2Apply)
+            return;
+
         IDspEngineClient? eng = _engine;
         if (eng is null || _isSmpMode)
             return;
@@ -1592,7 +1685,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             eng.SetUsoV2Options(BuildUsoV2Options());
             if (IsUsoV2Active)
             {
-                StatusBanner = "Применение параметров тракта ADS1262 (УСО32 V2)...";
+                string adcName = IsAds1282Active ? "ADS1282" : "ADS1262";
+                StatusBanner = $"Применение параметров тракта {adcName} (УСО32 V2)...";
             }
         }
         catch (ObjectDisposedException)

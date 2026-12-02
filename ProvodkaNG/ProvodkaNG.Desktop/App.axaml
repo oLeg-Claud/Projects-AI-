@@ -56,7 +56,7 @@
                     HorizontalAlignment="Stretch" />
           </Grid>
 
-          <Expander Header="Тракт АЦП ADS1262 (Протокол V2)" IsExpanded="False">
+          <Expander Header="{Binding Main.AdcPathExpanderHeader}" IsExpanded="False">
             <StackPanel Spacing="6" Margin="0,6,0,0">
               <StackPanel Spacing="2">
                 <TextBlock Text="Частота дискретизации (Fs)" Classes="kpi-label" />
@@ -72,7 +72,7 @@
               </StackPanel>
 
               <StackPanel Spacing="2">
-                <TextBlock Text="Цифровой фильтр ADS1262" Classes="kpi-label" />
+                <TextBlock Text="{Binding Main.AdcFilterLabel}" Classes="kpi-label" />
                 <ComboBox ItemsSource="{Binding Main.AdcFilterOptions}"
                           SelectedItem="{Binding Main.SelectedAdcFilter}"
                           HorizontalAlignment="Stretch">
@@ -335,6 +335,7 @@
                                   ShowGrid="{Binding Main.OscShowGrid}"
                                   DivideByPga="{Binding Main.OscDivideByPga}"
                                   ManualRangeVolts="{Binding Main.OscManualRangeVolts}"
+                                  FullScaleVolts="{Binding Main.OscFullScaleVolts}"
                                   IsFrozen="{Binding Main.OscIsFrozen}"
                                   IsDarkTheme="{Binding Main.IsDarkTheme}" />
       </Border>

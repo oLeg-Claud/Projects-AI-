@@ -21,13 +21,16 @@ public enum OscilloscopeCoupling
 }
 
 /// <summary>
-/// Converts signed 32-bit ADS1262 / uco32 samples into physical input voltages
-/// (Vref = 2.5 V internal reference, full-scale = ±2^31 counts, PGA gain = 2^gainIndex)
+/// Converts signed 32-bit ADC samples into physical input voltages
+/// (ADS1262: ±2.5 V / PGA; ADS1282 with ADR392 4.096 V ref: ±2.048 V / PGA; full-scale = ±2^31 counts)
 /// and formats AC/DC readings in human-readable units (В, мВ, мкВ, нВ).
 /// </summary>
 public static class OscilloscopeVoltageFormatter
 {
     public const double AdcReferenceVolts = 2.5;
+    public const double Ads1262FullScaleVolts = 2.5;
+    public const double Ads1282FullScaleVolts = 2.048; // ±VREF / 2 with ADR392 = 4.096 V on USO32-2
+    public const uint Ads1282ClockHz = 4_096_000u;
     public const double AdcFullScaleCounts = 2147483648.0; // 2^31
 
     public const string CyclicKey = "Cyclic";
@@ -37,25 +40,53 @@ public static class OscilloscopeVoltageFormatter
     public const string AcKey = "Ac";
     public const string DcKey = "Dc";
 
+    public static bool IsAds1282Hardware(uint adcClockHz)
+        => adcClockHz >= 4_000_000u && adcClockHz <= 4_200_000u;
+
+    public static double ResolveFullScaleVolts(bool isV2, uint adcClockHz, double sampleRateHz)
+    {
+        if (isV2)
+            return IsAds1282Hardware(adcClockHz) ? Ads1282FullScaleVolts : Ads1262FullScaleVolts;
+
+        // Legacy protocol: USO32-2 (ADS1282) runs at 250 Hz; new USO32 (ADS1262) runs at 400 Hz.
+        if (sampleRateHz > 1.0 && Math.Abs(sampleRateHz - 250.0) < 1.0)
+            return Ads1282FullScaleVolts;
+
+        return Ads1262FullScaleVolts;
+    }
+
     public static int GetPgaGainFactor(int gainIndex)
         => 1 << Math.Clamp(gainIndex, 0, 5);
 
-    public static double CountsToVolts(double counts, int gainIndex, bool divideByPga = true)
+    private static double SanitizeFullScale(double fullScaleVolts)
+        => double.IsFinite(fullScaleVolts) && fullScaleVolts > 0.0 ? fullScaleVolts : AdcReferenceVolts;
+
+    public static double CountsToVolts(
+        double counts,
+        int gainIndex,
+        bool divideByPga = true,
+        double fullScaleVolts = AdcReferenceVolts)
     {
         if (!double.IsFinite(counts))
             return 0.0;
 
+        double fsVolts = SanitizeFullScale(fullScaleVolts);
         double divisor = divideByPga ? GetPgaGainFactor(gainIndex) : 1.0;
-        return counts * (AdcReferenceVolts / AdcFullScaleCounts) / divisor;
+        return counts * (fsVolts / AdcFullScaleCounts) / divisor;
     }
 
-    public static double VoltsToCounts(double volts, int gainIndex, bool divideByPga = true)
+    public static double VoltsToCounts(
+        double volts,
+        int gainIndex,
+        bool divideByPga = true,
+        double fullScaleVolts = AdcReferenceVolts)
     {
         if (!double.IsFinite(volts) || volts <= 0.0)
             return 0.0;
 
+        double fsVolts = SanitizeFullScale(fullScaleVolts);
         double multiplier = divideByPga ? GetPgaGainFactor(gainIndex) : 1.0;
-        return volts * multiplier * (AdcFullScaleCounts / AdcReferenceVolts);
+        return volts * multiplier * (AdcFullScaleCounts / fsVolts);
     }
 
     public static string FormatVolts(double volts, bool showPlusSign = false)
@@ -119,13 +150,14 @@ public static class OscilloscopeVoltageFormatter
         double peakCounts,
         OscilloscopeDisplayUnit unit,
         int gainIndex,
-        bool divideByPga = true)
+        bool divideByPga = true,
+        double fullScaleVolts = AdcReferenceVolts)
     {
         double absCounts = double.IsFinite(peakCounts) ? Math.Abs(peakCounts) : 0.0;
         if (unit == OscilloscopeDisplayUnit.AdcCounts)
             return $"±{FormatCounts(absCounts)}";
 
-        double volts = CountsToVolts(absCounts, gainIndex, divideByPga);
+        double volts = CountsToVolts(absCounts, gainIndex, divideByPga, fullScaleVolts);
         return $"±{FormatVolts(volts)}";
     }
 
@@ -133,12 +165,13 @@ public static class OscilloscopeVoltageFormatter
         double counts,
         OscilloscopeDisplayUnit unit,
         int gainIndex,
-        bool divideByPga = true)
+        bool divideByPga = true,
+        double fullScaleVolts = AdcReferenceVolts)
     {
         if (unit == OscilloscopeDisplayUnit.AdcCounts)
             return FormatCounts(counts, showPlusSign: true);
 
-        double volts = CountsToVolts(counts, gainIndex, divideByPga);
+        double volts = CountsToVolts(counts, gainIndex, divideByPga, fullScaleVolts);
         return FormatVolts(volts, showPlusSign: true);
     }
 
