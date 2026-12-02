@@ -64,6 +64,15 @@ public sealed class DockNodeDto
     public List<string>? RightPinnedIds { get; set; }
     public List<string>? TopPinnedIds { get; set; }
     public List<string>? BottomPinnedIds { get; set; }
+    public Dictionary<string, DockPinnedBoundsDto>? PinnedBounds { get; set; }
+}
+
+public sealed class DockPinnedBoundsDto
+{
+    public double X { get; set; }
+    public double Y { get; set; }
+    public double Width { get; set; }
+    public double Height { get; set; }
 }
 
 public sealed class DockFloatingWindowDto

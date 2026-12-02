@@ -200,13 +200,32 @@ public sealed class ProvodkaDockFactory : Factory
             return;
         }
 
-        // Pinning (Auto-Hide) a currently docked panel: remember its exact slot so unpinning restores it cleanly.
+        // Pinning (Auto-Hide) a currently docked panel: remember its exact slot and docked width so Auto-Hide & Unpin keep it.
         if (dockable.Owner is IToolDock sourceToolDock && !string.IsNullOrEmpty(dockable.Id))
         {
             LastDockAnchor? anchor = CaptureLastDockAnchor(dockable, sourceToolDock);
             if (anchor is not null)
             {
                 _lastDockedAnchors[dockable.Id] = anchor;
+            }
+
+            dockable.GetPinnedBounds(out _, out _, out double pw, out double ph);
+            if (!IsValidBoundsSize(pw, ph))
+            {
+                sourceToolDock.GetVisibleBounds(out double vx, out double vy, out double vw, out double vh);
+                if (!IsValidBoundsSize(vw, vh))
+                {
+                    dockable.GetVisibleBounds(out vx, out vy, out vw, out vh);
+                }
+
+                if (IsValidBoundsSize(vw, vh))
+                {
+                    dockable.SetPinnedBounds(
+                        double.IsFinite(vx) ? vx : 0.0,
+                        double.IsFinite(vy) ? vy : 0.0,
+                        vw,
+                        vh);
+                }
             }
         }
 
@@ -471,11 +490,12 @@ public sealed class ProvodkaDockFactory : Factory
         dto.RightPinnedIds = CapturePinnedIds(root.RightPinnedDockables);
         dto.TopPinnedIds = CapturePinnedIds(root.TopPinnedDockables);
         dto.BottomPinnedIds = CapturePinnedIds(root.BottomPinnedDockables);
+        dto.PinnedBounds = CaptureAllPinnedBounds(root);
         return dto;
     }
 
     /// <summary>
-    /// Restores a previously saved Dock layout tree including Auto-Hide pinned strips.
+    /// Restores a previously saved Dock layout tree including Auto-Hide pinned strips and panel bounds.
     /// Any newly added panels missing from older saved files are attached automatically so no panel can ever disappear.
     /// </summary>
     public IRootDock? RestoreLayout(DockNodeDto? savedTree)
@@ -486,6 +506,8 @@ public sealed class ProvodkaDockFactory : Factory
         try
         {
             Dictionary<string, IDockable> pool = CreateAllPanels();
+            ApplySavedPinnedBounds(savedTree.PinnedBounds, pool);
+
             var usedIds = new HashSet<string>(StringComparer.Ordinal);
             DocumentDock? firstDocDock = null;
             ToolDock? firstToolDock = null;
@@ -678,14 +700,7 @@ public sealed class ProvodkaDockFactory : Factory
                 Alignment.Top => "TopToolDock",
                 _ => "ToolDock"
             };
-            double proportion = edge switch
-            {
-                Alignment.Left => 0.21,
-                Alignment.Right => 0.23,
-                Alignment.Bottom => 0.30,
-                Alignment.Top => 0.30,
-                _ => 0.25
-            };
+            double proportion = ResolveUnpinnedProportion(dockable, verticalTarget, edge);
 
             var toolDock = new ToolDock
             {
@@ -787,6 +802,122 @@ public sealed class ProvodkaDockFactory : Factory
         }
         return items;
     }
+
+    private Dictionary<string, DockPinnedBoundsDto>? CaptureAllPinnedBounds(IRootDock root)
+    {
+        var result = new Dictionary<string, DockPinnedBoundsDto>(StringComparer.Ordinal);
+
+        void Collect(IDockable panel, bool isPinned)
+        {
+            if (string.IsNullOrEmpty(panel.Id) || result.ContainsKey(panel.Id))
+                return;
+
+            double x = double.NaN, y = double.NaN, w = double.NaN, h = double.NaN;
+
+            // If currently previewing in PinnedDock, prefer its live visible size so mid-resize changes are captured.
+            if (root.PinnedDock is { VisibleDockables: not null } previewDock &&
+                previewDock.VisibleDockables.Contains(panel))
+            {
+                previewDock.GetVisibleBounds(out x, out y, out w, out h);
+                if (!IsValidBoundsSize(w, h))
+                    previewDock.GetPinnedBounds(out x, out y, out w, out h);
+            }
+
+            if (!IsValidBoundsSize(w, h))
+            {
+                panel.GetPinnedBounds(out x, out y, out w, out h);
+            }
+
+            if (!IsValidBoundsSize(w, h) && isPinned)
+            {
+                panel.GetVisibleBounds(out x, out y, out w, out h);
+            }
+
+            if (IsValidBoundsSize(w, h))
+            {
+                result[panel.Id] = new DockPinnedBoundsDto
+                {
+                    X = double.IsFinite(x) ? Math.Round(x, 1) : 0.0,
+                    Y = double.IsFinite(y) ? Math.Round(y, 1) : 0.0,
+                    Width = Math.Round(w, 1),
+                    Height = Math.Round(h, 1)
+                };
+            }
+        }
+
+        void CollectList(IList<IDockable>? list)
+        {
+            if (list is null) return;
+            foreach (IDockable item in list)
+                Collect(item, isPinned: true);
+        }
+
+        CollectList(root.LeftPinnedDockables);
+        CollectList(root.RightPinnedDockables);
+        CollectList(root.TopPinnedDockables);
+        CollectList(root.BottomPinnedDockables);
+
+        foreach (IDockable panel in _panels.Values)
+        {
+            Collect(panel, isPinned: false);
+        }
+
+        return result.Count > 0 ? result : null;
+    }
+
+    private static void ApplySavedPinnedBounds(
+        Dictionary<string, DockPinnedBoundsDto>? savedBounds,
+        Dictionary<string, IDockable> pool)
+    {
+        if (savedBounds is null || savedBounds.Count == 0)
+            return;
+
+        foreach ((string id, DockPinnedBoundsDto b) in savedBounds)
+        {
+            if (b is not null &&
+                IsValidBoundsSize(b.Width, b.Height) &&
+                pool.TryGetValue(id, out IDockable? panel))
+            {
+                panel.SetPinnedBounds(
+                    double.IsFinite(b.X) ? b.X : 0.0,
+                    double.IsFinite(b.Y) ? b.Y : 0.0,
+                    b.Width,
+                    b.Height);
+            }
+        }
+    }
+
+    private static double ResolveUnpinnedProportion(IDockable dockable, IProportionalDock targetContainer, Alignment edge)
+    {
+        dockable.GetPinnedBounds(out _, out _, out double pw, out double ph);
+        targetContainer.GetVisibleBounds(out _, out _, out double cw, out double ch);
+
+        if (edge is Alignment.Left or Alignment.Right &&
+            IsValidBoundsSize(pw, ph) &&
+            double.IsFinite(cw) && cw > 100.0)
+        {
+            return Math.Clamp(pw / cw, 0.12, 0.60);
+        }
+
+        if (edge is Alignment.Top or Alignment.Bottom &&
+            IsValidBoundsSize(pw, ph) &&
+            double.IsFinite(ch) && ch > 100.0)
+        {
+            return Math.Clamp(ph / ch, 0.12, 0.60);
+        }
+
+        return edge switch
+        {
+            Alignment.Left => 0.21,
+            Alignment.Right => 0.23,
+            Alignment.Bottom => 0.30,
+            Alignment.Top => 0.30,
+            _ => 0.25
+        };
+    }
+
+    private static bool IsValidBoundsSize(double width, double height)
+        => double.IsFinite(width) && width > 10.0 && double.IsFinite(height) && height > 10.0;
 
     private LastDockAnchor? CaptureLastDockAnchor(IDockable dockable, IToolDock sourceToolDock)
     {
@@ -1123,17 +1254,51 @@ public sealed class ProvodkaDockFactory : Factory
         if (dockable is IProportionalDock prop)
         {
             var children = new List<DockNodeDto>();
+            var liveChildren = new List<IDockable>();
             if (prop.VisibleDockables is not null)
             {
                 foreach (IDockable child in prop.VisibleDockables)
                 {
                     DockNodeDto? dto = CaptureNode(child);
                     if (dto is not null)
+                    {
                         children.Add(dto);
+                        liveChildren.Add(child);
+                    }
                 }
             }
             if (children.Count == 0)
                 return null;
+
+            // When Avalonia has arranged the live tree, VisibleBounds holds the exact splitter-adjusted pixel width/height
+            // even if a splitter drag left a sibling Proportion stale or NaN.
+            if (children.Count >= 2)
+            {
+                bool vertical = prop.Orientation == Orientation.Vertical;
+                double[] sizes = new double[children.Count];
+                double total = 0.0;
+                bool allValid = true;
+                for (int i = 0; i < liveChildren.Count; i++)
+                {
+                    liveChildren[i].GetVisibleBounds(out _, out _, out double cw, out double ch);
+                    double dim = vertical ? ch : cw;
+                    if (!double.IsFinite(dim) || dim <= 10.0)
+                    {
+                        allValid = false;
+                        break;
+                    }
+                    sizes[i] = dim;
+                    total += dim;
+                }
+
+                if (allValid && total > 20.0)
+                {
+                    for (int i = 0; i < children.Count; i++)
+                    {
+                        children[i].Proportion = Math.Clamp(sizes[i] / total, 0.02, 0.98);
+                    }
+                }
+            }
 
             return new DockNodeDto
             {

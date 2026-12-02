@@ -873,17 +873,22 @@ public sealed class MainWindowViewModelTests
         var leftDock1 = mainSplit1.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
         IDockable usoTool1 = Assert.Single(leftDock1.VisibleDockables!);
 
-        // 1. Auto-Hide (Pin) UsoControlTool to LeftPinnedDockables
+        // 1. Auto-Hide (Pin) UsoControlTool and resize its Auto-Hide flyout to 420x780
         factory1.PinDockable(usoTool1);
         Assert.True(factory1.IsDockablePinned(usoTool1));
         Assert.NotNull(root1.LeftPinnedDockables);
         Assert.Contains(usoTool1, root1.LeftPinnedDockables!);
+        usoTool1.SetPinnedBounds(0, 0, 420, 780);
 
         // 2. Capture layout before shutdown
         DockNodeDto? savedDto = factory1.CaptureLayout(root1);
         Assert.NotNull(savedDto);
         Assert.NotNull(savedDto!.LeftPinnedIds);
         Assert.Contains("UsoControlTool", savedDto.LeftPinnedIds!);
+        Assert.NotNull(savedDto.PinnedBounds);
+        Assert.True(savedDto.PinnedBounds!.TryGetValue("UsoControlTool", out DockPinnedBoundsDto? savedBounds));
+        Assert.Equal(420, savedBounds!.Width, precision: 1);
+        Assert.Equal(780, savedBounds.Height, precision: 1);
 
         // 3. Simulate app restart with a fresh factory restoring savedDto
         var factory2 = new ProvodkaDockFactory(vm);
@@ -897,13 +902,18 @@ public sealed class MainWindowViewModelTests
         Assert.Same(factory2, restoredUso.Factory);
         Assert.Same(root2, restoredUso.Owner);
         Assert.True(factory2.IsDockablePinned(restoredUso));
+        restoredUso.GetPinnedBounds(out _, out _, out double restoredW, out double restoredH);
+        Assert.Equal(420, restoredW, precision: 1);
+        Assert.Equal(780, restoredH, precision: 1);
 
-        // 4. Unpin after restart -> restores UsoControlTool cleanly to LeftToolDock at index 0
+        // 4. Unpin after restart -> restores UsoControlTool cleanly to LeftToolDock at index 0 with proportional width
+        var mainSplit2 = Assert.IsAssignableFrom<IProportionalDock>(root2.VisibleDockables![0]);
+        mainSplit2.SetVisibleBounds(0, 0, 1200, 800);
+
         factory2.PinDockable(restoredUso);
         Assert.False(factory2.IsDockablePinned(restoredUso));
         Assert.Empty(root2.LeftPinnedDockables!);
 
-        var mainSplit2 = Assert.IsAssignableFrom<IProportionalDock>(root2.VisibleDockables![0]);
         var restoredDocks = mainSplit2.VisibleDockables!
             .Where(d => d is IDock && d is not IProportionalDockSplitter)
             .Cast<IDock>()
@@ -911,6 +921,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("LeftToolDock", restoredDocks[0].Id);
         var restoredLeft = Assert.IsAssignableFrom<IToolDock>(restoredDocks[0]);
         Assert.Equal(Alignment.Left, restoredLeft.Alignment);
+        Assert.InRange(restoredLeft.Proportion, 0.34, 0.36); // 420 / 1200 = 0.35
         Assert.Contains(restoredUso, restoredLeft.VisibleDockables!);
     }
 }
