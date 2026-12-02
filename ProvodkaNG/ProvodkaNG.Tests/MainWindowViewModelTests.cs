@@ -714,6 +714,38 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public void SavedAds1262DiagnosticMux_ResetsToSafeInputOnStartup_ForAds1282Compatibility()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"provodka_mux_{Guid.NewGuid():N}.json");
+        try
+        {
+            WorkspaceStateStore.Save(new WorkspaceStateDto
+            {
+                Settings = new AppSettingsDto
+                {
+                    InputMuxCode = 0xBB // ADS1262-only temp sensor; invalid on ADS1282
+                }
+            }, path);
+
+            using var vm = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: path);
+
+            UsoV2Options initialOptions = vm.BuildUsoV2Options();
+            Assert.Equal(0x89, vm.SelectedInputMux.MuxCode);
+            Assert.Equal(0x89, initialOptions.Inpmux);
+            Assert.False(initialOptions.ChopEnabled);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void ApplyHardwareAdcProfile_SwitchesVoltageScaleAndFilterMuxLabelsForAds1282()
     {
         using var vm = new MainWindowViewModel(

@@ -575,6 +575,10 @@ bool LegacySerialUsoSource::start_v2_stream(const DspConfig& cfg) {
                                   (v2_opts_.vbias_enabled ? usov2::kAdcFlagVbias : 0u)
                               );
     wcfg.inpmux             = static_cast<uint8_t>(v2_opts_.inpmux ? v2_opts_.inpmux : 0x89);
+    if (runtime_info_.adc_clock_hz >= 4000000u && runtime_info_.adc_clock_hz <= 4200000u &&
+        wcfg.inpmux != 0x89u && wcfg.inpmux != 0xFFu) {
+        wcfg.inpmux = 0x89u;
+    }
     wcfg.dsp_lpf_mode       = static_cast<uint8_t>(std::clamp(v2_opts_.mcu_lpf_mode, 0, 2));
     wcfg.batch_size         = static_cast<uint8_t>(std::clamp(v2_opts_.batch_size, 0, static_cast<int>(usov2::kMaxBatchSamples)));
     wcfg.dsp_lpf_cutoff_dhz = (v2_opts_.mcu_lpf_cutoff_hz > 0.0)

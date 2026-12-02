@@ -715,7 +715,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         DrCode = 0x08,
         Decimation = 0,
         AdcFilter = SelectedAdcFilter?.FilterCode ?? 3,
-        ChopEnabled = ChopEnabled,
+        ChopEnabled = false,
         VbiasEnabled = true,
         Inpmux = SelectedInputMux?.MuxCode ?? 0x89,
         McuLpfMode = 1,
@@ -960,7 +960,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (flt is not null)
             SelectedAdcFilter = flt;
 
-        InputMuxOption? mux = InputMuxOptions.FirstOrDefault(o => o.MuxCode == s.InputMuxCode);
+        int safeMuxCode = (s.InputMuxCode == 0x89 || s.InputMuxCode == 0xFF) ? s.InputMuxCode : 0x89;
+        InputMuxOption? mux = InputMuxOptions.FirstOrDefault(o => o.MuxCode == safeMuxCode);
         if (mux is not null)
             SelectedInputMux = mux;
 
