@@ -166,8 +166,8 @@ public sealed class SpectrumControl : Control
         }
 
         string header = spec is not null
-            ? $"БПФ (0–{maxFreqHz:0} Гц)   Несущая: {CarrierFreqHz:0.#} Гц   Пик: {spec.PeakFrequencyHz:0.0} Гц   Шум: {spec.NoiseFloorDb:0.0} дБ"
-            : $"БПФ (0–{maxFreqHz:0} Гц)   Несущая: {CarrierFreqHz:0.#} Гц   Ожидание данных...";
+            ? $"Спектр (0–{maxFreqHz:0} Гц)   Несущая: {CarrierFreqHz:0.#} Гц   Пик: {spec.PeakFrequencyHz:0.0} Гц   Шум: {spec.NoiseFloorDb:0.0} дБ"
+            : $"Спектр (0–{maxFreqHz:0} Гц)   Несущая: {CarrierFreqHz:0.#} Гц   Ожидание данных...";
 
         var headerText = new FormattedText(header, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 10.5, accentBrush);
         context.DrawText(headerText, new Point(padLeft, 5));

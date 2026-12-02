@@ -147,7 +147,7 @@ public sealed class CorrelationControl : Control
         int thr = Math.Clamp(DcpThreshold, 0, 100);
 
         var spHeader = new FormattedText(
-            $"СП ±26 отсч. АЦП: захв. {LatestSyncCorrPct}%   Пик: {LiveSyncPeakPct}%   Порог: {thr}%   PIK5: {LastPikDrift:+#;-#;0}",
+            $"СП: захв. {LatestSyncCorrPct}%   Пик: {LiveSyncPeakPct}%   Порог: {thr}%   Дрейф: {LastPikDrift:+#;-#;0}",
             CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight,
             typeface,
@@ -178,8 +178,8 @@ public sealed class CorrelationControl : Control
         // --- BOTTOM ZONE (65%): 16 RM(1,4) Orthogonal Code Bars ---
         double botHeaderY = topY + topH + 6;
         string winLabel = WinningCode5Bit >= 0
-            ? $"RM(1,4) 16 кодов   Победитель: C{WinningCode5Bit & 0x0F} (5-бит=0x{WinningCode5Bit:X2}, фаза={(WinningCode5Bit >= 16 ? "-" : "+")})"
-            : "RM(1,4) 16 кодов — ожидание вектора...";
+            ? $"Коды (16)   Победитель: C{WinningCode5Bit & 0x0F} ({WinningCode5Bit:X2}, {(WinningCode5Bit >= 16 ? "-" : "+")})"
+            : "Коды (16) — ожидание вектора...";
 
         var rmHeader = new FormattedText(winLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 10.5, mutedBrush);
         context.DrawText(rmHeader, new Point(padL, botHeaderY));

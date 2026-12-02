@@ -132,7 +132,7 @@ public static class OscilloscopeContextMenuHelper
             () => vm.SetOscDisplayUnit(OscilloscopeDisplayUnit.AdcCounts)));
         unitsMenu.Items.Add(new Separator());
         unitsMenu.Items.Add(CreateCheckItem(
-            $"Приводить ко входу УСО (÷ PGA×{OscilloscopeVoltageFormatter.GetPgaGainFactor(vm.EffectiveGainIndex)})",
+            $"Приводить ко входу УСО (÷ ×{OscilloscopeVoltageFormatter.GetPgaGainFactor(vm.EffectiveGainIndex)})",
             vm.OscDivideByPga,
             v => vm.OscDivideByPga = v));
         list.Add(unitsMenu);
@@ -151,14 +151,14 @@ public static class OscilloscopeContextMenuHelper
             () => vm.SetOscCoupling(OscilloscopeCoupling.Dc)));
         list.Add(couplingMenu);
 
-        // 4. Каналы (RAW / КИХ)
-        var tracesMenu = new MenuItem { Header = "Каналы (RAW / КИХ)", Tag = OscMenuTag };
+        // 4. Каналы
+        var tracesMenu = new MenuItem { Header = "Каналы", Tag = OscMenuTag };
         tracesMenu.Items.Add(CreateCheckItem(
-            "Показывать RAW (входной сигнал)",
+            "Входной сигнал",
             vm.OscShowRaw,
             v => vm.OscShowRaw = v));
         tracesMenu.Items.Add(CreateCheckItem(
-            "Показывать КИХ (после фильтра)",
+            "После фильтра",
             vm.OscShowFiltered,
             v => vm.OscShowFiltered = v));
         list.Add(tracesMenu);

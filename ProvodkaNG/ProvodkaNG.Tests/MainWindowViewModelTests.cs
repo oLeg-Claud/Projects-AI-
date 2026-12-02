@@ -23,6 +23,7 @@ public sealed class MainWindowViewModelTests
         public double CurrentStepH => 1.923077;
         public DspSettings? LastConfigured { get; private set; }
         public SyncCorrTraceSnapshot? NextSyncTrace { get; set; }
+        public UsoRuntimeInfo? UsoInfo { get; set; }
 
         public event EventHandler<ToolfaceReading>? ToolfaceReceived;
         public event EventHandler<VectorReading>? VectorDecoded;
@@ -41,6 +42,7 @@ public sealed class MainWindowViewModelTests
         public DspStatusCode PushSamples(ReadOnlySpan<double> samples, bool overflowFlag = false) => DspStatusCode.Ok;
         public FrameSnapshot? GetLastFrame() => null;
         public SyncCorrTraceSnapshot? GetSyncCorrTrace(int maxCount = 1024) => NextSyncTrace;
+        public UsoRuntimeInfo? GetUsoInfo() => UsoInfo;
         public void Dispose() { IsRunning = false; }
 
         public void EmitToolface(ToolfaceReading reading) => ToolfaceReceived?.Invoke(this, reading);
@@ -1053,5 +1055,52 @@ public sealed class MainWindowViewModelTests
         {
             if (File.Exists(tempPath)) File.Delete(tempPath);
         }
+    }
+
+    [Fact]
+    public async Task UsoV2Connection_ShowsFirmwareVersionInTopBarBadge_AndCleanLabels()
+    {
+        var fake = new FakeDspEngine
+        {
+            UsoInfo = new UsoRuntimeInfo(
+                ProtocolVersion: 2,
+                UsoId: 206,
+                FwMajor: 2,
+                FwMinor: 0,
+                FwPatch: 2,
+                AdcId: 0x01,
+                DrCode: 0x08,
+                Decimation: 1,
+                AdcFilter: 3,
+                ChopEnabled: false,
+                Inpmux: 0x89,
+                AdcStatus: 0,
+                HwFault: false,
+                ActiveSampleRateHz: 400.0,
+                HwSampleRateHz: 400.0,
+                AdcClockHz: 7_372_800u,
+                CrcErrors: 0,
+                DroppedSamples: 0,
+                MissedDrdy: 0,
+                TxOverflows: 0,
+                RxPackets: 12,
+                ActiveGainIndex: 2)
+        };
+
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => fake,
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM4", true, 206, DspStatusCode.Ok),
+            autoStart: true);
+
+        for (int i = 0; i < 40 && !vm.IsConnected; i++)
+            await Task.Delay(25);
+
+        Assert.True(vm.IsConnected);
+        Assert.Equal("УСО32 V2 (v2.0.2)", vm.ModeBadge);
+        Assert.Equal("COM4 (УСО32 #206)", vm.DetectedUsoLabel);
+        Assert.DoesNotContain("CRC16", vm.ActiveProtocolLabel);
+        Assert.DoesNotContain("Fs=", vm.StatusBanner);
+        Assert.DoesNotContain("SIMD", vm.StatusBanner);
     }
 }

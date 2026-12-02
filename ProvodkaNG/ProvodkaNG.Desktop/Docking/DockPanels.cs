@@ -37,7 +37,7 @@ public sealed class SpectrumDocument : Tool
     {
         Main = main;
         Id = "SpectrumDoc";
-        Title = "Спектр (БПФ)";
+        Title = "Спектр";
         CanClose = false;
     }
 }
@@ -63,7 +63,7 @@ public sealed class CorrelationDocument : Tool
     {
         Main = main;
         Id = "CorrelationDoc";
-        Title = "Корреляция RM(1,4)";
+        Title = "Корреляция кодов";
         CanClose = false;
     }
 }
@@ -89,7 +89,7 @@ public sealed class VectorsTool : Tool
     {
         Main = main;
         Id = "VectorsTool";
-        Title = "Векторы RM(1,4)";
+        Title = "Векторы";
         CanClose = false;
     }
 }
@@ -102,7 +102,7 @@ public sealed class ToolfaceTool : Tool
     {
         Main = main;
         Id = "ToolfaceTool";
-        Title = "Отклонитель (OTK)";
+        Title = "Отклонитель";
         CanClose = false;
     }
 }

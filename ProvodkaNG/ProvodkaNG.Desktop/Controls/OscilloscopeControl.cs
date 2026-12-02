@@ -359,10 +359,10 @@ public sealed class OscilloscopeControl : Control
         {
             string traceTag = (drawRaw, drawFir, tracesIdentical) switch
             {
-                (true, true, true) => "RAW=КИХ (без КИХ-файла)",
-                (true, true, false) => "RAW (голуб.) + КИХ (янт.)",
-                (true, false, _) => "RAW (голуб.)",
-                (false, true, _) => "КИХ (янт.)",
+                (true, true, true) => "Вход = Фильтр",
+                (true, true, false) => "Вход (голуб.) + Фильтр (янт.)",
+                (true, false, _) => "Вход (голуб.)",
+                (false, true, _) => "Фильтр (янт.)",
                 _ => "Каналы скрыты"
             };
 
@@ -373,7 +373,7 @@ public sealed class OscilloscopeControl : Control
             string modeTag = isCyclic ? "Цикл" : "Лента";
             string coupTag = Coupling == OscilloscopeCoupling.Ac ? "AC" : "DC";
             string pgaTag = DisplayUnit == OscilloscopeDisplayUnit.Volts
-                ? (DivideByPga ? $"PGA×{OscilloscopeVoltageFormatter.GetPgaGainFactor(GainIndex)}" : "АЦП")
+                ? (DivideByPga ? $"×{OscilloscopeVoltageFormatter.GetPgaGainFactor(GainIndex)}" : "АЦП")
                 : "АЦП";
             string scaleTag = ManualRangeVolts > 0.0
                 ? $"±{OscilloscopeVoltageFormatter.FormatVolts(ManualRangeVolts)}"
@@ -400,7 +400,7 @@ public sealed class OscilloscopeControl : Control
         double rightBadgeX = w - 8;
         if (OverflowFlag)
         {
-            rightBadgeX = DrawRightBadge(context, "ПЕРЕПОЛНЕНИЕ АЦП (0xFE)", Color.Parse("#DC2626"), rightBadgeX);
+            rightBadgeX = DrawRightBadge(context, "ПЕРЕПОЛНЕНИЕ АЦП", Color.Parse("#DC2626"), rightBadgeX);
         }
 
         if (IsFrozen)

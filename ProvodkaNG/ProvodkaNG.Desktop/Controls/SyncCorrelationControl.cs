@@ -233,7 +233,7 @@ public sealed class SyncCorrelationControl : Control
         else
         {
             var waitText = new FormattedText(
-                "Ожидание накопления окна СП (128 чипов)...",
+                "Ожидание синхропосылки...",
                 CultureInfo.InvariantCulture,
                 FlowDirection.LeftToRight,
                 typeface,
@@ -243,7 +243,7 @@ public sealed class SyncCorrelationControl : Control
         }
 
         string header =
-            $"Корреляция СП   Тек: {LiveSyncCorrSignedPct:+#;-#;0}%   Пик: {LiveSyncPeakPct}%   Захват: {LatestSyncCorrPct}%   Порог: ±{thr}%   PIK5: {LastPikDrift:+#;-#;0}";
+            $"Корреляция СП   Тек: {LiveSyncCorrSignedPct:+#;-#;0}%   Пик: {LiveSyncPeakPct}%   Захват: {LatestSyncCorrPct}%   Порог: ±{thr}%   Дрейф: {LastPikDrift:+#;-#;0}";
         var headerText = new FormattedText(header, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 10.5, accentBrush);
         context.DrawText(headerText, new Point(padL, 5));
     }

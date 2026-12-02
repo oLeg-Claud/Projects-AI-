@@ -109,7 +109,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         new(DspFrameFormat.GkRetr, "№11 — ЗТС + ГК + Ретр. (43 вект.)"),
         new(DspFrameFormat.Std, "№12 — ЗТС короткий (33 вект.)"),
         new(DspFrameFormat.StdRetr, "№13 — ЗТС + Ретр. (37 вект.)"),
-        new(DspFrameFormat.Geomash, "№30 — Геомаш CRC32 (34 вект.)"),
+        new(DspFrameFormat.Geomash, "№30 — Геомаш (34 вект.)"),
         new(DspFrameFormat.GeomashRetr, "№31 — Геомаш + Ретр. (35 вект.)")
     ];
 
@@ -159,16 +159,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private static readonly IReadOnlyList<InputMuxOption> Ads1262InputMuxOptions =
     [
-        new(0x89, "Сейсмодатчик (AIN8/9)"),
+        new(0x89, "Сейсмодатчик"),
         new(0xFF, "Замыкание входа (шум)"),
         new(0xBB, "Датчик темп. АЦП"),
-        new(0xCC, "Контроль AVDD")
+        new(0xCC, "Контроль питания")
     ];
 
     private static readonly IReadOnlyList<InputMuxOption> Ads1282InputMuxOptions =
     [
-        new(0x89, "Сейсмодатчик (AIN1)"),
-        new(0xFF, "КЗ входа 400 Ом (шум)")
+        new(0x89, "Сейсмодатчик"),
+        new(0xFF, "Замыкание входа (шум)")
     ];
 
     [ObservableProperty] private IReadOnlyList<InputMuxOption> _inputMuxOptions = Ads1262InputMuxOptions;
@@ -252,12 +252,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _detectedPort = string.Empty;
     [ObservableProperty] private int _detectedUsoId;
     [ObservableProperty] private int _reinitCount;
-    [ObservableProperty] private string _statusBanner = "Автопоиск УСО32 (V2 / Legacy uco32)...";
+    [ObservableProperty] private string _statusBanner = "Автопоиск УСО32...";
     [ObservableProperty] private string _simdIsa = "—";
     [ObservableProperty] private bool _isUsoV2Active;
-    [ObservableProperty] private string _activeProtocolLabel = "Автоопределение (V2 / Legacy)";
+    [ObservableProperty] private string _activeProtocolLabel = "Автоопределение";
     [ObservableProperty] private double _activeSampleRateHz = 250.0;
-    [ObservableProperty] private string _usoDiagSummary = "Пак: 0 • CRC: 0 • Проп: 0";
+    [ObservableProperty] private string _usoDiagSummary = "Пакеты: 0 • Ошибки: 0 • Пропуски: 0";
 
     // --- USO32 & DSP Configuration (Dual-Mode V2 + Legacy uco32 fallback) ---
     [ObservableProperty] private FormatOption _selectedFormat;
@@ -1111,10 +1111,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         IDspEngineClient? eng = _engine;
         if (eng is null || !IsUsoV2Active)
         {
-            StatusBanner = "Самокалибровка доступна только в режиме протокола УСО32 V2.";
+            StatusBanner = "Самокалибровка доступна только в режиме УСО32 V2.";
             return;
         }
-        StatusBanner = "Выполняется самокалибровка смещения ADS1262...";
+        StatusBanner = "Выполняется калибровка АЦП...";
         DspStatusCode rc;
         try
         {
@@ -1125,8 +1125,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
         StatusBanner = rc == DspStatusCode.Ok
-            ? "Самокалибровка смещения ADS1262 (6 ступеней PGA) выполнена успешно."
-            : $"Ошибка самокалибровки УСО32 V2 ({rc}).";
+            ? "Калибровка АЦП выполнена успешно."
+            : $"Ошибка калибровки УСО32 ({rc}).";
     }
 
     [RelayCommand]
@@ -1138,7 +1138,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ForceReinitUso();
             return;
         }
-        StatusBanner = "Аппаратный сброс ADS1262...";
+        StatusBanner = "Сброс АЦП...";
         DspStatusCode rc;
         try
         {
@@ -1149,8 +1149,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
         StatusBanner = rc == DspStatusCode.Ok
-            ? "Аппаратный сброс ADS1262 выполнен — перезапуск потока..."
-            : $"Ошибка сброса АЦП ({rc}) — выполняется переинициализация...";
+            ? "Сброс АЦП выполнен — перезапуск потока..."
+            : $"Ошибка сброса АЦП ({rc}) — переинициализация...";
         _forceReinitRequested = true;
         WakeSupervisor();
     }
@@ -1430,7 +1430,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             IsUsoV2Active = false;
             ModeBadge = "ПОИСК УСО32";
             DetectedUsoLabel = "Сканирование портов...";
-            StatusBanner = "Автопоиск УСО32 по COM-портам (V2 / Legacy 0x66)...";
+            StatusBanner = "Поиск УСО32 по COM-портам...";
         });
 
         UsoProbeResult probe = _usoScanner();
@@ -1466,8 +1466,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         double negotiatedFs = (info is not null && info.ActiveSampleRateHz > 1.0) ? info.ActiveSampleRateHz : 250.0;
         bool v2 = info?.IsV2 == true;
         string protoLabel = v2
-            ? $"V2 CRC16 ({info!.FirmwareVersionText}) • {negotiatedFs:0.#} Гц"
-            : $"Legacy uco32 • {negotiatedFs:0.#} Гц";
+            ? $"V2 ({info!.FirmwareVersionText}) • {negotiatedFs:0.#} Гц"
+            : $"Legacy • {negotiatedFs:0.#} Гц";
 
         _dispatchToUi(() =>
         {
@@ -1480,15 +1480,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ActiveProtocolLabel = protoLabel;
             DetectedPort = probe.PortName;
             DetectedUsoId = probe.UsoId;
-            DetectedUsoLabel = v2
-                ? $"{probe.PortName} (УСО32 #{probe.UsoId} V2)"
-                : $"{probe.PortName} (УСО32 #{probe.UsoId})";
-            ModeBadge = v2 ? "УСО32 V2" : "УСО32 LEGACY";
+            DetectedUsoLabel = $"{probe.PortName} (УСО32 #{probe.UsoId})";
+            ModeBadge = v2 ? FormatUsoV2Badge(info!.FirmwareVersionText) : "УСО32 Legacy";
             StepH = _engine?.CurrentStepH ?? StepH;
-            string adcTag = IsAds1282Active ? "ADS1282 ±2.048 В" : "ADS1262 ±2.5 В";
             StatusBanner = v2
-                ? $"УСО32 #{probe.UsoId} V2 ({info!.FirmwareVersionText}, {adcTag}) на {probe.PortName} • Fs={negotiatedFs:0.#} Гц (АЦП {info.HwSampleRateHz:0.#} Гц / ÷{info.Decimation}) • SIMD: {SimdIsa}"
-                : $"УСО32 #{probe.UsoId} (Legacy uco32, {adcTag}) на {probe.PortName} • 57600 8N1 • SIMD: {SimdIsa}";
+                ? $"УСО32 #{probe.UsoId} V2 ({info!.FirmwareVersionText}) на {probe.PortName} • {negotiatedFs:0.#} Гц"
+                : $"УСО32 #{probe.UsoId} на {probe.PortName} • {negotiatedFs:0.#} Гц";
         });
 
         // Watchdog loop: monitor hardware stream health, reflect live Fs/StepH changes & poll V2 diagnostics
@@ -1531,14 +1528,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 {
                     double liveFs = liveInfo.ActiveSampleRateHz > 1.0 ? liveInfo.ActiveSampleRateHz : ActiveSampleRateHz;
                     string liveProto = liveInfo.IsV2
-                        ? $"V2 CRC16 ({liveInfo.FirmwareVersionText}) • {liveFs:0.#} Гц"
-                        : $"Legacy uco32 • {liveFs:0.#} Гц";
+                        ? $"V2 ({liveInfo.FirmwareVersionText}) • {liveFs:0.#} Гц"
+                        : $"Legacy • {liveFs:0.#} Гц";
                     string diagLine = liveInfo.IsV2
-                        ? $"Пак: {liveInfo.RxPackets} • CRC: {liveInfo.CrcErrors} • Проп: {liveInfo.DroppedSamples} • DRDY: {liveInfo.MissedDrdy}"
-                        : $"Пак: {liveInfo.RxPackets} • Режим: Legacy uco32 ({liveFs:0.#} Гц)";
+                        ? $"Пакеты: {liveInfo.RxPackets} • Ошибки: {liveInfo.CrcErrors} • Пропуски: {liveInfo.DroppedSamples}"
+                        : $"Пакеты: {liveInfo.RxPackets} • {liveFs:0.#} Гц";
                     _dispatchToUi(() =>
                     {
                         IsUsoV2Active = liveInfo.IsV2;
+                        if (liveInfo.IsV2 && ModeBadge.StartsWith("УСО32", StringComparison.Ordinal))
+                            ModeBadge = FormatUsoV2Badge(liveInfo.FirmwareVersionText);
                         ApplyActiveHardwareGain(liveInfo.ActiveGainIndex);
                         UsoDiagSummary = diagLine;
                         ActiveSampleRateHz = liveFs;
@@ -1578,7 +1577,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ModeBadge = "ПЛЕЕР .SMP";
             DetectedUsoLabel = $"Файл: {Path.GetFileName(smpPath)}";
             StepH = _engine?.CurrentStepH ?? StepH;
-            StatusBanner = $"Воспроизведение .smp: {Path.GetFileName(smpPath)} ({SelectedSpeed.DisplayName}) • SIMD: {SimdIsa}";
+            StatusBanner = $"Воспроизведение .smp: {Path.GetFileName(smpPath)} ({SelectedSpeed.DisplayName})";
         });
 
         while (!ct.IsCancellationRequested && !_forceReinitRequested && _isSmpMode)
@@ -1605,6 +1604,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
         }
     }
+
+    internal static string FormatUsoV2Badge(string? firmwareVersion) =>
+        string.IsNullOrWhiteSpace(firmwareVersion)
+            ? "УСО32 V2"
+            : $"УСО32 V2 ({firmwareVersion})";
 
     private void WakeSupervisor()
     {
@@ -1754,8 +1758,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             eng.SetUsoV2Options(BuildUsoV2Options());
             if (IsUsoV2Active)
             {
-                string adcName = IsAds1282Active ? "ADS1282" : "ADS1262";
-                StatusBanner = $"Применение параметров тракта {adcName} (УСО32 V2)...";
+                StatusBanner = "Применение параметров тракта УСО32...";
             }
         }
         catch (ObjectDisposedException)
@@ -1822,8 +1825,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             LastPikDrift = frame.LastPikDrift;
             CrcBadge = frame.CrcValid switch
             {
-                1 => "CRC32 OK",
-                0 => "CRC32 ОШИБКА",
+                1 => "OK",
+                0 => "ОШИБКА",
                 _ => "Н/Д"
             };
 

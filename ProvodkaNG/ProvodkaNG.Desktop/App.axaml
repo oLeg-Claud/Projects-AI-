@@ -19,7 +19,7 @@
     <DataTemplate x:DataType="dp:UsoControlTool">
       <ScrollViewer VerticalScrollBarVisibility="Auto" Background="{DynamicResource BgPanelBrush}">
         <StackPanel Spacing="10" Margin="10">
-          <TextBlock Text="УСО32 (V2 / Legacy • АВТО)" Classes="section-title" />
+          <TextBlock Text="УСО32" Classes="section-title" />
 
           <Border Classes="kpi-card">
             <StackPanel Spacing="3">
@@ -56,7 +56,7 @@
                     HorizontalAlignment="Stretch" />
           </Grid>
 
-          <TextBlock Text="V2: частота под несущую · адаптивный ФНЧ"
+          <TextBlock Text="Адаптивный режим тракта"
                      IsVisible="{Binding Main.IsUsoV2Active}"
                      TextWrapping="Wrap" Classes="kpi-label" />
 
@@ -78,7 +78,7 @@
               </StackPanel>
 
               <StackPanel Spacing="2">
-                <TextBlock Text="Входной мультиплексор (INPMUX)" Classes="kpi-label" />
+                <TextBlock Text="Вход АЦП" Classes="kpi-label" />
                 <ComboBox ItemsSource="{Binding Main.InputMuxOptions}"
                           SelectedItem="{Binding Main.SelectedInputMux}"
                           HorizontalAlignment="Stretch">
@@ -90,10 +90,7 @@
                 </ComboBox>
               </StackPanel>
 
-              <CheckBox Content="CHOP — временно недоступен" IsEnabled="False" IsChecked="{Binding Main.ChopEnabled}"
-                        ToolTip.Tip="Требуется проверка частоты выдачи данных для каждого аппаратного фильтра." />
-
-              <Button Content="Аппаратный сброс АЦП (Reset)"
+              <Button Content="Сброс АЦП"
                       Command="{Binding Main.ResetUsoAdcCommand}"
                       IsEnabled="{Binding Main.IsUsoV2Active}"
                       HorizontalAlignment="Stretch" />
@@ -126,7 +123,7 @@
                   HorizontalAlignment="Stretch" />
 
           <Separator Background="{DynamicResource BorderSubtleBrush}" Margin="0,2" />
-          <TextBlock Text="ПАРАМЕТРЫ ЦОС (DspCore)" Classes="section-title" />
+          <TextBlock Text="ПАРАМЕТРЫ ЦОС" Classes="section-title" />
 
           <StackPanel Spacing="3">
             <TextBlock Text="Формат кадра" Classes="kpi-label" />
@@ -143,16 +140,12 @@
 
           <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
             <StackPanel Grid.Column="0" Spacing="3">
-              <TextBlock Text="Усиление (PGA)" Classes="kpi-label" />
-              <ComboBox ItemsSource="{Binding Main.GainOptions}"
-                        SelectedItem="{Binding Main.SelectedGainOption}"
-                        HorizontalAlignment="Stretch">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:GainOption">
-                    <TextBlock Text="{Binding DisplayName}" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
+              <TextBlock Text="Кодировка"
+                         Classes="kpi-label"
+                         ToolTip.Tip="Выбор кодировки: 0 = №1, 1 = №2" />
+              <ComboBox ItemsSource="{Binding Main.Codebooks}"
+                        SelectedItem="{Binding Main.Ncod}"
+                        HorizontalAlignment="Stretch" />
             </StackPanel>
             <StackPanel Grid.Column="1" Spacing="3">
               <TextBlock Text="Несущая, Гц" Classes="kpi-label" />
@@ -161,13 +154,6 @@
                         HorizontalAlignment="Stretch" />
             </StackPanel>
           </Grid>
-
-          <StackPanel Spacing="3">
-            <TextBlock Text="Кодировка Ncod (0=№1, 1=№2)" Classes="kpi-label" />
-            <ComboBox ItemsSource="{Binding Main.Codebooks}"
-                      SelectedItem="{Binding Main.Ncod}"
-                      HorizontalAlignment="Stretch" />
-          </StackPanel>
 
           <StackPanel Spacing="4">
             <Grid ColumnDefinitions="*,Auto">
@@ -181,8 +167,8 @@
             <Slider Minimum="20" Maximum="95" Value="{Binding Main.DcpThreshold}" />
           </StackPanel>
 
-          <CheckBox Content="Корректор УСО32 (0x71 / 0x72)" IsChecked="{Binding Main.CorrectorEnabled}" />
-          <CheckBox Content="Автоподстройка шага H (PIK5 / ID)" IsChecked="{Binding Main.EnableStepTrack}" />
+          <CheckBox Content="Корректор УСО32" IsChecked="{Binding Main.CorrectorEnabled}" />
+          <CheckBox Content="Автоподстройка шага" IsChecked="{Binding Main.EnableStepTrack}" />
 
           <Separator Background="{DynamicResource BorderSubtleBrush}" Margin="0,2" />
           <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="6">
@@ -200,13 +186,13 @@
             </Border>
             <Border Grid.Row="1" Grid.Column="0" Classes="kpi-card">
               <StackPanel>
-                <TextBlock Text="ШАГ H" Classes="kpi-label" />
+                <TextBlock Text="ШАГ" Classes="kpi-label" />
                 <TextBlock Text="{Binding Main.StepH, StringFormat='{}{0:0.00000}'}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" />
               </StackPanel>
             </Border>
             <Border Grid.Row="1" Grid.Column="1" Classes="kpi-card">
               <StackPanel>
-                <TextBlock Text="CRC32" Classes="kpi-label" />
+                <TextBlock Text="КОНТРОЛЬ" Classes="kpi-label" />
                 <TextBlock Text="{Binding Main.CrcBadge}" FontSize="12" FontWeight="Bold" FontFamily="Consolas, monospace" />
               </StackPanel>
             </Border>
@@ -240,7 +226,7 @@
                         GroupName="OscDisplayUnit"
                         IsChecked="{Binding Main.IsOscCountsUnit, Mode=TwoWay}" />
               <Separator />
-              <MenuItem Header="Приводить ко входу УСО (÷ PGA)"
+              <MenuItem Header="Приводить ко входу УСО"
                         ToggleType="CheckBox"
                         IsChecked="{Binding Main.OscDivideByPga, Mode=TwoWay}" />
             </MenuItem>
@@ -254,11 +240,11 @@
                         GroupName="OscCoupling"
                         IsChecked="{Binding Main.IsOscDcCoupling, Mode=TwoWay}" />
             </MenuItem>
-            <MenuItem Header="Каналы (RAW / КИХ)">
-              <MenuItem Header="Показывать RAW (входной сигнал)"
+            <MenuItem Header="Каналы">
+              <MenuItem Header="Входной сигнал"
                         ToggleType="CheckBox"
                         IsChecked="{Binding Main.OscShowRaw, Mode=TwoWay}" />
-              <MenuItem Header="Показывать КИХ (после фильтра)"
+              <MenuItem Header="После фильтра"
                         ToggleType="CheckBox"
                         IsChecked="{Binding Main.OscShowFiltered, Mode=TwoWay}" />
             </MenuItem>
@@ -503,7 +489,7 @@
             </Border>
             <Border Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Classes="kpi-card">
               <StackPanel>
-                <TextBlock Text="ДРЕЙФ ПИКА СП (PIK5)" Classes="kpi-label" />
+                <TextBlock Text="ДРЕЙФ ПИКА СП" Classes="kpi-label" />
                 <TextBlock Text="{Binding Main.LastPikDrift, StringFormat='{}{0:+#;-#;0} отсч.'}" FontSize="14" FontWeight="Bold" FontFamily="Consolas, monospace" />
               </StackPanel>
             </Border>

@@ -4,7 +4,7 @@
         xmlns:vm="using:ProvodkaNG.Desktop.ViewModels"
         x:Class="ProvodkaNG.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Title="ПРОВОДКА NG — Телесистема MWD/LWD (УСО32 Авто • Dock)"
+        Title="ПРОВОДКА NG — Телесистема"
         Width="1500"
         Height="920"
         MinWidth="1120"
@@ -36,15 +36,15 @@
           <MenuItem Header="_УСО32">
             <MenuItem Header="Переинициализировать и найти УСО32" Command="{Binding ForceReinitUsoCommand}" />
             <Separator />
-            <MenuItem Header="Усиление (PGA)">
-              <MenuItem Header="Авто (подбор PGA)" Command="{Binding SetGainCommand}" CommandParameter="-1" />
+            <MenuItem Header="Усиление">
+              <MenuItem Header="Авто" Command="{Binding SetGainCommand}" CommandParameter="-1" />
               <Separator />
-              <MenuItem Header="×1 — Ступень 0 (0x90)" Command="{Binding SetGainCommand}" CommandParameter="0" />
-              <MenuItem Header="×2 — Ступень 1 (0x91)" Command="{Binding SetGainCommand}" CommandParameter="1" />
-              <MenuItem Header="×4 — Ступень 2 (0x92)" Command="{Binding SetGainCommand}" CommandParameter="2" />
-              <MenuItem Header="×8 — Ступень 3 (0x93)" Command="{Binding SetGainCommand}" CommandParameter="3" />
-              <MenuItem Header="×16 — Ступень 4 (0x94)" Command="{Binding SetGainCommand}" CommandParameter="4" />
-              <MenuItem Header="×32 — Ступень 5 (0x95)" Command="{Binding SetGainCommand}" CommandParameter="5" />
+              <MenuItem Header="×1" Command="{Binding SetGainCommand}" CommandParameter="0" />
+              <MenuItem Header="×2" Command="{Binding SetGainCommand}" CommandParameter="1" />
+              <MenuItem Header="×4" Command="{Binding SetGainCommand}" CommandParameter="2" />
+              <MenuItem Header="×8" Command="{Binding SetGainCommand}" CommandParameter="3" />
+              <MenuItem Header="×16" Command="{Binding SetGainCommand}" CommandParameter="4" />
+              <MenuItem Header="×32" Command="{Binding SetGainCommand}" CommandParameter="5" />
             </MenuItem>
             <MenuItem Header="Частота несущей">
               <MenuItem Header="16 Гц" Command="{Binding SetCarrierFreqCommand}" CommandParameter="16" />
@@ -55,21 +55,21 @@
               <MenuItem Header="2.5 Гц" Command="{Binding SetCarrierFreqCommand}" CommandParameter="2.5" />
               <MenuItem Header="1.8 Гц" Command="{Binding SetCarrierFreqCommand}" CommandParameter="1.8" />
             </MenuItem>
-            <MenuItem Header="Кодировка (Ncod)">
-              <MenuItem Header="Кодировка №1 (Ncod = 0)" Command="{Binding SetCodebookCommand}" CommandParameter="0" />
-              <MenuItem Header="Кодировка №2 (Ncod = 1)" Command="{Binding SetCodebookCommand}" CommandParameter="1" />
+            <MenuItem Header="Кодировка">
+              <MenuItem Header="Кодировка №1" Command="{Binding SetCodebookCommand}" CommandParameter="0" />
+              <MenuItem Header="Кодировка №2" Command="{Binding SetCodebookCommand}" CommandParameter="1" />
             </MenuItem>
           </MenuItem>
 
           <MenuItem Header="_Окна">
             <MenuItem Header="Осциллограф" Command="{Binding ActivatePanelCommand}" CommandParameter="OscilloscopeDoc" />
-            <MenuItem Header="Спектр (БПФ)" Command="{Binding ActivatePanelCommand}" CommandParameter="SpectrumDoc" />
+            <MenuItem Header="Спектр" Command="{Binding ActivatePanelCommand}" CommandParameter="SpectrumDoc" />
             <MenuItem Header="Корреляция СП" Command="{Binding ActivatePanelCommand}" CommandParameter="SyncCorrelationDoc" />
-            <MenuItem Header="Корреляция RM(1,4)" Command="{Binding ActivatePanelCommand}" CommandParameter="CorrelationDoc" />
-            <MenuItem Header="Отклонитель (OTK)" Command="{Binding ActivatePanelCommand}" CommandParameter="ToolfaceTool" />
+            <MenuItem Header="Корреляция кодов" Command="{Binding ActivatePanelCommand}" CommandParameter="CorrelationDoc" />
+            <MenuItem Header="Отклонитель" Command="{Binding ActivatePanelCommand}" CommandParameter="ToolfaceTool" />
             <MenuItem Header="УСО32 и ЦОС" Command="{Binding ActivatePanelCommand}" CommandParameter="UsoControlTool" />
             <MenuItem Header="Инклинометрия и НДМ" Command="{Binding ActivatePanelCommand}" CommandParameter="InclinometryTool" />
-            <MenuItem Header="Векторы RM(1,4)" Command="{Binding ActivatePanelCommand}" CommandParameter="VectorsTool" />
+            <MenuItem Header="Векторы" Command="{Binding ActivatePanelCommand}" CommandParameter="VectorsTool" />
             <Separator />
             <MenuItem Header="Сбросить раскладку окон" Command="{Binding ResetDockLayoutCommand}" />
           </MenuItem>
@@ -162,17 +162,12 @@
           </StackPanel>
         </Grid>
 
-        <!-- SIMD info & quick shift theme toggle -->
+        <!-- Quick shift theme toggle -->
         <StackPanel Grid.Column="3"
                     Orientation="Horizontal"
                     Spacing="8"
                     Margin="8,0,6,0"
                     VerticalAlignment="Center">
-          <TextBlock Text="{Binding SimdIsa, StringFormat='SIMD: {0}'}"
-                     FontSize="11"
-                     FontFamily="Consolas, monospace"
-                     Foreground="{DynamicResource TextSecondaryBrush}"
-                     VerticalAlignment="Center" />
           <Button Content="{Binding ThemeButtonText}"
                   Command="{Binding ToggleShiftThemeCommand}"
                   FontSize="11.5"
@@ -239,7 +234,7 @@
                    FontFamily="Consolas, monospace"
                    Foreground="{DynamicResource TextPrimaryBrush}" />
         <TextBlock Grid.Column="1"
-                   Text="{Binding TotalSamplesReceived, StringFormat='Отсчётов: {0}  •  УСО32 Авто + Dock Manager'}"
+                   Text="{Binding TotalSamplesReceived, StringFormat='Отсчётов: {0}'}"
                    FontSize="11"
                    FontFamily="Consolas, monospace"
                    Foreground="{DynamicResource TextSecondaryBrush}" />
