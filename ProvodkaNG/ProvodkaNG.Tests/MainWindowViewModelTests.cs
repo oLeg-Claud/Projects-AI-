@@ -855,4 +855,62 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("OscilloscopeDock", restoredCenterDocks[0].Id);
         Assert.Contains(oscPanel, restoredCenterDocks[0].VisibleDockables!);
     }
+
+    [Fact]
+    public void PinnedAutoHidePanel_PersistsAcrossRestart_AndUnpinsCleanlyToOriginalEdge()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            autoStart: false);
+
+        var factory1 = new ProvodkaDockFactory(vm);
+        IRootDock root1 = factory1.CreateLayout();
+        factory1.InitLayout(root1);
+
+        var mainSplit1 = Assert.IsAssignableFrom<IProportionalDock>(root1.VisibleDockables![0]);
+        var leftDock1 = mainSplit1.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
+        IDockable usoTool1 = Assert.Single(leftDock1.VisibleDockables!);
+
+        // 1. Auto-Hide (Pin) UsoControlTool to LeftPinnedDockables
+        factory1.PinDockable(usoTool1);
+        Assert.True(factory1.IsDockablePinned(usoTool1));
+        Assert.NotNull(root1.LeftPinnedDockables);
+        Assert.Contains(usoTool1, root1.LeftPinnedDockables!);
+
+        // 2. Capture layout before shutdown
+        DockNodeDto? savedDto = factory1.CaptureLayout(root1);
+        Assert.NotNull(savedDto);
+        Assert.NotNull(savedDto!.LeftPinnedIds);
+        Assert.Contains("UsoControlTool", savedDto.LeftPinnedIds!);
+
+        // 3. Simulate app restart with a fresh factory restoring savedDto
+        var factory2 = new ProvodkaDockFactory(vm);
+        IRootDock? root2 = factory2.RestoreLayout(savedDto);
+        Assert.NotNull(root2);
+        factory2.InitLayout(root2!);
+
+        Assert.NotNull(root2!.LeftPinnedDockables);
+        IDockable restoredUso = Assert.Single(root2.LeftPinnedDockables!);
+        Assert.Equal("UsoControlTool", restoredUso.Id);
+        Assert.Same(factory2, restoredUso.Factory);
+        Assert.Same(root2, restoredUso.Owner);
+        Assert.True(factory2.IsDockablePinned(restoredUso));
+
+        // 4. Unpin after restart -> restores UsoControlTool cleanly to LeftToolDock at index 0
+        factory2.PinDockable(restoredUso);
+        Assert.False(factory2.IsDockablePinned(restoredUso));
+        Assert.Empty(root2.LeftPinnedDockables!);
+
+        var mainSplit2 = Assert.IsAssignableFrom<IProportionalDock>(root2.VisibleDockables![0]);
+        var restoredDocks = mainSplit2.VisibleDockables!
+            .Where(d => d is IDock && d is not IProportionalDockSplitter)
+            .Cast<IDock>()
+            .ToList();
+        Assert.Equal("LeftToolDock", restoredDocks[0].Id);
+        var restoredLeft = Assert.IsAssignableFrom<IToolDock>(restoredDocks[0]);
+        Assert.Equal(Alignment.Left, restoredLeft.Alignment);
+        Assert.Contains(restoredUso, restoredLeft.VisibleDockables!);
+    }
 }

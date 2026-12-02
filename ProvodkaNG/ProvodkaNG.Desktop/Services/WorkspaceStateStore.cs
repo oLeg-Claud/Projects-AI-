@@ -60,6 +60,10 @@ public sealed class DockNodeDto
     public string? Alignment { get; set; }   // "Left" / "Right" / "Top" / "Bottom" / "Unset"
     public string? ActiveId { get; set; }
     public List<DockNodeDto>? Children { get; set; }
+    public List<string>? LeftPinnedIds { get; set; }
+    public List<string>? RightPinnedIds { get; set; }
+    public List<string>? TopPinnedIds { get; set; }
+    public List<string>? BottomPinnedIds { get; set; }
 }
 
 public sealed class DockFloatingWindowDto
