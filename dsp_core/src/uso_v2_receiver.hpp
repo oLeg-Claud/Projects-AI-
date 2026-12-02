@@ -72,7 +72,7 @@ public:
         return false;
     }
 
-    int read(double* out, int capacity, int* flags, double* fs_hz) {
+    int read(double* out, int capacity, int* flags, double* fs_hz, int32_t* pga_gain = nullptr) {
         if (flags) *flags = 0;
         if (!out || capacity <= 0 || blocks_.empty()) return 0;
         auto& block = blocks_.front();
@@ -82,6 +82,7 @@ public:
             if (block.gap && block.offset == 0) *flags |= Discontinuity;
         }
         if (fs_hz) *fs_hz = block.data.effective_fs_dhz * 0.1;
+        if (pga_gain) *pga_gain = static_cast<int32_t>(block.data.pga_gain);
         for (int i = 0; i < count; ++i) out[i] = block.data.samples[block.offset++];
         queued_samples_ -= count;
         if (block.offset == block.data.sample_count) blocks_.pop_front();

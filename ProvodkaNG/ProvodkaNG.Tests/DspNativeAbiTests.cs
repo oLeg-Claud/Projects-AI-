@@ -25,6 +25,7 @@ public sealed class DspNativeAbiTests
         Assert.Equal(56, sizeof(DspUsoV2OptionsNative));
         Assert.Equal(96, sizeof(DspUsoRuntimeInfoNative));
         Assert.Equal(32, (int)Marshal.OffsetOf<DspUsoV2OptionsNative>(nameof(DspUsoV2OptionsNative.McuLpfCutoffHz)));
+        Assert.Equal(52, (int)Marshal.OffsetOf<DspUsoRuntimeInfoNative>(nameof(DspUsoRuntimeInfoNative.ActiveGainIndex)));
         Assert.Equal(56, (int)Marshal.OffsetOf<DspUsoRuntimeInfoNative>(nameof(DspUsoRuntimeInfoNative.ActiveSampleRateHz)));
         Assert.Equal(72, (int)Marshal.OffsetOf<DspUsoRuntimeInfoNative>(nameof(DspUsoRuntimeInfoNative.AdcClockHz)));
 
@@ -89,6 +90,11 @@ public sealed class DspNativeAbiTests
         Assert.Equal(4, back.GainIndex);
         Assert.False(back.CorrectorEnabled);
         Assert.True(back.UseNubt);
+
+        settings.GainIndex = DspConstants.AutoGainIndex;
+        DspConfigNative autoNative = settings.ToNative();
+        Assert.Equal(DspConstants.AutoGainIndex, autoNative.GainIndex);
+        Assert.Equal(DspConstants.AutoGainIndex, DspSettings.FromNative(in autoNative).GainIndex);
     }
 
     [Fact]

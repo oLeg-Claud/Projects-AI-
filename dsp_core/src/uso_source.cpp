@@ -568,7 +568,8 @@ bool LegacySerialUsoSource::start_v2_stream(const DspConfig& cfg) {
                                   ? static_cast<uint8_t>(usov2::DR_AUTO)
                                   : static_cast<uint8_t>(std::clamp(v2_opts_.dr_code, 0x04, 0x0B));
     wcfg.decimation         = static_cast<uint8_t>(std::clamp(v2_opts_.decimation, 0, 16));
-    wcfg.pga_gain           = static_cast<uint8_t>(std::clamp(cfg.gain_index, 0, 5));
+    const int32_t hw_gain   = (cfg.gain_index == DSP_GAIN_AUTO) ? 2 : std::clamp(cfg.gain_index, 0, 5);
+    wcfg.pga_gain           = static_cast<uint8_t>(hw_gain);
     wcfg.adc_filter         = static_cast<uint8_t>(std::clamp(v2_opts_.adc_filter, 0, 4));
     wcfg.adc_flags          = static_cast<uint8_t>(
                                   (v2_opts_.chop_enabled ? usov2::kAdcFlagChop : 0u) |
@@ -614,8 +615,10 @@ bool LegacySerialUsoSource::start_v2_stream(const DspConfig& cfg) {
     runtime_info_.adc_filter            = static_cast<int32_t>(srsp.adc_filter);
     runtime_info_.chop_enabled          = (srsp.adc_flags & usov2::kAdcFlagChop) ? 1 : 0;
     runtime_info_.inpmux                = static_cast<int32_t>(srsp.inpmux);
+    runtime_info_.active_gain_index     = std::clamp(static_cast<int32_t>(srsp.pga_gain), 0, 5);
     runtime_info_.active_sample_rate_hz = static_cast<double>(srsp.effective_fs_dhz) * 0.1;
     runtime_info_.hw_sample_rate_hz     = static_cast<double>(srsp.hw_fs_dhz) * 0.1;
+    gain_index_                         = runtime_info_.active_gain_index;
 
     v2_active_              = true;
     return true;
@@ -671,7 +674,7 @@ bool LegacySerialUsoSource::try_open_v2(const DspConfig& cfg) {
 int32_t LegacySerialUsoSource::open(const DspConfig& cfg) {
     close();
     bit_mode_   = (cfg.uso_bit_mode == 24) ? 24 : 32;
-    gain_index_ = cfg.gain_index;
+    gain_index_ = (cfg.gain_index == DSP_GAIN_AUTO) ? 2 : std::clamp(cfg.gain_index, 0, 5);
     synced_     = false;
     v2_active_  = false;
     std::memset(&runtime_info_, 0, sizeof(runtime_info_));
@@ -705,7 +708,7 @@ int32_t LegacySerialUsoSource::open(const DspConfig& cfg) {
             legacy_fs = 400.0;
     }
     purge_serial_handle(handle_);
-    const uint8_t gain_cmd = legacy_gain_command_byte(cfg.gain_index, bit_mode_);
+    const uint8_t gain_cmd = legacy_gain_command_byte(gain_index_, bit_mode_);
     const uint8_t freq_cmd = legacy_freq_command_byte(cfg.carrier_freq_hz);
     legacy_freq_byte_ = freq_cmd;
     const uint8_t corr_cmd = cfg.corrector_enabled ? 0x71 : 0x72;
@@ -717,6 +720,7 @@ int32_t LegacySerialUsoSource::open(const DspConfig& cfg) {
     if (!write_byte(corr_cmd)) { close(); return DSP_ERR_PORT_OPEN; }
 
     runtime_info_.protocol_version      = 1;
+    runtime_info_.active_gain_index     = gain_index_;
     runtime_info_.active_sample_rate_hz = legacy_fs;
     runtime_info_.hw_sample_rate_hz     = legacy_fs;
     return DSP_OK;
@@ -725,10 +729,12 @@ int32_t LegacySerialUsoSource::open(const DspConfig& cfg) {
 int32_t LegacySerialUsoSource::reconfigure(const DspConfig& cfg) {
     if (!is_open()) return DSP_ERR_PORT_OPEN;
     bit_mode_   = (cfg.uso_bit_mode == 24) ? 24 : 32;
-    gain_index_ = std::clamp(cfg.gain_index, 0, 5);
+    gain_index_ = (cfg.gain_index == DSP_GAIN_AUTO) ? std::clamp(gain_index_, 0, 5) : std::clamp(cfg.gain_index, 0, 5);
 
     if (v2_active_) {
-        return start_v2_stream(cfg) ? DSP_OK : DSP_ERR_PORT_OPEN;
+        DspConfig resolved_cfg = cfg;
+        resolved_cfg.gain_index = gain_index_;
+        return start_v2_stream(resolved_cfg) ? DSP_OK : DSP_ERR_PORT_OPEN;
     }
 
     /* Fast Legacy frequency/gain/corr restart on the already-open handle (~130 ms, zero COM rescan) */
@@ -737,7 +743,7 @@ int32_t LegacySerialUsoSource::reconfigure(const DspConfig& cfg) {
     purge_serial_handle(handle_);
     synced_ = false;
 
-    const uint8_t gain_cmd = legacy_gain_command_byte(cfg.gain_index, bit_mode_);
+    const uint8_t gain_cmd = legacy_gain_command_byte(gain_index_, bit_mode_);
     const uint8_t freq_cmd = legacy_freq_command_byte(cfg.carrier_freq_hz);
     legacy_freq_byte_ = freq_cmd;
     const uint8_t corr_cmd = cfg.corrector_enabled ? 0x71 : 0x72;
@@ -747,6 +753,7 @@ int32_t LegacySerialUsoSource::reconfigure(const DspConfig& cfg) {
     if (!write_byte(freq_cmd)) return DSP_ERR_PORT_OPEN;
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
     if (!write_byte(corr_cmd)) return DSP_ERR_PORT_OPEN;
+    runtime_info_.active_gain_index = gain_index_;
     return DSP_OK;
 }
 
@@ -854,7 +861,8 @@ int32_t LegacySerialUsoSource::read_samples_v2(
 ) {
     auto drain = [&]() {
         return v2_receiver_.read(out_samples, max_samples, out_overflow,
-                                 &runtime_info_.active_sample_rate_hz);
+                                 &runtime_info_.active_sample_rate_hz,
+                                 &runtime_info_.active_gain_index);
     };
     int count = drain();
     if (count > 0) return count;
@@ -920,12 +928,16 @@ int32_t LegacySerialUsoSource::set_gain(int32_t gain_index) {
         usov2::Frame reply{};
         if (!send_v2_cmd(usov2::CMD_SET_LIVE, live, sizeof(live), &seq) ||
             !wait_v2_response(usov2::RSP_ACK, seq, reply, 500)) return DSP_ERR_PORT_OPEN;
-        return reply.payload_len == 2 && reply.payload[0] == usov2::CMD_SET_LIVE &&
-               reply.payload[1] == usov2::ST_OK ? DSP_OK : DSP_ERR_INVALID_ARG;
+        const bool ok = reply.payload_len == 2 && reply.payload[0] == usov2::CMD_SET_LIVE &&
+                        reply.payload[1] == usov2::ST_OK;
+        if (ok) runtime_info_.active_gain_index = gain_index_;
+        return ok ? DSP_OK : DSP_ERR_INVALID_ARG;
     }
     // Legacy START/gain is a two-byte command; retain the active filter byte.
     const uint8_t command[] = {legacy_gain_command_byte(gain_index_, bit_mode_), legacy_freq_byte_};
-    return write_bytes(command, sizeof(command)) ? DSP_OK : DSP_ERR_PORT_OPEN;
+    if (!write_bytes(command, sizeof(command))) return DSP_ERR_PORT_OPEN;
+    runtime_info_.active_gain_index = gain_index_;
+    return DSP_OK;
 }
 
 int32_t LegacySerialUsoSource::set_corrector(bool enabled) {
@@ -957,7 +969,7 @@ NewAdc32UsoSource::~NewAdc32UsoSource() {
 
 int32_t NewAdc32UsoSource::open(const DspConfig& cfg) {
     close();
-    gain_index_ = cfg.gain_index;
+    gain_index_ = (cfg.gain_index == DSP_GAIN_AUTO) ? 2 : std::clamp(cfg.gain_index, 0, 5);
     corrector_  = cfg.corrector_enabled != 0;
     handle_ = open_serial_57600_8n1(cfg.port_or_path, 500);
     if (handle_ < 0) return DSP_ERR_PORT_OPEN;

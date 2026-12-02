@@ -4,6 +4,7 @@
 #include "fir_resampler.hpp"
 #include "correlator.hpp"
 #include "frame_decoder.hpp"
+#include "auto_pga.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -39,6 +40,7 @@ struct DspEngine {
     dsp::VirtualGridResampler resampler;
     dsp::SoftCorrelator       correlator;
     dsp::FrameDecoder         decoder;
+    dsp::AutoPgaController    auto_pga;
 
     std::unique_ptr<dsp::IUsoSource> source;
     std::thread       worker;
@@ -356,6 +358,38 @@ struct DspEngine {
         }
     }
 
+    void evaluate_auto_pga_locked(const double* raw_samples, int32_t count, int32_t overflow_flag) {
+        const double fs = (cfg.sample_rate_hz > 1.0) ? cfg.sample_rate_hz : 250.0;
+        const bool paused =
+            (cfg.source_type == DSP_SRC_FILE_PLAYER) ||
+            (cached_uso_info.protocol_version == 2 &&
+             cached_uso_info.inpmux != 0 &&
+             cached_uso_info.inpmux != 0x89);
+
+        if ((overflow_flag & dsp::usov2::Receiver::Discontinuity) != 0 &&
+            (overflow_flag & dsp::usov2::Receiver::Overflow) == 0) {
+            auto_pga.notify_discontinuity(fs);
+        }
+
+        const bool in_active_frame = (state == State::DecodingVectors);
+        const auto next_gain = auto_pga.observe_block(
+            raw_samples,
+            count,
+            overflow_flag,
+            cfg.uso_bit_mode,
+            fs,
+            in_active_frame,
+            paused
+        );
+        if (next_gain.has_value()) {
+            const bool step_down = (*next_gain < auto_pga.current_gain());
+            auto_pga.notify_gain_applied(*next_gain, fs, step_down);
+            cached_uso_info.active_gain_index = *next_gain;
+            pending_gain     = true;
+            pending_gain_val = *next_gain;
+        }
+    }
+
     void push_samples_locked(const double* samples, int32_t count, int32_t overflow_flag, PendingCallbacks& out_cb) {
         if (!samples || count <= 0) return;
         // Never correlate across a transport gap or an invalid ADC block.
@@ -372,6 +406,7 @@ struct DspEngine {
         }
 
         if (overflow_flag & dsp::usov2::Receiver::Overflow) {
+            evaluate_auto_pga_locked(samples, count, overflow_flag);
             rebuild_pipeline_locked();
             return;
         }
@@ -381,6 +416,7 @@ struct DspEngine {
         update_sync_trace_locked();
         process_virtual_buffer_locked(out_cb);
         update_sync_trace_locked();
+        evaluate_auto_pga_locked(samples, count, overflow_flag);
         const int64_t keep = std::max<int64_t>(0, std::min(total_virtual_consumed, sync_trace_next_abs)
             - std::llround(26 / resampler.step_h()) - DSP_VEC_SAMPLES);
         if (keep - trace_base >= 1024) {
@@ -454,7 +490,13 @@ DSPCORE_API DspEngine* DSPCORE_CALL dsp_create(const DspConfig* cfg, const DspCa
         dsp_config_default(&eng->cfg);
     }
     dsp_uso_v2_options_default(&eng->v2_opts);
+    const bool auto_gain = (eng->cfg.gain_index == DSP_GAIN_AUTO);
+    const int32_t init_hw_gain = auto_gain
+        ? dsp::AutoPgaController::kDefaultAutoStartGain
+        : std::clamp(eng->cfg.gain_index, 0, 5);
     eng->cached_uso_info.active_sample_rate_hz = eng->cfg.sample_rate_hz;
+    eng->cached_uso_info.active_gain_index     = init_hw_gain;
+    eng->auto_pga.reset_for_session(auto_gain, init_hw_gain, eng->cfg.sample_rate_hz);
 
     if (callbacks) {
         eng->callbacks = *callbacks;
@@ -496,18 +538,29 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfi
         (std::fabs(engine->cfg.sample_rate_hz - preserved_fs) > 1e-4) ||
         (engine->cfg.source_type != cfg->source_type);
 
+    const bool next_auto_gain = (cfg->gain_index == DSP_GAIN_AUTO);
+    const int32_t target_hw_gain = next_auto_gain
+        ? std::clamp(engine->auto_pga.current_gain(), 0, 5)
+        : std::clamp(cfg->gain_index, 0, 5);
+    const bool hw_gain_changed = !next_auto_gain &&
+        (gain_changed || engine->auto_pga.current_gain() != target_hw_gain);
+
     engine->cfg = *cfg;
     engine->cfg.sample_rate_hz = preserved_fs;
     engine->decoder.configure(engine->cfg);
+    engine->auto_pga.set_mode(next_auto_gain, target_hw_gain, preserved_fs);
+    if (!next_auto_gain) {
+        engine->cached_uso_info.active_gain_index = target_hw_gain;
+    }
 
     if (engine->running.load()) {
         /* Queue hardware operations for the worker thread — returns in <50 us, zero UI freeze */
         if (freq_changed && engine->cfg.source_type == DSP_SRC_LEGACY_SERIAL) {
             engine->pending_reconfig = true;
         } else {
-            if (gain_changed) {
+            if (hw_gain_changed) {
                 engine->pending_gain     = true;
-                engine->pending_gain_val = cfg->gain_index;
+                engine->pending_gain_val = target_hw_gain;
             }
             if (corr_changed) {
                 engine->pending_corr     = true;
@@ -515,7 +568,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfi
             }
         }
     } else if (engine->source && engine->source->is_open()) {
-        if (gain_changed) engine->source->set_gain(cfg->gain_index);
+        if (hw_gain_changed) engine->source->set_gain(target_hw_gain);
         if (corr_changed) engine->source->set_corrector(cfg->corrector_enabled != 0);
     }
 
@@ -573,7 +626,13 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
             engine->cfg.sample_rate_hz = neg_fs;
             init_info.active_sample_rate_hz = neg_fs;
         }
+        const bool auto_gain = (engine->cfg.gain_index == DSP_GAIN_AUTO);
+        const int32_t session_gain = (init_info.protocol_version > 0)
+            ? std::clamp(init_info.active_gain_index, 0, 5)
+            : (auto_gain ? dsp::AutoPgaController::kDefaultAutoStartGain : std::clamp(engine->cfg.gain_index, 0, 5));
+        init_info.active_gain_index = session_gain;
         engine->cached_uso_info   = init_info;
+        engine->auto_pga.reset_for_session(auto_gain, session_gain, engine->cfg.sample_rate_hz);
         engine->source            = std::move(src);
         engine->pending_gain      = false;
         engine->pending_corr      = false;
@@ -619,6 +678,9 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                 if (engine->pending_reconfig) {
                     do_reconfig  = true;
                     reconfig_cfg = engine->cfg;
+                    if (reconfig_cfg.gain_index == DSP_GAIN_AUTO) {
+                        reconfig_cfg.gain_index = engine->auto_pga.current_gain();
+                    }
                     engine->pending_reconfig = false;
                     engine->pending_gain     = false;
                     engine->pending_corr     = false;
@@ -664,6 +726,12 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                     engine->cfg.sample_rate_hz = new_fs;
                     updated_info.active_sample_rate_hz = new_fs;
                 }
+                if (updated_info.protocol_version > 0) {
+                    engine->auto_pga.sync_observed_gain(updated_info.active_gain_index);
+                } else {
+                    updated_info.active_gain_index = engine->auto_pga.current_gain();
+                }
+                engine->auto_pga.notify_discontinuity(engine->cfg.sample_rate_hz);
                 engine->cached_uso_info = updated_info;
                 engine->rebuild_pipeline_locked();
             } else {
@@ -703,6 +771,11 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                 PendingCallbacks pending_cb;
                 {
                     std::lock_guard<std::mutex> lock(engine->mutex);
+                    if (live_info.protocol_version <= 0) {
+                        live_info.active_gain_index = engine->auto_pga.current_gain();
+                    } else if (!engine->pending_gain) {
+                        engine->auto_pga.sync_observed_gain(live_info.active_gain_index);
+                    }
                     engine->cached_uso_info = live_info;
                     if (live_info.active_sample_rate_hz > 1.0 &&
                         std::fabs(engine->cfg.sample_rate_hz - live_info.active_sample_rate_hz) > 0.25 &&
@@ -717,6 +790,9 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
             } else {
                 {
                     std::lock_guard<std::mutex> lock(engine->mutex);
+                    if (live_info.protocol_version <= 0) {
+                        live_info.active_gain_index = engine->auto_pga.current_gain();
+                    }
                     engine->cached_uso_info = live_info;
                 }
                 if (src_type == DSP_SRC_FILE_PLAYER) {

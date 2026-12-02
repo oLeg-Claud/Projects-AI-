@@ -36,6 +36,7 @@ extern "C" {
 #define DSP_VEC_SAMPLES    (DSP_VEC_CHIPS  * DSP_DLPOL_R)  /* 416  */
 #define DSP_MAX_VECTORS    128
 #define DSP_RM14_CODES     16
+#define DSP_GAIN_AUTO      (-1)  /* Auto-PGA: step-down on overflow/clipping, step-up outside frame */
 
 /* ============================================================================
  * Enumerations (C ABI safe int32_t)
@@ -79,7 +80,7 @@ typedef struct DspConfig {
     int32_t source_type;       /* DspSourceType */
     char    port_or_path[260]; /* COM port ("COM3", "/dev/ttyUSB0") or .smp path */
     int32_t uso_bit_mode;      /* 24 or 32 (uco32) */
-    int32_t gain_index;        /* 0..5 -> 0x20..0x25 (24-bit) or 0x90..0x95 (32-bit) */
+    int32_t gain_index;        /* -1 (DSP_GAIN_AUTO) or 0..5 -> 0x20..0x25 (24-bit) / 0x90..0x95 (32-bit) */
     double  carrier_freq_hz;   /* 16, 10, 7, 5, 3.6, 2.5, 1.8 */
     double  sample_rate_hz;    /* 250.0 for legacy USO; or 16.0 * carrier_freq_hz for new 8 sps/bit USO */
     int32_t corrector_enabled; /* 1 -> 0x71, 0 -> 0x72 */
@@ -328,7 +329,7 @@ typedef struct DspUsoRuntimeInfo {
     int32_t  inpmux;
     int32_t  adc_status;            /* Latest ADS1262 STATUS byte */
     int32_t  hw_fault;              /* 1 if MCU reports ADC fault */
-    int32_t  reserved_pad;
+    int32_t  active_gain_index;     /* Active hardware PGA gain index (0..5 -> x1..x32) */
     double   active_sample_rate_hz; /* Exact active sample rate fed to VirtualGridResampler */
     double   hw_sample_rate_hz;     /* Raw ADS1262 hardware DR before decimation */
     uint32_t adc_clock_hz;          /* 7372800 (internal) or 4608000 (external Rev P X1) */

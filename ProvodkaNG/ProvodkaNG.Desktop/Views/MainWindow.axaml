@@ -36,13 +36,15 @@
           <MenuItem Header="_УСО32">
             <MenuItem Header="Переинициализировать и найти УСО32" Command="{Binding ForceReinitUsoCommand}" />
             <Separator />
-            <MenuItem Header="Усиление (0x90..0x95)">
-              <MenuItem Header="Ступень 0 (0x90)" Command="{Binding SetGainCommand}" CommandParameter="0" />
-              <MenuItem Header="Ступень 1 (0x91)" Command="{Binding SetGainCommand}" CommandParameter="1" />
-              <MenuItem Header="Ступень 2 (0x92)" Command="{Binding SetGainCommand}" CommandParameter="2" />
-              <MenuItem Header="Ступень 3 (0x93)" Command="{Binding SetGainCommand}" CommandParameter="3" />
-              <MenuItem Header="Ступень 4 (0x94)" Command="{Binding SetGainCommand}" CommandParameter="4" />
-              <MenuItem Header="Ступень 5 (0x95)" Command="{Binding SetGainCommand}" CommandParameter="5" />
+            <MenuItem Header="Усиление (PGA)">
+              <MenuItem Header="Авто (подбор PGA)" Command="{Binding SetGainCommand}" CommandParameter="-1" />
+              <Separator />
+              <MenuItem Header="×1 — Ступень 0 (0x90)" Command="{Binding SetGainCommand}" CommandParameter="0" />
+              <MenuItem Header="×2 — Ступень 1 (0x91)" Command="{Binding SetGainCommand}" CommandParameter="1" />
+              <MenuItem Header="×4 — Ступень 2 (0x92)" Command="{Binding SetGainCommand}" CommandParameter="2" />
+              <MenuItem Header="×8 — Ступень 3 (0x93)" Command="{Binding SetGainCommand}" CommandParameter="3" />
+              <MenuItem Header="×16 — Ступень 4 (0x94)" Command="{Binding SetGainCommand}" CommandParameter="4" />
+              <MenuItem Header="×32 — Ступень 5 (0x95)" Command="{Binding SetGainCommand}" CommandParameter="5" />
             </MenuItem>
             <MenuItem Header="Частота несущей">
               <MenuItem Header="16 Гц" Command="{Binding SetCarrierFreqCommand}" CommandParameter="16" />

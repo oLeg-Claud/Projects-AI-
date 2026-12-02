@@ -132,7 +132,7 @@ public static class OscilloscopeContextMenuHelper
             () => vm.SetOscDisplayUnit(OscilloscopeDisplayUnit.AdcCounts)));
         unitsMenu.Items.Add(new Separator());
         unitsMenu.Items.Add(CreateCheckItem(
-            $"Приводить ко входу УСО (÷ PGA×{OscilloscopeVoltageFormatter.GetPgaGainFactor(vm.GainIndex)})",
+            $"Приводить ко входу УСО (÷ PGA×{OscilloscopeVoltageFormatter.GetPgaGainFactor(vm.EffectiveGainIndex)})",
             vm.OscDivideByPga,
             v => vm.OscDivideByPga = v));
         list.Add(unitsMenu);

@@ -35,7 +35,9 @@ public sealed class DspSettings
         {
             SourceType = SourceType,
             UsoBitMode = UsoBitMode,
-            GainIndex = Math.Clamp(GainIndex, 0, 5),
+            GainIndex = GainIndex == DspConstants.AutoGainIndex
+                ? DspConstants.AutoGainIndex
+                : Math.Clamp(GainIndex, 0, 5),
             CarrierFreqHz = CarrierFreqHz,
             SampleRateHz = SampleRateHz,
             CorrectorEnabled = CorrectorEnabled ? 1 : 0,
@@ -304,7 +306,8 @@ public sealed record UsoRuntimeInfo(
     uint DroppedSamples,
     uint MissedDrdy,
     uint TxOverflows,
-    uint RxPackets)
+    uint RxPackets,
+    int ActiveGainIndex = 2)
 {
     public bool IsV2 => ProtocolVersion == 2;
     public string FirmwareVersionText => ProtocolVersion == 2 ? $"v{FwMajor}.{FwMinor}.{FwPatch}" : "Legacy";
@@ -330,7 +333,8 @@ public sealed record UsoRuntimeInfo(
         n.DroppedSamples,
         n.MissedDrdy,
         n.TxOverflows,
-        n.RxPackets);
+        n.RxPackets,
+        Math.Clamp(n.ActiveGainIndex, 0, 5));
 }
 
 /// <summary>

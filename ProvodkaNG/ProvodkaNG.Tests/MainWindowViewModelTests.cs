@@ -1000,4 +1000,58 @@ public sealed class MainWindowViewModelTests
         Assert.InRange(restoredLeft.Proportion, 0.34, 0.36); // 420 / 1200 = 0.35
         Assert.Contains(restoredUso, restoredLeft.VisibleDockables!);
     }
+
+    [Fact]
+    public void AutoGainMode_PersistsAndTracksLiveHardwareGainForOscilloscopeAndLabel()
+    {
+        string tempPath = Path.Combine(Path.GetTempPath(), $"provodka_autopga_{Guid.NewGuid():N}.json");
+        try
+        {
+            using (var vm1 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath))
+            {
+                GainOption autoOpt = vm1.GainOptions.First(o => o.IsAuto);
+                vm1.SelectedGainOption = autoOpt;
+
+                Assert.Equal(DspConstants.AutoGainIndex, vm1.GainIndex);
+                Assert.True(vm1.IsAutoGainEnabled);
+                Assert.Equal(DspConstants.AutoGainIndex, vm1.BuildSettings(DspSourceType.LegacySerial, "COM4").GainIndex);
+
+                // Live hardware gain update refreshes Auto (xN) label and oscilloscope EffectiveGainIndex
+                vm1.ApplyActiveHardwareGain(4);
+                Assert.Equal(4, vm1.EffectiveGainIndex);
+                Assert.Equal("Авто (×16)", vm1.SelectedGainOption.DisplayName);
+                Assert.Equal(DspConstants.AutoGainIndex, vm1.GainIndex);
+            }
+
+            // Reload persisted Auto-PGA selection -> restores Auto mode with safe x4 initial effective gain
+            using var vm2 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath);
+
+            Assert.Equal(DspConstants.AutoGainIndex, vm2.GainIndex);
+            Assert.True(vm2.IsAutoGainEnabled);
+            Assert.True(vm2.SelectedGainOption.IsAuto);
+            Assert.Equal(2, vm2.EffectiveGainIndex);
+            Assert.Equal("Авто (×4)", vm2.SelectedGainOption.DisplayName);
+
+            // Switch to manual step 3 (x8) -> exits Auto mode and updates EffectiveGainIndex
+            vm2.SetGainCommand.Execute("3");
+            Assert.Equal(3, vm2.GainIndex);
+            Assert.Equal(3, vm2.EffectiveGainIndex);
+            Assert.False(vm2.IsAutoGainEnabled);
+            Assert.Equal("×8 (3)", vm2.SelectedGainOption.DisplayName);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
 }

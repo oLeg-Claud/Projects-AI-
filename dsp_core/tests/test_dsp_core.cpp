@@ -4,6 +4,7 @@
 #endif
 #include "../src/dsp_internal.hpp"
 #include "../src/uso_proto_v2.hpp"
+#include "../src/auto_pga.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -720,6 +721,121 @@ void test_format13_single_vector_pauses() {
     std::puts("[PASS] test_format13_single_vector_pauses (3 frames, 33 data vectors, 4 pauses; 16/5 Hz)");
 }
 
+void test_auto_pga_controller_and_engine() {
+    static_assert(sizeof(DspConfig) == 624, "DspConfig ABI size mismatch");
+    static_assert(sizeof(DspUsoRuntimeInfo) == 96, "DspUsoRuntimeInfo ABI size mismatch");
+    static_assert(offsetof(DspUsoRuntimeInfo, active_gain_index) == 52, "active_gain_index ABI offset mismatch");
+
+    /* 1. Direct deterministic FSM verification */
+    dsp::AutoPgaController pga;
+    constexpr double fs = 250.0;
+    pga.reset_for_session(true, 2, fs); /* start at x4 */
+    CHECK(pga.enabled());
+    CHECK(pga.current_gain() == 2);
+
+    std::vector<double> quiet(25, 0.05 * dsp::AutoPgaController::kFullScale32); /* 5% FS */
+    std::vector<double> mid(25, 0.40 * dsp::AutoPgaController::kFullScale32);   /* 40% FS */
+    std::vector<double> high85(25, 0.85 * dsp::AutoPgaController::kFullScale32);/* 85% FS */
+    std::vector<double> clip95(25, 0.95 * dsp::AutoPgaController::kFullScale32);/* 95% FS */
+
+    /* Settling blank (350 ms = ~88 samples): even 95% FS must not trigger during blank */
+    for (int i = 0; i < 3; ++i) {
+        CHECK(!pga.observe_block(clip95.data(), 25, 1, 32, fs, false, false).has_value());
+    }
+    /* Pass remainder of settling blank with mid-level signal */
+    CHECK(!pga.observe_block(mid.data(), 25, 0, 32, fs, false, false).has_value());
+
+    /* Weak signal for 4.5 s INSIDE active frame -> step-up must be held back */
+    for (int i = 0; i < 45; ++i) {
+        CHECK(!pga.observe_block(quiet.data(), 25, 0, 32, fs, /*in_active_frame=*/true, false).has_value());
+    }
+    /* First block OUTSIDE active frame -> immediate safe step-up from 2 (x4) to 3 (x8) */
+    auto up = pga.observe_block(quiet.data(), 25, 0, 32, fs, /*in_active_frame=*/false, false);
+    CHECK(up.has_value() && *up == 3);
+    pga.notify_gain_applied(*up, fs, /*was_step_down=*/false);
+
+    /* Clear 350 ms settling blank */
+    for (int i = 0; i < 4; ++i) {
+        CHECK(!pga.observe_block(mid.data(), 25, 0, 32, fs, false, false).has_value());
+    }
+
+    /* Hardware overflow inside active frame -> immediate step-down from 3 (x8) to 2 (x4) */
+    auto down_ovf = pga.observe_block(mid.data(), 25, 1, 32, fs, /*in_active_frame=*/true, false);
+    CHECK(down_ovf.has_value() && *down_ovf == 2);
+    pga.notify_gain_applied(*down_ovf, fs, /*was_step_down=*/true);
+
+    /* Clear settling blank; then feed 5 s of weak signal -> blocked by 12 s hold-off cooldown */
+    for (int i = 0; i < 4; ++i) {
+        CHECK(!pga.observe_block(mid.data(), 25, 0, 32, fs, false, false).has_value());
+    }
+    for (int i = 0; i < 50; ++i) {
+        CHECK(!pga.observe_block(quiet.data(), 25, 0, 32, fs, false, false).has_value());
+    }
+    /* Feed another 8 s of weak signal -> hold-off expires (> 12 s) -> steps up to 3 (x8) */
+    bool stepped_after_holdoff = false;
+    for (int i = 0; i < 80; ++i) {
+        auto r = pga.observe_block(quiet.data(), 25, 0, 32, fs, false, false);
+        if (r.has_value()) {
+            CHECK(*r == 3);
+            pga.notify_gain_applied(*r, fs, false);
+            stepped_after_holdoff = true;
+            break;
+        }
+    }
+    CHECK(stepped_after_holdoff);
+
+    /* Clear settling blank, then test sustained 85% FS confirm (~100 ms = 25 samples) */
+    for (int i = 0; i < 4; ++i) {
+        CHECK(!pga.observe_block(mid.data(), 25, 0, 32, fs, false, false).has_value());
+    }
+    auto down_high = pga.observe_block(high85.data(), 25, 0, 32, fs, true, false);
+    CHECK(down_high.has_value() && *down_high == 2);
+
+    /* Paused mode (diagnostic INPMUX / FilePlayer) must never change gain */
+    for (int i = 0; i < 60; ++i) {
+        CHECK(!pga.observe_block(clip95.data(), 25, 1, 32, fs, false, /*paused=*/true).has_value());
+    }
+
+    /* 2. End-to-end C ABI integration via dsp_create + dsp_push_samples + dsp_get_uso_info */
+    {
+        DspConfig cfg{};
+        dsp_config_default(&cfg);
+        cfg.source_type    = DSP_SRC_LEGACY_SERIAL;
+        cfg.sample_rate_hz = 250.0;
+        cfg.gain_index     = DSP_GAIN_AUTO;
+
+        DspEngine* eng = dsp_create(&cfg, nullptr);
+        CHECK(eng != nullptr);
+
+        DspUsoRuntimeInfo info{};
+        CHECK(dsp_get_uso_info(eng, &info) == DSP_OK);
+        CHECK(info.active_gain_index == 2);
+
+        /* Advance past 350 ms settling blank */
+        for (int i = 0; i < 4; ++i) {
+            CHECK(dsp_push_samples(eng, mid.data(), 25, 0) == DSP_OK);
+        }
+        /* Overflow block steps active_gain_index down to 1 (x2) */
+        CHECK(dsp_push_samples(eng, mid.data(), 25, 1) == DSP_OK);
+        CHECK(dsp_get_uso_info(eng, &info) == DSP_OK);
+        CHECK(info.active_gain_index == 1);
+
+        /* FilePlayer mode must keep Auto-PGA paused */
+        cfg.source_type = DSP_SRC_FILE_PLAYER;
+        CHECK(dsp_configure(eng, &cfg) == DSP_OK);
+        for (int i = 0; i < 10; ++i) {
+            CHECK(dsp_push_samples(eng, clip95.data(), 25, 1) == DSP_OK);
+        }
+        CHECK(dsp_get_uso_info(eng, &info) == DSP_OK);
+        CHECK(info.active_gain_index == 1);
+
+        dsp_destroy(eng);
+    }
+
+    ++g_tests_passed;
+    std::puts("[PASS] test_auto_pga_controller_and_engine (step-down, frame-safe step-up, hold-off, pause, ABI OK)");
+}
+
 } // namespace
 
 int main() {
@@ -735,6 +851,7 @@ int main() {
     test_real_smp_file_player();
     test_uso_v2_protocol_and_abi();
     test_real_downhole_smp_sp_and_nonblocking_configure();
+    test_auto_pga_controller_and_engine();
     std::printf("=== ALL %d TESTS PASSED ===\n", g_tests_passed);
     return 0;
 }

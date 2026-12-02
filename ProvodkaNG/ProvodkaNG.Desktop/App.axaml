@@ -143,10 +143,16 @@
 
           <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
             <StackPanel Grid.Column="0" Spacing="3">
-              <TextBlock Text="Усиление (0x90..0x95)" Classes="kpi-label" />
-              <ComboBox ItemsSource="{Binding Main.GainIndices}"
-                        SelectedItem="{Binding Main.GainIndex}"
-                        HorizontalAlignment="Stretch" />
+              <TextBlock Text="Усиление (PGA)" Classes="kpi-label" />
+              <ComboBox ItemsSource="{Binding Main.GainOptions}"
+                        SelectedItem="{Binding Main.SelectedGainOption}"
+                        HorizontalAlignment="Stretch">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:GainOption">
+                    <TextBlock Text="{Binding DisplayName}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
             </StackPanel>
             <StackPanel Grid.Column="1" Spacing="3">
               <TextBlock Text="Несущая, Гц" Classes="kpi-label" />
@@ -303,7 +309,7 @@
                                   FilteredSamples="{Binding Main.OscFilteredSamples}"
                                   OverflowFlag="{Binding Main.AdcOverflowFlag}"
                                   TotalSamplesReceived="{Binding Main.TotalSamplesReceived}"
-                                  GainIndex="{Binding Main.GainIndex}"
+                                  GainIndex="{Binding Main.EffectiveGainIndex}"
                                   SampleRateHz="{Binding Main.ActiveSampleRateHz}"
                                   SweepMode="{Binding Main.OscSweepMode}"
                                   SweepWriteIndex="{Binding Main.OscSweepWriteIndex}"

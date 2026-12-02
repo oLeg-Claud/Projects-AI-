@@ -16,6 +16,7 @@ public static class DspConstants
     public const int MaxVectors = 128;
     public const int Rm14Codes = 16;
     public const int PathBufferSize = 260;
+    public const int AutoGainIndex = -1;
 }
 
 public enum DspSourceType : int
@@ -313,7 +314,7 @@ public struct DspUsoRuntimeInfoNative
     public int Inpmux;
     public int AdcStatus;
     public int HwFault;
-    public int ReservedPad;
+    public int ActiveGainIndex;
     public double ActiveSampleRateHz;
     public double HwSampleRateHz;
     public uint AdcClockHz;

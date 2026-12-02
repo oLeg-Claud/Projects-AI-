@@ -21,6 +21,20 @@ public sealed record AdcFilterOption(int FilterCode, string DisplayName);
 public sealed record McuLpfOption(int ModeCode, string DisplayName);
 public sealed record InputMuxOption(int MuxCode, string DisplayName);
 
+public sealed partial class GainOption : ObservableObject
+{
+    public int GainIndex { get; }
+    public bool IsAuto => GainIndex == DspConstants.AutoGainIndex;
+
+    [ObservableProperty] private string _displayName;
+
+    public GainOption(int gainIndex, string displayName)
+    {
+        GainIndex = gainIndex;
+        _displayName = displayName;
+    }
+}
+
 public sealed record VectorCellViewModel(
     int Index,
     byte Code5Bit,
@@ -111,6 +125,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public IReadOnlyList<double> CarrierFrequencies { get; } = [16.0, 10.0, 7.0, 5.0, 3.6, 2.5, 1.8];
     public IReadOnlyList<int> GainIndices { get; } = [0, 1, 2, 3, 4, 5];
     public IReadOnlyList<int> Codebooks { get; } = [0, 1];
+
+    private readonly GainOption _autoGainOption = new(DspConstants.AutoGainIndex, "Авто (×4)");
+    public IReadOnlyList<GainOption> GainOptions { get; }
 
     public IReadOnlyList<RateModeOption> RateModeOptions { get; } =
     [
@@ -249,9 +266,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private AdcFilterOption _selectedAdcFilter;
     [ObservableProperty] private McuLpfOption _selectedMcuLpfMode;
     [ObservableProperty] private InputMuxOption _selectedInputMux;
+    [ObservableProperty] private GainOption _selectedGainOption;
     [ObservableProperty] private bool _chopEnabled;
     [ObservableProperty] private int _gainIndex = 0;
+    [ObservableProperty] private int _effectiveGainIndex = 0;
     [ObservableProperty] private double _carrierFreqHz = 5.0;
+
+    public bool IsAutoGainEnabled => GainIndex == DspConstants.AutoGainIndex;
     [ObservableProperty] private bool _correctorEnabled = true;
     [ObservableProperty] private int _ncod = 0;
     [ObservableProperty] private int _dcpThreshold = 55;
@@ -413,12 +434,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ?? (engineFactory is null && usoScanner is null ? WorkspaceStateStore.DefaultFilePath : null);
         _systemIsDark = initialSystemIsDark;
 
+        GainOptions =
+        [
+            _autoGainOption,
+            new GainOption(0, "×1 (0)"),
+            new GainOption(1, "×2 (1)"),
+            new GainOption(2, "×4 (2)"),
+            new GainOption(3, "×8 (3)"),
+            new GainOption(4, "×16 (4)"),
+            new GainOption(5, "×32 (5)")
+        ];
+
         _selectedFormat = FormatOptions[0];
         _selectedSpeed = SpeedOptions[0];
         _selectedRateMode = RateModeOptions[0];
         _selectedAdcFilter = AdcFilterOptions[0];
         _selectedMcuLpfMode = McuLpfOptions[0]; // Adaptive 4th-order Butterworth on MCU
         _selectedInputMux = InputMuxOptions[0];
+        _selectedGainOption = GainOptions.First(o => o.GainIndex == _gainIndex);
 
         _dockFactory = new ProvodkaDockFactory(this);
 
@@ -462,10 +495,54 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         SaveSettingsIfReady();
     }
 
+    partial void OnSelectedGainOptionChanged(GainOption value)
+    {
+        if (value is null) return;
+        if (GainIndex != value.GainIndex)
+        {
+            GainIndex = value.GainIndex;
+        }
+    }
+
     partial void OnGainIndexChanged(int value)
     {
+        int normalized = value == DspConstants.AutoGainIndex
+            ? DspConstants.AutoGainIndex
+            : Math.Clamp(value, 0, 5);
+        if (normalized != value)
+        {
+            GainIndex = normalized;
+            return;
+        }
+
+        GainOption? match = GainOptions.FirstOrDefault(o => o.GainIndex == normalized);
+        if (match is not null && !ReferenceEquals(SelectedGainOption, match))
+        {
+            SelectedGainOption = match;
+        }
+
+        if (normalized != DspConstants.AutoGainIndex)
+        {
+            ApplyActiveHardwareGain(normalized);
+        }
+        else
+        {
+            _autoGainOption.DisplayName = $"Авто (×{1 << Math.Clamp(EffectiveGainIndex, 0, 5)})";
+        }
+
+        OnPropertyChanged(nameof(IsAutoGainEnabled));
         ApplyLiveConfigIfRunning();
         SaveSettingsIfReady();
+    }
+
+    public void ApplyActiveHardwareGain(int activeGainIndex)
+    {
+        int clamped = Math.Clamp(activeGainIndex, 0, 5);
+        if (EffectiveGainIndex != clamped)
+        {
+            EffectiveGainIndex = clamped;
+        }
+        _autoGainOption.DisplayName = $"Авто (×{1 << clamped})";
     }
 
     partial void OnCorrectorEnabledChanged(bool value)
@@ -937,7 +1014,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             IsNdmVisible = fmt.Format == DspFrameFormat.NdmGkRetr;
         }
 
-        GainIndex = Math.Clamp(s.GainIndex, 0, 5);
+        if (s.GainIndex == DspConstants.AutoGainIndex)
+        {
+            ApplyActiveHardwareGain(2); // Safe Auto-PGA startup gain (x4) before hardware telemetry arrives
+            GainIndex = DspConstants.AutoGainIndex;
+        }
+        else
+        {
+            GainIndex = Math.Clamp(s.GainIndex, 0, 5);
+        }
 
         double freq = CarrierFrequencies.FirstOrDefault(f => Math.Abs(f - s.CarrierFreqHz) < 0.05);
         if (freq > 0.0)
@@ -1098,8 +1183,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void SetGain(string? gainStr)
     {
+        if (string.Equals(gainStr, "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            GainIndex = DspConstants.AutoGainIndex;
+            return;
+        }
         if (int.TryParse(gainStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int gain))
-            GainIndex = Math.Clamp(gain, 0, 5);
+        {
+            GainIndex = gain == DspConstants.AutoGainIndex
+                ? DspConstants.AutoGainIndex
+                : Math.Clamp(gain, 0, 5);
+        }
     }
 
     [RelayCommand]
@@ -1378,6 +1472,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _dispatchToUi(() =>
         {
             ApplyHardwareAdcProfile(v2, info?.AdcClockHz ?? 0u, negotiatedFs);
+            if (info is not null)
+                ApplyActiveHardwareGain(info.ActiveGainIndex);
             IsConnected = true;
             IsUsoV2Active = v2;
             ActiveSampleRateHz = negotiatedFs;
@@ -1443,6 +1539,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     _dispatchToUi(() =>
                     {
                         IsUsoV2Active = liveInfo.IsV2;
+                        ApplyActiveHardwareGain(liveInfo.ActiveGainIndex);
                         UsoDiagSummary = diagLine;
                         ActiveSampleRateHz = liveFs;
                         ActiveProtocolLabel = liveProto;
