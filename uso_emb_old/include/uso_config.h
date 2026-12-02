@@ -12,7 +12,7 @@
 /* Firmware version reported in V2 RSP_HELLO */
 #define USO_FW_MAJOR 2u
 #define USO_FW_MINOR 0u
-#define USO_FW_PATCH 0u
+#define USO_FW_PATCH 2u
 
 /* External CMOS oscillator BQ1 (C3391) = 4.096 MHz feeding both SiM3U166 XTAL2 and ADS1282 CLK. */
 #ifndef USO_ADC_CLOCK_HZ
@@ -32,6 +32,10 @@
 #define USO_COMMAND_TIMEOUT_MS 100u
 #define USO_V2_TIMEOUT_MS      250u
 #define USO_ADC_TIMEOUT_MS     250u
+/* ADS1282 FIR settling after SYNC: 62.98046875 / fDATA + 468 / fCLK.
+ * At the slowest hardware rate (250 SPS), first DRDY takes ~252.04 ms.
+ * Allow startup margin; restore the normal watchdog after the first sample. */
+#define USO_ADC_STARTUP_TIMEOUT_MS 400u
 
 /* Legacy first-order DC blocker cutoff (0.1 Hz @ 250 Hz) */
 #define USO_HP_CUTOFF_HZ 0.1

@@ -31,6 +31,7 @@ static uso_filter_t    filter;
 
 static bool     ready, running, hp_enabled, bits32, v2_mode;
 static uint32_t last_sample, adc_timeout_ms = USO_ADC_TIMEOUT_MS;
+static uint32_t adc_stream_timeout_ms = USO_ADC_TIMEOUT_MS;
 static bool     boot_pending;
 
 /* Active V2 state */
@@ -45,7 +46,7 @@ static uint32_t           v2_batch_start_ms;
 
 /* Note: contains "USO32_App_" for uso_bootloader.py and does NOT contain "400Hz"
  * so legacy dsp_core fallback automatically selects 250.0 Hz. */
-static const uint8_t info[] = "\xA1" __DATE__ " " __TIME__ " USO32_App_Old_v2.0_250Hz_DualV2";
+static const uint8_t info[] = "\xA1" __DATE__ " " __TIME__ " USO32_App_Old_v2.0.2_250Hz_DualV2";
 
 void app_receive(const uint8_t *b, uint32_t n)
 {
@@ -214,7 +215,9 @@ static bool start_v2_acquisition(void)
     v2_decim_overflow = false;
 
     uint32_t period_ms = (resolved.hw_fs_dhz > 0u) ? (10000u / resolved.hw_fs_dhz) : 10u;
-    adc_timeout_ms = (period_ms * 6u > USO_ADC_TIMEOUT_MS) ? (period_ms * 6u) : USO_ADC_TIMEOUT_MS;
+    adc_stream_timeout_ms = (period_ms * 6u > USO_ADC_TIMEOUT_MS) ? (period_ms * 6u) : USO_ADC_TIMEOUT_MS;
+    adc_timeout_ms = (adc_stream_timeout_ms > USO_ADC_STARTUP_TIMEOUT_MS)
+                         ? adc_stream_timeout_ms : USO_ADC_STARTUP_TIMEOUT_MS;
 
     last_sample = board_millis();
     v2_batch_start_ms = last_sample;
@@ -477,7 +480,8 @@ static void handle_legacy(uso_event_t e)
         stop_acquisition();
         v2_mode = false;
         uso_stats.v2_mode = 0u;
-        adc_timeout_ms = USO_ADC_TIMEOUT_MS;
+        adc_stream_timeout_ms = USO_ADC_TIMEOUT_MS;
+        adc_timeout_ms = USO_ADC_STARTUP_TIMEOUT_MS;
         if (!ready || !uso_filter_init(&filter, e.freq, hp_enabled) || !ads_start(e.gain)) {
             fault();
             break;
@@ -590,6 +594,7 @@ int main(void)
                 if (result == ADS_OK) {
                     uint32_t ts = board_millis();
                     last_sample = ts;
+                    adc_timeout_ms = adc_stream_timeout_ms;
                     ++uso_stats.samples;
 
                     if (v2_mode) {

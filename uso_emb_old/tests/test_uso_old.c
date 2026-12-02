@@ -263,6 +263,26 @@ static void test_v2_protocol_and_uart_budget(void)
     }
     assert(res == USO_V2_PARSE_BAD_CRC && vp.crc_errors == 1u);
 
+    /* Saved ProvodkaNG AUTO + Legacy10 settings must start at every carrier.
+     * Explicit incompatible rates must still be rejected. */
+    uso_v2_default_config(&cfg);
+    cfg.dsp_lpf_mode = USO_V2_LPF_LEGACY10;
+    const uint16_t carriers[] = {1800u, 2500u, 3600u, 5000u, 7000u, 10000u, 16000u};
+    for (unsigned i = 0; i < sizeof(carriers) / sizeof(carriers[0]); ++i) {
+        uso_v2_start_rsp_t resolved;
+        cfg.carrier_freq_mhz = carriers[i];
+        assert(uso_v2_resolve_config(&cfg, 4096000u, &resolved));
+        assert(resolved.hw_fs_dhz == 2500u && resolved.effective_fs_dhz == 2500u);
+        assert(resolved.decimation == 1u);
+    }
+    uso_v2_start_rsp_t resolved;
+    cfg.dr_code = USO_V2_DR_1200;
+    assert(!uso_v2_resolve_config(&cfg, 4096000u, &resolved));
+    cfg.dr_code = USO_V2_DR_AUTO;
+    cfg.dsp_lpf_mode = USO_V2_LPF_BUTTER4;
+    assert(uso_v2_resolve_config(&cfg, 4096000u, &resolved));
+    assert(resolved.hw_fs_dhz == 5000u);
+
     printf("[PASS] Protocol V2 framing, ADS1282 rate map & 57600 UART guard\n");
 }
 

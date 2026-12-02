@@ -56,23 +56,14 @@
                     HorizontalAlignment="Stretch" />
           </Grid>
 
+          <TextBlock Text="V2: частота под несущую · адаптивный ФНЧ"
+                     IsVisible="{Binding Main.IsUsoV2Active}"
+                     TextWrapping="Wrap" Classes="kpi-label" />
+
           <Expander Header="{Binding Main.AdcPathExpanderHeader}"
                     IsVisible="{Binding Main.IsUsoV2Active}"
                     IsExpanded="False">
             <StackPanel Spacing="6" Margin="0,6,0,0">
-              <StackPanel Spacing="2">
-                <TextBlock Text="Частота дискретизации (Fs)" Classes="kpi-label" />
-                <ComboBox ItemsSource="{Binding Main.RateModeOptions}"
-                          SelectedItem="{Binding Main.SelectedRateMode}"
-                          HorizontalAlignment="Stretch">
-                  <ComboBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:RateModeOption">
-                      <TextBlock Text="{Binding DisplayName}" />
-                    </DataTemplate>
-                  </ComboBox.ItemTemplate>
-                </ComboBox>
-              </StackPanel>
-
               <StackPanel Spacing="2">
                 <TextBlock Text="{Binding Main.AdcFilterLabel}" Classes="kpi-label" />
                 <ComboBox ItemsSource="{Binding Main.AdcFilterOptions}"
@@ -80,19 +71,6 @@
                           HorizontalAlignment="Stretch">
                   <ComboBox.ItemTemplate>
                     <DataTemplate x:DataType="vm:AdcFilterOption">
-                      <TextBlock Text="{Binding DisplayName}" />
-                    </DataTemplate>
-                  </ComboBox.ItemTemplate>
-                </ComboBox>
-              </StackPanel>
-
-              <StackPanel Spacing="2">
-                <TextBlock Text="ФНЧ микроконтроллера" Classes="kpi-label" />
-                <ComboBox ItemsSource="{Binding Main.McuLpfOptions}"
-                          SelectedItem="{Binding Main.SelectedMcuLpfMode}"
-                          HorizontalAlignment="Stretch">
-                  <ComboBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:McuLpfOption">
                       <TextBlock Text="{Binding DisplayName}" />
                     </DataTemplate>
                   </ComboBox.ItemTemplate>

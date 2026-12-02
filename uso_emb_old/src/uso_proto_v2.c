@@ -559,9 +559,16 @@ bool uso_v2_resolve_config(const uso_v2_config_t *cfg, uint32_t clk_hz, uso_v2_s
     uint16_t eff_fs_dhz = 0u;
 
     if (dr_code == USO_V2_DR_AUTO) {
-        uso_v2_select_adaptive_rate(
-            cfg->carrier_freq_mhz, clk_hz, chop, &dr_code, &decim, &batch, &eff_fs_dhz
-        );
+        if (cfg->dsp_lpf_mode == USO_V2_LPF_LEGACY10) {
+            /* AUTO must respect the fixed 250 SPS coefficient table, including
+             * at 10/16 Hz carriers where the generic selector chooses 500 SPS. */
+            dr_code = USO_V2_DR_400;
+            decim = 1u;
+        } else {
+            uso_v2_select_adaptive_rate(
+                cfg->carrier_freq_mhz, clk_hz, chop, &dr_code, &decim, &batch, &eff_fs_dhz
+            );
+        }
         if (cfg->decimation >= 1u && cfg->decimation <= 16u) decim = cfg->decimation;
         if (cfg->batch_size >= 1u && cfg->batch_size <= USO_V2_MAX_BATCH_SAMPLES) batch = cfg->batch_size;
     } else {

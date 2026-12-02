@@ -112,28 +112,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public IReadOnlyList<int> GainIndices { get; } = [0, 1, 2, 3, 4, 5];
     public IReadOnlyList<int> Codebooks { get; } = [0, 1];
 
-    private static readonly IReadOnlyList<RateModeOption> Ads1262RateModeOptions =
+    public IReadOnlyList<RateModeOption> RateModeOptions { get; } =
     [
-        new(true,  0x08, 0, "Авто (под несущую)"),
-        new(false, 0x08, 1, "400 Гц (×1)"),
-        new(false, 0x08, 2, "200 Гц (400 / 2)"),
-        new(false, 0x07, 1, "100 Гц (Sinc)"),
-        new(false, 0x06, 1, "60 Гц (Sinc)"),
-        new(false, 0x05, 1, "50 Гц (Sinc)"),
-        new(false, 0x09, 1, "1200 Гц (×1)")
+        new(true, 0x08, 0, "Авто (под несущую)")
     ];
-
-    private static readonly IReadOnlyList<RateModeOption> Ads1282RateModeOptions =
-    [
-        new(true,  0x08, 0, "Авто (под несущую)"),
-        new(false, 0x08, 1, "250 Гц (×1)"),
-        new(false, 0x08, 2, "125 Гц (250 / 2)"),
-        new(false, 0x06, 4, "62.5 Гц (250 / 4)"),
-        new(false, 0x05, 5, "50 Гц (250 / 5)"),
-        new(false, 0x09, 1, "500 Гц (×1)")
-    ];
-
-    [ObservableProperty] private IReadOnlyList<RateModeOption> _rateModeOptions = Ads1262RateModeOptions;
 
     private static readonly IReadOnlyList<AdcFilterOption> Ads1262FilterOptions =
     [
@@ -155,9 +137,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public IReadOnlyList<McuLpfOption> McuLpfOptions { get; } =
     [
-        new(0, "Bypass (без ФНЧ МК)"),
-        new(1, "Баттерворт 4-го пор. (авто)"),
-        new(2, "Legacy 10-го пор.")
+        new(1, "Баттерворт 4-го пор. (авто)")
     ];
 
     private static readonly IReadOnlyList<InputMuxOption> Ads1262InputMuxOptions =
@@ -304,8 +284,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isAds1282Active;
 
     public string AdcPathExpanderHeader => IsAds1282Active
-        ? "Тракт АЦП ADS1282 (Протокол V2)"
-        : "Тракт АЦП ADS1262 (Протокол V2)";
+        ? "Диагностика АЦП ADS1282"
+        : "Диагностика АЦП ADS1262";
 
     public string AdcFilterLabel => IsAds1282Active
         ? "Цифровой фильтр ADS1282"
@@ -437,7 +417,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _selectedSpeed = SpeedOptions[0];
         _selectedRateMode = RateModeOptions[0];
         _selectedAdcFilter = AdcFilterOptions[0];
-        _selectedMcuLpfMode = McuLpfOptions[1]; // Adaptive 4th-order Butterworth on MCU
+        _selectedMcuLpfMode = McuLpfOptions[0]; // Adaptive 4th-order Butterworth on MCU
         _selectedInputMux = InputMuxOptions[0];
 
         _dockFactory = new ProvodkaDockFactory(this);
@@ -731,14 +711,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public UsoV2Options BuildUsoV2Options() => new()
     {
-        AdaptiveRate = SelectedRateMode?.Adaptive ?? true,
-        DrCode = SelectedRateMode?.DrCode ?? 0x08,
-        Decimation = SelectedRateMode?.Decimation ?? 0,
+        AdaptiveRate = true,
+        DrCode = 0x08,
+        Decimation = 0,
         AdcFilter = SelectedAdcFilter?.FilterCode ?? 3,
         ChopEnabled = ChopEnabled,
         VbiasEnabled = true,
         Inpmux = SelectedInputMux?.MuxCode ?? 0x89,
-        McuLpfMode = SelectedMcuLpfMode?.ModeCode ?? 1,
+        McuLpfMode = 1,
         McuLpfCutoffHz = 0.0,
         McuHpfCutoffHz = CorrectorEnabled ? 0.1 : 0.0,
         BatchSize = 0,
@@ -972,16 +952,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (spd is not null)
             SelectedSpeed = spd;
 
-        if (s.RateModeIndex >= 0 && s.RateModeIndex < RateModeOptions.Count)
-            SelectedRateMode = RateModeOptions[s.RateModeIndex];
+        // Migrate old manual-rate / Legacy10 settings to the adaptive V2 path.
+        SelectedRateMode = RateModeOptions[0];
+        SelectedMcuLpfMode = McuLpfOptions[0];
 
         AdcFilterOption? flt = AdcFilterOptions.FirstOrDefault(o => o.FilterCode == s.AdcFilterCode);
         if (flt is not null)
             SelectedAdcFilter = flt;
-
-        McuLpfOption? lpf = McuLpfOptions.FirstOrDefault(o => o.ModeCode == s.McuLpfModeCode);
-        if (lpf is not null)
-            SelectedMcuLpfMode = lpf;
 
         InputMuxOption? mux = InputMuxOptions.FirstOrDefault(o => o.MuxCode == s.InputMuxCode);
         if (mux is not null)
@@ -1640,8 +1617,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (IsAds1282Active == ads1282)
             return;
 
-        bool currentAdaptive = SelectedRateMode?.Adaptive ?? true;
-        int currentDrCode = SelectedRateMode?.DrCode ?? 0x08;
         int currentFilterCode = SelectedAdcFilter?.FilterCode ?? 3;
         int currentMuxCode = SelectedInputMux?.MuxCode ?? 0x89;
 
@@ -1652,14 +1627,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(AdcPathExpanderHeader));
             OnPropertyChanged(nameof(AdcFilterLabel));
 
-            IReadOnlyList<RateModeOption> nextRates = ads1282 ? Ads1282RateModeOptions : Ads1262RateModeOptions;
             IReadOnlyList<AdcFilterOption> nextFilters = ads1282 ? Ads1282FilterOptions : Ads1262FilterOptions;
             IReadOnlyList<InputMuxOption> nextMuxes = ads1282 ? Ads1282InputMuxOptions : Ads1262InputMuxOptions;
-
-            RateModeOptions = nextRates;
-            SelectedRateMode = currentAdaptive
-                ? nextRates[0]
-                : (nextRates.FirstOrDefault(o => !o.Adaptive && o.DrCode == currentDrCode) ?? nextRates[0]);
 
             AdcFilterOptions = nextFilters;
             SelectedAdcFilter = nextFilters.FirstOrDefault(o => o.FilterCode == currentFilterCode) ?? nextFilters[0];

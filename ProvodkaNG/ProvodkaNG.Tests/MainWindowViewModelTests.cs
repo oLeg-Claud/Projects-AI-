@@ -670,6 +670,50 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public void SavedManualRateAndLegacyFilter_MigrateToAdaptiveV2()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"provodka_auto_{Guid.NewGuid():N}.json");
+        try
+        {
+            WorkspaceStateStore.Save(new WorkspaceStateDto
+            {
+                Settings = new AppSettingsDto
+                {
+                    RateModeIndex = 5,
+                    McuLpfModeCode = 2,
+                    CarrierFreqHz = 16,
+                    GainIndex = 5,
+                    AdcFilterCode = 2,
+                    InputMuxCode = 0xFF
+                }
+            }, path);
+            using var vm = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false, stateFilePath: path);
+            foreach (uint clock in new[] { 4_096_000u, 7_372_800u })
+            {
+                vm.ApplyHardwareAdcProfile(true, clock, 250.0);
+                var options = vm.BuildUsoV2Options();
+                Assert.True(options.AdaptiveRate);
+                Assert.Equal(0, options.Decimation);
+                Assert.Equal(1, options.McuLpfMode);
+                Assert.True(vm.SelectedRateMode.Adaptive);
+                Assert.Equal(1, vm.SelectedMcuLpfMode.ModeCode);
+                Assert.Equal(2, options.AdcFilter);
+                Assert.Equal(0xFF, options.Inpmux);
+                Assert.Equal(16.0, vm.CarrierFreqHz);
+                Assert.Equal(5, vm.GainIndex);
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void ApplyHardwareAdcProfile_SwitchesVoltageScaleAndFilterMuxLabelsForAds1282()
     {
         using var vm = new MainWindowViewModel(
@@ -684,7 +728,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(4, vm.InputMuxOptions.Count);
         Assert.Contains("Sinc4", vm.SelectedAdcFilter.DisplayName);
         Assert.Contains("ADS1262", vm.AdcPathExpanderHeader);
-        Assert.Contains(vm.RateModeOptions, r => r.DisplayName.Contains("400 Гц"));
+        Assert.True(Assert.Single(vm.RateModeOptions).Adaptive);
 
         // Connect USO32-2 (ADS1282, 4.096 MHz)
         vm.ApplyHardwareAdcProfile(isV2: true, adcClockHz: 4_096_000u, sampleRateHz: 250.0);
@@ -694,7 +738,7 @@ public sealed class MainWindowViewModelTests
         Assert.Contains("Sinc+FIR", vm.SelectedAdcFilter.DisplayName);
         Assert.Contains("ADS1282", vm.AdcPathExpanderHeader);
         Assert.Contains("ADS1282", vm.AdcFilterLabel);
-        Assert.Contains(vm.RateModeOptions, r => r.DisplayName.Contains("250 Гц"));
+        Assert.True(Assert.Single(vm.RateModeOptions).Adaptive);
         Assert.Equal(3, vm.SelectedAdcFilter.FilterCode);
         Assert.Equal(0x89, vm.SelectedInputMux.MuxCode);
 
@@ -705,7 +749,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(4, vm.InputMuxOptions.Count);
         Assert.Contains("Sinc4", vm.SelectedAdcFilter.DisplayName);
         Assert.Contains("ADS1262", vm.AdcPathExpanderHeader);
-        Assert.Contains(vm.RateModeOptions, r => r.DisplayName.Contains("400 Гц"));
+        Assert.True(Assert.Single(vm.RateModeOptions).Adaptive);
     }
 
     [Fact]
