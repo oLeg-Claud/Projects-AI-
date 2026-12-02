@@ -1355,6 +1355,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _dispatchToUi(() =>
         {
             IsConnected = false;
+            IsUsoV2Active = false;
             ModeBadge = "ПОИСК УСО32";
             DetectedUsoLabel = "Сканирование портов...";
             StatusBanner = "Автопоиск УСО32 по COM-портам (V2 / Legacy 0x66)...";
@@ -1463,6 +1464,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                         : $"Пак: {liveInfo.RxPackets} • Режим: Legacy uco32 ({liveFs:0.#} Гц)";
                     _dispatchToUi(() =>
                     {
+                        IsUsoV2Active = liveInfo.IsV2;
                         UsoDiagSummary = diagLine;
                         ActiveSampleRateHz = liveFs;
                         ActiveProtocolLabel = liveProto;

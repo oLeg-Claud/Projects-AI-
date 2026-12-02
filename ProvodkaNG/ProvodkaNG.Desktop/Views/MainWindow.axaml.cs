@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using ProvodkaNG.Desktop.Docking;
@@ -53,6 +55,8 @@ public partial class MainWindow : Window
                 WindowState = WindowState.Maximized;
             }
         }
+
+        UpdateClientChromeLayout();
     }
 
     private void OnWindowPositionChanged(object? sender, PixelPointEventArgs e)
@@ -73,7 +77,58 @@ public partial class MainWindow : Window
                 _lastNormalHeight = Bounds.Height;
             }
         }
+        else if (e.Property == WindowStateProperty || e.Property == OffScreenMarginProperty)
+        {
+            UpdateClientChromeLayout();
+        }
     }
+
+    private void UpdateClientChromeLayout()
+    {
+        if (RootLayoutGrid is not null)
+        {
+            RootLayoutGrid.Margin = OffScreenMargin;
+        }
+
+        bool isMaximized = WindowState == WindowState.Maximized;
+        if (MaximizeIcon is not null)
+            MaximizeIcon.IsVisible = !isMaximized;
+        if (RestoreIcon is not null)
+            RestoreIcon.IsVisible = isMaximized;
+        if (MaximizeRestoreButton is not null)
+            ToolTip.SetTip(MaximizeRestoreButton, isMaximized ? "Восстановить" : "Развернуть");
+    }
+
+    private void ToggleMaximizeRestore()
+    {
+        WindowState = WindowState == WindowState.Maximized
+            ? WindowState.Normal
+            : WindowState.Maximized;
+    }
+
+    private void TitleBarDragZone_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            return;
+
+        if (e.ClickCount == 2)
+        {
+            ToggleMaximizeRestore();
+            e.Handled = true;
+            return;
+        }
+
+        BeginMoveDrag(e);
+    }
+
+    private void MinimizeButton_Click(object? sender, RoutedEventArgs e)
+        => WindowState = WindowState.Minimized;
+
+    private void MaximizeRestoreButton_Click(object? sender, RoutedEventArgs e)
+        => ToggleMaximizeRestore();
+
+    private void CloseButton_Click(object? sender, RoutedEventArgs e)
+        => Close();
 
     public void PrepareForThemeReload()
     {

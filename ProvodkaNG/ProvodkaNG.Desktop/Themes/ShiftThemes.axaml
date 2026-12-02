@@ -77,4 +77,44 @@
     <Setter Property="Background" Value="{DynamicResource BgCanvasBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
   </Style>
+
+  <Style Selector="Button.window-caption">
+    <Setter Property="Width" Value="44" />
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="VerticalAlignment" Value="Stretch" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Focusable" Value="False" />
+  </Style>
+
+  <Style Selector="Button.window-caption:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource BgCardBrush}" />
+  </Style>
+
+  <Style Selector="Button.window-caption:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource BorderSubtleBrush}" />
+  </Style>
+
+  <Style Selector="Button.window-caption-close:pointerover">
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+
+  <Style Selector="Button.window-caption-close:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="#E81123" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+
+  <Style Selector="Button.window-caption-close:pressed">
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+
+  <Style Selector="Button.window-caption-close:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="#C50F1F" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
 </Styles>

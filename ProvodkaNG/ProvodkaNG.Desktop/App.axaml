@@ -56,7 +56,9 @@
                     HorizontalAlignment="Stretch" />
           </Grid>
 
-          <Expander Header="{Binding Main.AdcPathExpanderHeader}" IsExpanded="False">
+          <Expander Header="{Binding Main.AdcPathExpanderHeader}"
+                    IsVisible="{Binding Main.IsUsoV2Active}"
+                    IsExpanded="False">
             <StackPanel Spacing="6" Margin="0,6,0,0">
               <StackPanel Spacing="2">
                 <TextBlock Text="Частота дискретизации (Fs)" Classes="kpi-label" />
