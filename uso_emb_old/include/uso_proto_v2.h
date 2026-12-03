@@ -249,6 +249,7 @@ typedef enum {
 
 /* Pure portable protocol functions */
 uint16_t uso_v2_crc16(const uint8_t *data, size_t len);
+void     uso_v2_apply_working_profile(uso_v2_config_t *cfg);
 void     uso_v2_default_config(uso_v2_config_t *cfg);
 bool     uso_v2_resolve_config(const uso_v2_config_t *cfg, uint32_t clk_hz, uso_v2_start_rsp_t *out);
 uint32_t uso_v2_estimate_wire_bps(uint16_t eff_fs_dhz, uint8_t batch_size);

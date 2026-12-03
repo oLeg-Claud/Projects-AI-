@@ -176,15 +176,15 @@ static void test_v2_protocol_and_uart_budget(void)
     uso_v2_start_rsp_t rsp;
     uso_v2_default_config(&cfg);
 
-    /* Default 5.0 Hz carrier -> 250.0 SPS, decim=1, fits 57600 baud */
+    /* Default 5.0 Hz carrier -> fixed 500.0 SPS, decim=1, fits 57600 baud */
     assert(uso_v2_resolve_config(&cfg, 4096000u, &rsp));
-    assert(rsp.hw_fs_dhz == 2500u && rsp.effective_fs_dhz == 2500u && rsp.decimation == 1u);
+    assert(rsp.hw_fs_dhz == 5000u && rsp.effective_fs_dhz == 5000u && rsp.decimation == 1u);
     assert(uso_v2_estimate_wire_bps(rsp.effective_fs_dhz, rsp.batch_size) <= USO_UART_MAX_WIRE_BPS);
 
-    /* Low carrier 1.5 Hz -> 62.5 SPS (250 / 4) */
+    /* Low carrier 1.5 Hz -> same fixed 500 SPS */
     cfg.carrier_freq_mhz = 1500u;
     assert(uso_v2_resolve_config(&cfg, 4096000u, &rsp));
-    assert(rsp.hw_fs_dhz == 2500u && rsp.effective_fs_dhz == 625u && rsp.decimation == 4u);
+    assert(rsp.hw_fs_dhz == 5000u && rsp.effective_fs_dhz == 5000u && rsp.decimation == 1u);
 
     /* High carrier 12.0 Hz -> 500.0 SPS, batch=10 (~3050 B/s <= 4800 B/s) */
     cfg.carrier_freq_mhz = 12000u;
@@ -272,7 +272,7 @@ static void test_v2_protocol_and_uart_budget(void)
         uso_v2_start_rsp_t resolved;
         cfg.carrier_freq_mhz = carriers[i];
         assert(uso_v2_resolve_config(&cfg, 4096000u, &resolved));
-        assert(resolved.hw_fs_dhz == 2500u && resolved.effective_fs_dhz == 2500u);
+        assert(resolved.hw_fs_dhz == 5000u && resolved.effective_fs_dhz == 5000u);
         assert(resolved.decimation == 1u);
     }
     uso_v2_start_rsp_t resolved;
@@ -447,8 +447,41 @@ static void test_bootloader_end_to_end(void)
     printf("[PASS] UBL1/UBR1 bootloader + Lock Word page protection\n");
 }
 
+static void test_fixed_working_profile(void)
+{
+    const uint16_t carriers[] = {1800,2500,3600,5000,7000,10000,16000};
+    const uint32_t clocks[] = {4096000u};
+    const uint16_t rates[] = {5000u};
+    for (unsigned c=0; c<sizeof(clocks)/sizeof(clocks[0]); ++c) {
+        for (unsigned i=0; i<sizeof(carriers)/sizeof(carriers[0]); ++i) {
+            uso_v2_config_t cfg;
+            uso_v2_start_rsp_t rsp;
+            uso_v2_default_config(&cfg);
+            cfg.carrier_freq_mhz = carriers[i];
+            cfg.decimation = 4;
+            cfg.adc_filter = USO_V2_FLT_SINC3;
+            cfg.dsp_lpf_mode = USO_V2_LPF_LEGACY10;
+            cfg.dsp_hpf_cutoff_mhz = 100;
+            assert(uso_v2_resolve_config(&cfg, clocks[c], &rsp));
+            assert(rsp.hw_fs_dhz == rates[c] && rsp.effective_fs_dhz == rates[c]);
+            assert(rsp.decimation == 1 && rsp.adc_filter == USO_V2_FLT_SINC4);
+            uso_v2_apply_working_profile(&cfg);
+            assert(cfg.dr_code == USO_V2_DR_AUTO && cfg.decimation == 1);
+            assert(cfg.dsp_lpf_mode == USO_V2_LPF_BYPASS && cfg.dsp_hpf_cutoff_mhz == 0);
+            uso_filter_t filter;
+            int32_t output;
+            bool clipped;
+            assert(uso_filter_init_ex(&filter, rates[c]/10.0, cfg.dsp_lpf_mode, 0, 0, 1));
+            assert(uso_filter_step_ex(&filter, 123456789, &output, &clipped));
+            assert(output == 123456789 && !clipped);
+        }
+    }
+    printf("[PASS] fixed raw working profile, all carriers and supported clocks\n");
+}
+
 int main(void)
 {
+    test_fixed_working_profile();
     test_legacy_protocol();
     test_ads1282_decode_and_regs();
     test_v2_protocol_and_uart_budget();

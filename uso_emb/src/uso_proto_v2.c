@@ -46,6 +46,17 @@ uint16_t uso_v2_crc16(const uint8_t *data, size_t len)
     return crc;
 }
 
+/* AUTO is the production raw stream. Explicit DR retains diagnostic modes. */
+void uso_v2_apply_working_profile(uso_v2_config_t *cfg)
+{
+    if (!cfg || cfg->dr_code != USO_V2_DR_AUTO) return;
+    cfg->decimation = 1u;
+    cfg->adc_filter = USO_V2_FLT_SINC4;
+    cfg->dsp_lpf_mode = USO_V2_LPF_BYPASS;
+    cfg->dsp_lpf_cutoff_dhz = 0u;
+    cfg->dsp_hpf_cutoff_mhz = 0u;
+}
+
 void uso_v2_default_config(uso_v2_config_t *cfg)
 {
     if (!cfg) return;
@@ -60,7 +71,7 @@ void uso_v2_default_config(uso_v2_config_t *cfg)
     cfg->dsp_lpf_mode       = USO_V2_LPF_BYPASS; /* Linear-phase stream for PC FIR */
     cfg->batch_size         = 0u;    /* auto optimal latency */
     cfg->dsp_lpf_cutoff_dhz = 0u;    /* auto */
-    cfg->dsp_hpf_cutoff_mhz = 100u;  /* 0.1 Hz DC blocker */
+    cfg->dsp_hpf_cutoff_mhz = 0u;    /* DC removal belongs to DspCore. */
     cfg->stream_flags       = USO_V2_STREAM_AUTO_RECOVER;
 }
 
@@ -519,6 +530,10 @@ bool uso_v2_resolve_config(const uso_v2_config_t *cfg, uint32_t clk_hz, uso_v2_s
     if (cfg->reserved || cfg->decimation > 16u || cfg->batch_size > USO_V2_MAX_BATCH_SAMPLES ||
         (cfg->adc_flags & ~(USO_V2_ADC_FLAG_VBIAS | USO_V2_ADC_FLAG_PGA_BYP)) ||
         (cfg->stream_flags & ~USO_V2_STREAM_AUTO_RECOVER)) return false;
+    uso_v2_config_t effective = *cfg;
+    uso_v2_apply_working_profile(&effective);
+    cfg = &effective;
+
     bool chop = (cfg->adc_flags & USO_V2_ADC_FLAG_CHOP) != 0u;
 
     uint8_t dr_code = cfg->dr_code;
@@ -527,11 +542,8 @@ bool uso_v2_resolve_config(const uso_v2_config_t *cfg, uint32_t clk_hz, uso_v2_s
     uint16_t eff_fs_dhz = 0u;
 
     if (dr_code == USO_V2_DR_AUTO) {
-        uso_v2_select_adaptive_rate(
-            cfg->carrier_freq_mhz, clk_hz, chop, &dr_code, &decim, &batch, &eff_fs_dhz
-        );
-        if (cfg->decimation >= 1u && cfg->decimation <= 16u) decim = cfg->decimation;
-        if (cfg->batch_size >= 1u && cfg->batch_size <= USO_V2_MAX_BATCH_SAMPLES) batch = cfg->batch_size;
+        dr_code = USO_V2_DR_400;
+        decim = 1u;
     } else {
         if (dr_code < USO_V2_DR_20 || dr_code > USO_V2_DR_4800) return false;
         if (decim == 0u) decim = 1u;

@@ -42,7 +42,7 @@ static bool               v2_gap_pending;
 static bool               v2_decim_overflow;
 static uint32_t           v2_batch_start_ms;
 
-static const uint8_t info[] = "\xa1" __DATE__ " " __TIME__ " USO32_App_v3.1_DualV2";
+static const uint8_t info[] = "\xa1" __DATE__ " " __TIME__ " USO32_App_v3.2_FixedRawV2";
 
 void app_receive(const uint8_t *b, uint32_t n)
 {
@@ -166,9 +166,11 @@ static void mark_v2_gap(void)
     v2_decim_overflow = false;
 }
 
-static bool resolve_v2_stream(const uso_v2_config_t *cfg, uso_v2_start_rsp_t *out)
+static bool resolve_v2_stream(uso_v2_config_t *cfg, uso_v2_start_rsp_t *out)
 {
-    return uso_v2_resolve_config(cfg, ads_get_clock_hz(), out);
+    if (!uso_v2_resolve_config(cfg, ads_get_clock_hz(), out)) return false;
+    uso_v2_apply_working_profile(cfg);
+    return true;
 }
 
 static bool start_v2_acquisition(void)

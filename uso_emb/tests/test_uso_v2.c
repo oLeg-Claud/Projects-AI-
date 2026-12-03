@@ -173,7 +173,7 @@ static void test_adaptive_sample_rate_selection(void)
     uso_v2_start_rsp_t resolved;
     uso_v2_default_config(&cfg);
     assert(uso_v2_resolve_config(&cfg, 7372800u, &resolved));
-    assert(resolved.hw_fs_dhz == 4000u && resolved.effective_fs_dhz == 2000u);
+    assert(resolved.hw_fs_dhz == 4000u && resolved.effective_fs_dhz == 4000u);
     cfg.adc_flags |= USO_V2_ADC_FLAG_CHOP;
     assert(!uso_v2_resolve_config(&cfg, 7372800u, &resolved));
     uso_v2_default_config(&cfg);
@@ -184,7 +184,8 @@ static void test_adaptive_sample_rate_selection(void)
     cfg.reserved = 0; cfg.batch_size = 11;
     assert(!uso_v2_resolve_config(&cfg, 7372800u, &resolved));
     cfg.batch_size = 0; cfg.dsp_lpf_mode = USO_V2_LPF_LEGACY10;
-    assert(!uso_v2_resolve_config(&cfg, 4608000u, &resolved));
+    assert(uso_v2_resolve_config(&cfg, 4608000u, &resolved));
+    assert(resolved.effective_fs_dhz == 2500u);
     assert(uso_v2_resolve_config(&cfg, 7372800u, &resolved));
     assert(uso_v2_dr_nominal_dhz(USO_V2_DR_400, 7372800u, true) == 0u);
     assert(uso_v2_dr_nominal_dhz(USO_V2_DR_400, 7372800u, false) == 4000u);
@@ -287,8 +288,41 @@ static void test_dsp_bypass_butter4_hpf_decim(void)
     printf("[PASS] test_dsp_bypass_butter4_hpf_decim (5Hz=%.0f, 60Hz=%.0f)\n", max_5hz, max_60hz);
 }
 
+static void test_fixed_working_profile(void)
+{
+    const uint16_t carriers[] = {1800,2500,3600,5000,7000,10000,16000};
+    const uint32_t clocks[] = {7372800u,4608000u};
+    const uint16_t rates[] = {4000u,2500u};
+    for (unsigned c=0; c<sizeof(clocks)/sizeof(clocks[0]); ++c) {
+        for (unsigned i=0; i<sizeof(carriers)/sizeof(carriers[0]); ++i) {
+            uso_v2_config_t cfg;
+            uso_v2_start_rsp_t rsp;
+            uso_v2_default_config(&cfg);
+            cfg.carrier_freq_mhz = carriers[i];
+            cfg.decimation = 4;
+            cfg.adc_filter = USO_V2_FLT_SINC3;
+            cfg.dsp_lpf_mode = USO_V2_LPF_LEGACY10;
+            cfg.dsp_hpf_cutoff_mhz = 100;
+            assert(uso_v2_resolve_config(&cfg, clocks[c], &rsp));
+            assert(rsp.hw_fs_dhz == rates[c] && rsp.effective_fs_dhz == rates[c]);
+            assert(rsp.decimation == 1 && rsp.adc_filter == USO_V2_FLT_SINC4);
+            uso_v2_apply_working_profile(&cfg);
+            assert(cfg.dr_code == USO_V2_DR_AUTO && cfg.decimation == 1);
+            assert(cfg.dsp_lpf_mode == USO_V2_LPF_BYPASS && cfg.dsp_hpf_cutoff_mhz == 0);
+            uso_filter_t filter;
+            int32_t output;
+            bool clipped;
+            assert(uso_filter_init_ex(&filter, rates[c]/10.0, cfg.dsp_lpf_mode, 0, 0, 1));
+            assert(uso_filter_step_ex(&filter, 123456789, &output, &clipped));
+            assert(output == 123456789 && !clipped);
+        }
+    }
+    printf("[PASS] fixed raw working profile, all carriers and supported clocks\n");
+}
+
 int main(void)
 {
+    test_fixed_working_profile();
     test_legacy_protocol_100pct_preserved();
     test_v2_framing_crc_and_coexistence();
     test_v2_batch_streaming_packing();
