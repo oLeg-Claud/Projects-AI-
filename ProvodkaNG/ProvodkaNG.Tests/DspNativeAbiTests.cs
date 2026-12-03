@@ -91,10 +91,10 @@ public sealed class DspNativeAbiTests
         Assert.False(back.CorrectorEnabled);
         Assert.True(back.UseNubt);
 
-        settings.GainIndex = DspConstants.AutoGainIndex;
-        DspConfigNative autoNative = settings.ToNative();
-        Assert.Equal(DspConstants.AutoGainIndex, autoNative.GainIndex);
-        Assert.Equal(DspConstants.AutoGainIndex, DspSettings.FromNative(in autoNative).GainIndex);
+        settings.GainIndex = -1; // Obsolete saved selection migrates to x1.
+        DspConfigNative migratedNative = settings.ToNative();
+        Assert.Equal(0, migratedNative.GainIndex);
+        Assert.Equal(0, DspSettings.FromNative(in migratedNative).GainIndex);
     }
 
     [Fact]

@@ -46,7 +46,7 @@ static uint32_t           v2_batch_start_ms;
 
 /* Note: contains "USO32_App_" for uso_bootloader.py and does NOT contain "400Hz"
  * so legacy dsp_core fallback automatically selects 250.0 Hz. */
-static const uint8_t info[] = "\xA1" __DATE__ " " __TIME__ " USO32_App_Old_v2.1.0_250Hz_FixedRawV2";
+static const uint8_t info[] = "\xA1" __DATE__ " " __TIME__ " USO32_App_Old_v2.1.1_250Hz_ManualGainV2";
 
 void app_receive(const uint8_t *b, uint32_t n)
 {

@@ -65,7 +65,7 @@ void uso_v2_default_config(uso_v2_config_t *cfg)
     cfg->carrier_freq_mhz   = 5000u; /* 5.0 Hz default MWD carrier */
     cfg->dr_code            = USO_V2_DR_AUTO;
     cfg->decimation         = 0u;    /* auto */
-    cfg->pga_gain           = 2u;    /* x4 safe default */
+    cfg->pga_gain           = 0u;    /* Manual x1 default; no automatic gain controller. */
     cfg->adc_filter         = USO_V2_FLT_SINC4; /* ADS1282 Sinc + Linear-Phase FIR */
     cfg->adc_flags          = 0u;
     cfg->inpmux             = USO_V2_MUX_AIN8_AIN9; /* ADS1282 AINP1/AINN1 */

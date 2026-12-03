@@ -568,7 +568,7 @@ bool LegacySerialUsoSource::start_v2_stream(const DspConfig& cfg) {
                                   ? static_cast<uint8_t>(usov2::DR_AUTO)
                                   : static_cast<uint8_t>(std::clamp(v2_opts_.dr_code, 0x04, 0x0B));
     wcfg.decimation         = static_cast<uint8_t>(std::clamp(v2_opts_.decimation, 0, 16));
-    const int32_t hw_gain   = (cfg.gain_index == DSP_GAIN_AUTO) ? 2 : std::clamp(cfg.gain_index, 0, 5);
+    const int32_t hw_gain   = std::clamp(cfg.gain_index, 0, 5);
     wcfg.pga_gain           = static_cast<uint8_t>(hw_gain);
     wcfg.adc_filter         = static_cast<uint8_t>(std::clamp(v2_opts_.adc_filter, 0, 4));
     wcfg.adc_flags          = static_cast<uint8_t>(
@@ -674,7 +674,7 @@ bool LegacySerialUsoSource::try_open_v2(const DspConfig& cfg) {
 int32_t LegacySerialUsoSource::open(const DspConfig& cfg) {
     close();
     bit_mode_   = (cfg.uso_bit_mode == 24) ? 24 : 32;
-    gain_index_ = (cfg.gain_index == DSP_GAIN_AUTO) ? 2 : std::clamp(cfg.gain_index, 0, 5);
+    gain_index_ = std::clamp(cfg.gain_index, 0, 5);
     synced_     = false;
     v2_active_  = false;
     std::memset(&runtime_info_, 0, sizeof(runtime_info_));
@@ -729,7 +729,7 @@ int32_t LegacySerialUsoSource::open(const DspConfig& cfg) {
 int32_t LegacySerialUsoSource::reconfigure(const DspConfig& cfg) {
     if (!is_open()) return DSP_ERR_PORT_OPEN;
     bit_mode_   = (cfg.uso_bit_mode == 24) ? 24 : 32;
-    gain_index_ = (cfg.gain_index == DSP_GAIN_AUTO) ? std::clamp(gain_index_, 0, 5) : std::clamp(cfg.gain_index, 0, 5);
+    gain_index_ = std::clamp(cfg.gain_index, 0, 5);
 
     if (v2_active_) {
         DspConfig resolved_cfg = cfg;
@@ -969,7 +969,7 @@ NewAdc32UsoSource::~NewAdc32UsoSource() {
 
 int32_t NewAdc32UsoSource::open(const DspConfig& cfg) {
     close();
-    gain_index_ = (cfg.gain_index == DSP_GAIN_AUTO) ? 2 : std::clamp(cfg.gain_index, 0, 5);
+    gain_index_ = std::clamp(cfg.gain_index, 0, 5);
     corrector_  = cfg.corrector_enabled != 0;
     handle_ = open_serial_57600_8n1(cfg.port_or_path, 500);
     if (handle_ < 0) return DSP_ERR_PORT_OPEN;

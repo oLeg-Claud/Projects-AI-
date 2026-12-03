@@ -36,7 +36,6 @@ extern "C" {
 #define DSP_VEC_SAMPLES    (DSP_VEC_CHIPS  * DSP_DLPOL_R)  /* 416  */
 #define DSP_MAX_VECTORS    128
 #define DSP_RM14_CODES     16
-#define DSP_GAIN_AUTO      (-1)  /* Auto-PGA: step-down on overflow/clipping, step-up outside frame */
 
 /* ============================================================================
  * Enumerations (C ABI safe int32_t)
@@ -80,7 +79,7 @@ typedef struct DspConfig {
     int32_t source_type;       /* DspSourceType */
     char    port_or_path[260]; /* COM port ("COM3", "/dev/ttyUSB0") or .smp path */
     int32_t uso_bit_mode;      /* 24 or 32 (uco32) */
-    int32_t gain_index;        /* -1 (DSP_GAIN_AUTO) or 0..5 -> 0x20..0x25 (24-bit) / 0x90..0x95 (32-bit) */
+    int32_t gain_index;        /* Manual 0..5 -> 0x20..0x25 (24-bit) / 0x90..0x95 (32-bit) */
     double  carrier_freq_hz;   /* 16, 10, 7, 5, 3.6, 2.5, 1.8 */
     double  sample_rate_hz;    /* 250.0 for legacy USO; or 16.0 * carrier_freq_hz for new 8 sps/bit USO */
     int32_t corrector_enabled; /* 1 -> 0x71, 0 -> 0x72 */

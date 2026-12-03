@@ -16,7 +16,6 @@ public static class DspConstants
     public const int MaxVectors = 128;
     public const int Rm14Codes = 16;
     public const int PathBufferSize = 260;
-    public const int AutoGainIndex = -1;
 }
 
 public enum DspSourceType : int

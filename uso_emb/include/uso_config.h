@@ -11,7 +11,7 @@
 
 #define USO_FW_MAJOR 3u
 #define USO_FW_MINOR 2u
-#define USO_FW_PATCH 0u
+#define USO_FW_PATCH 1u
 
 /* Internal ADS1262 oscillator = 7.3728 MHz (override to 4608000u for Rev P external X1). */
 #ifndef USO_ADC_CLOCK_HZ

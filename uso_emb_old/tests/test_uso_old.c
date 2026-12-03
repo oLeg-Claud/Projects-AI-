@@ -457,6 +457,7 @@ static void test_fixed_working_profile(void)
             uso_v2_config_t cfg;
             uso_v2_start_rsp_t rsp;
             uso_v2_default_config(&cfg);
+            assert(cfg.pga_gain == 0);
             cfg.carrier_freq_mhz = carriers[i];
             cfg.decimation = 4;
             cfg.adc_filter = USO_V2_FLT_SINC3;

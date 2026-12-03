@@ -24,7 +24,6 @@ public sealed record InputMuxOption(int MuxCode, string DisplayName);
 public sealed partial class GainOption : ObservableObject
 {
     public int GainIndex { get; }
-    public bool IsAuto => GainIndex == DspConstants.AutoGainIndex;
 
     [ObservableProperty] private string _displayName;
 
@@ -126,7 +125,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public IReadOnlyList<int> GainIndices { get; } = [0, 1, 2, 3, 4, 5];
     public IReadOnlyList<int> Codebooks { get; } = [0, 1];
 
-    private readonly GainOption _autoGainOption = new(DspConstants.AutoGainIndex, "Авто (×4)");
     public IReadOnlyList<GainOption> GainOptions { get; }
 
     public IReadOnlyList<RateModeOption> RateModeOptions { get; } =
@@ -272,7 +270,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _effectiveGainIndex = 0;
     [ObservableProperty] private double _carrierFreqHz = 5.0;
 
-    public bool IsAutoGainEnabled => GainIndex == DspConstants.AutoGainIndex;
     [ObservableProperty] private bool _correctorEnabled = true;
     [ObservableProperty] private int _ncod = 0;
     [ObservableProperty] private int _dcpThreshold = 55;
@@ -436,7 +433,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         GainOptions =
         [
-            _autoGainOption,
             new GainOption(0, "×1 (0)"),
             new GainOption(1, "×2 (1)"),
             new GainOption(2, "×4 (2)"),
@@ -506,9 +502,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     partial void OnGainIndexChanged(int value)
     {
-        int normalized = value == DspConstants.AutoGainIndex
-            ? DspConstants.AutoGainIndex
-            : Math.Clamp(value, 0, 5);
+        int normalized = Math.Clamp(value, 0, 5);
         if (normalized != value)
         {
             GainIndex = normalized;
@@ -521,16 +515,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             SelectedGainOption = match;
         }
 
-        if (normalized != DspConstants.AutoGainIndex)
-        {
-            ApplyActiveHardwareGain(normalized);
-        }
-        else
-        {
-            _autoGainOption.DisplayName = $"Авто (×{1 << Math.Clamp(EffectiveGainIndex, 0, 5)})";
-        }
-
-        OnPropertyChanged(nameof(IsAutoGainEnabled));
+        ApplyActiveHardwareGain(normalized);
         ApplyLiveConfigIfRunning();
         SaveSettingsIfReady();
     }
@@ -542,7 +527,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             EffectiveGainIndex = clamped;
         }
-        _autoGainOption.DisplayName = $"Авто (×{1 << clamped})";
     }
 
     partial void OnCorrectorEnabledChanged(bool value)
@@ -1014,15 +998,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             IsNdmVisible = fmt.Format == DspFrameFormat.NdmGkRetr;
         }
 
-        if (s.GainIndex == DspConstants.AutoGainIndex)
-        {
-            ApplyActiveHardwareGain(2); // Safe Auto-PGA startup gain (x4) before hardware telemetry arrives
-            GainIndex = DspConstants.AutoGainIndex;
-        }
-        else
-        {
-            GainIndex = Math.Clamp(s.GainIndex, 0, 5);
-        }
+        GainIndex = Math.Clamp(s.GainIndex, 0, 5);
 
         double freq = CarrierFrequencies.FirstOrDefault(f => Math.Abs(f - s.CarrierFreqHz) < 0.05);
         if (freq > 0.0)
@@ -1183,16 +1159,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void SetGain(string? gainStr)
     {
-        if (string.Equals(gainStr, "auto", StringComparison.OrdinalIgnoreCase))
-        {
-            GainIndex = DspConstants.AutoGainIndex;
-            return;
-        }
         if (int.TryParse(gainStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int gain))
         {
-            GainIndex = gain == DspConstants.AutoGainIndex
-                ? DspConstants.AutoGainIndex
-                : Math.Clamp(gain, 0, 5);
+            GainIndex = Math.Clamp(gain, 0, 5);
         }
     }
 

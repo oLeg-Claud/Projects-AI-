@@ -42,7 +42,7 @@ static bool               v2_gap_pending;
 static bool               v2_decim_overflow;
 static uint32_t           v2_batch_start_ms;
 
-static const uint8_t info[] = "\xa1" __DATE__ " " __TIME__ " USO32_App_v3.2_FixedRawV2";
+static const uint8_t info[] = "\xa1" __DATE__ " " __TIME__ " USO32_App_v3.2.1_ManualGainV2";
 
 void app_receive(const uint8_t *b, uint32_t n)
 {
