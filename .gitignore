@@ -141,5 +141,13 @@ uso_emb/**/__pycache__/
 uso_emb/.vs/
 uso_emb/build/
 
+uso_emb_old/.pio/
+uso_emb_old/dist/
+uso_emb_old/**/__pycache__/
+uso_emb_old/.vs/
+uso_emb_old/build/
+uso_emb_old/openocd/
+
+
 # Visual Studio caches at any project depth
 .vs/
