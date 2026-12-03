@@ -260,9 +260,9 @@ public sealed class UsoV2Options
     public bool ChopEnabled { get; set; } = false;
     public bool VbiasEnabled { get; set; } = true;
     public int Inpmux { get; set; } = 0x89;       // AIN8/AIN9 seismic transformer
-    public int McuLpfMode { get; set; } = 1;      // 1 = Adaptive 4th-order Butterworth on MCU
+    public int McuLpfMode { get; set; } = 0;      // 0 = Bypass on MCU (linear-phase FIR on PC)
     public double McuLpfCutoffHz { get; set; } = 0.0;
-    public double McuHpfCutoffHz { get; set; } = 0.1;
+    public double McuHpfCutoffHz { get; set; } = 0.0; // 0 = Bypass on MCU (0.1 Hz HPF on PC)
     public int BatchSize { get; set; } = 0;       // 0 = auto (~25 ms)
     public bool AutoRecover { get; set; } = true;
 
@@ -308,6 +308,8 @@ public sealed record UsoRuntimeInfo(
     int ActiveGainIndex = 0)
 {
     public bool IsV2 => ProtocolVersion == 2;
+    public bool IsFixedWorkingProfile =>
+        IsV2 && ((FwMajor > 3) || (FwMajor == 3 && FwMinor >= 2) || (FwMajor == 2 && FwMinor >= 1));
     public string FirmwareVersionText => ProtocolVersion == 2 ? $"v{FwMajor}.{FwMinor}.{FwPatch}" : "Legacy";
 
     public static UsoRuntimeInfo FromNative(in DspUsoRuntimeInfoNative n) => new(

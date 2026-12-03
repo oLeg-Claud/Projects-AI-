@@ -580,15 +580,28 @@ bool LegacySerialUsoSource::start_v2_stream(const DspConfig& cfg) {
         wcfg.inpmux != 0x89u && wcfg.inpmux != 0xFFu) {
         wcfg.inpmux = 0x89u;
     }
-    wcfg.dsp_lpf_mode       = static_cast<uint8_t>(std::clamp(v2_opts_.mcu_lpf_mode, 0, 2));
+    const bool is_fixed_profile =
+        (wcfg.dr_code == usov2::DR_AUTO) &&
+        ((runtime_info_.fw_major > 3) ||
+         (runtime_info_.fw_major == 3 && runtime_info_.fw_minor >= 2) ||
+         (runtime_info_.fw_major == 2 && runtime_info_.fw_minor >= 1));
+
+    if (is_fixed_profile) {
+        wcfg.decimation         = 0u;
+        wcfg.dsp_lpf_mode       = usov2::LPF_BYPASS;
+        wcfg.dsp_lpf_cutoff_dhz = 0u;
+        wcfg.dsp_hpf_cutoff_mhz = 0u;
+    } else {
+        wcfg.dsp_lpf_mode       = static_cast<uint8_t>(std::clamp(v2_opts_.mcu_lpf_mode, 0, 2));
+        wcfg.dsp_lpf_cutoff_dhz = (v2_opts_.mcu_lpf_cutoff_hz > 0.0)
+                                      ? static_cast<uint16_t>(std::min(65000.0, std::round(v2_opts_.mcu_lpf_cutoff_hz * 10.0)))
+                                      : 0u;
+        const double hpf_hz     = (cfg.corrector_enabled && v2_opts_.mcu_hpf_cutoff_hz > 0.0)
+                                      ? v2_opts_.mcu_hpf_cutoff_hz
+                                      : 0.0;
+        wcfg.dsp_hpf_cutoff_mhz = static_cast<uint16_t>(std::min(65000.0, std::round(hpf_hz * 1000.0)));
+    }
     wcfg.batch_size         = static_cast<uint8_t>(std::clamp(v2_opts_.batch_size, 0, static_cast<int>(usov2::kMaxBatchSamples)));
-    wcfg.dsp_lpf_cutoff_dhz = (v2_opts_.mcu_lpf_cutoff_hz > 0.0)
-                                  ? static_cast<uint16_t>(std::min(65000.0, std::round(v2_opts_.mcu_lpf_cutoff_hz * 10.0)))
-                                  : 0u;
-    double hpf_hz           = cfg.corrector_enabled
-                                  ? (v2_opts_.mcu_hpf_cutoff_hz > 0.0 ? v2_opts_.mcu_hpf_cutoff_hz : 0.1)
-                                  : 0.0;
-    wcfg.dsp_hpf_cutoff_mhz = static_cast<uint16_t>(std::min(65000.0, std::round(hpf_hz * 1000.0)));
     wcfg.stream_flags       = v2_opts_.auto_recover ? usov2::kStreamAutoRecover : 0u;
 
     uint8_t cfg_wire[usov2::kCfgWireLen]{};
@@ -620,6 +633,8 @@ bool LegacySerialUsoSource::start_v2_stream(const DspConfig& cfg) {
     runtime_info_.hw_sample_rate_hz     = static_cast<double>(srsp.hw_fs_dhz) * 0.1;
     gain_index_                         = runtime_info_.active_gain_index;
 
+    mcu_lpf_active_         = (!is_fixed_profile && wcfg.dsp_lpf_mode != usov2::LPF_BYPASS);
+    mcu_hpf_active_         = (!is_fixed_profile && wcfg.dsp_hpf_cutoff_mhz > 0u);
     v2_active_              = true;
     return true;
 }
@@ -675,8 +690,10 @@ int32_t LegacySerialUsoSource::open(const DspConfig& cfg) {
     close();
     bit_mode_   = (cfg.uso_bit_mode == 24) ? 24 : 32;
     gain_index_ = std::clamp(cfg.gain_index, 0, 5);
-    synced_     = false;
-    v2_active_  = false;
+    synced_         = false;
+    v2_active_      = false;
+    mcu_lpf_active_ = true;
+    mcu_hpf_active_ = true;
     std::memset(&runtime_info_, 0, sizeof(runtime_info_));
 
     handle_ = open_serial_57600_8n1(cfg.port_or_path, 40);
@@ -767,8 +784,10 @@ void LegacySerialUsoSource::close() {
         close_serial_handle(handle_);
         handle_ = -1;
     }
-    synced_ = false;
-    v2_active_ = false;
+    synced_         = false;
+    v2_active_      = false;
+    mcu_lpf_active_ = true;
+    mcu_hpf_active_ = true;
     v2_receiver_.reset();
 }
 
@@ -860,9 +879,16 @@ int32_t LegacySerialUsoSource::read_samples_v2(
     double* out_samples, int32_t max_samples, int32_t* out_overflow
 ) {
     auto drain = [&]() {
-        return v2_receiver_.read(out_samples, max_samples, out_overflow,
-                                 &runtime_info_.active_sample_rate_hz,
-                                 &runtime_info_.active_gain_index);
+        uint8_t raw_flags = 0u;
+        const int n = v2_receiver_.read(out_samples, max_samples, out_overflow,
+                                        &runtime_info_.active_sample_rate_hz,
+                                        &runtime_info_.active_gain_index,
+                                        &raw_flags);
+        if (n > 0) {
+            mcu_lpf_active_ = (raw_flags & usov2::kBatchLpfActive) != 0u;
+            mcu_hpf_active_ = (raw_flags & usov2::kBatchHpfActive) != 0u;
+        }
+        return n;
     };
     int count = drain();
     if (count > 0) return count;
@@ -943,16 +969,28 @@ int32_t LegacySerialUsoSource::set_gain(int32_t gain_index) {
 int32_t LegacySerialUsoSource::set_corrector(bool enabled) {
     if (!is_open()) return DSP_OK;
     if (v2_active_) {
-        double hpf_hz = enabled ? (v2_opts_.mcu_hpf_cutoff_hz > 0.0 ? v2_opts_.mcu_hpf_cutoff_hz : 0.1) : 0.0;
-        uint16_t hpf_mhz = static_cast<uint16_t>(std::min(65000.0, std::round(hpf_hz * 1000.0)));
+        const bool is_fixed_profile =
+            (v2_opts_.adaptive_rate != 0) &&
+            ((runtime_info_.fw_major > 3) ||
+             (runtime_info_.fw_major == 3 && runtime_info_.fw_minor >= 2) ||
+             (runtime_info_.fw_major == 2 && runtime_info_.fw_minor >= 1));
+        if (is_fixed_profile || v2_opts_.mcu_hpf_cutoff_hz <= 0.0) {
+            /* Fixed working profile / PC-filtered V2: keep MCU HPF bypassed; DspEngine handles PC HPF. */
+            mcu_hpf_active_ = false;
+            return DSP_OK;
+        }
+        const double hpf_hz = enabled ? v2_opts_.mcu_hpf_cutoff_hz : 0.0;
+        const uint16_t hpf_mhz = static_cast<uint16_t>(std::min(65000.0, std::round(hpf_hz * 1000.0)));
         uint8_t live[usov2::kLiveWireLen]{};
         usov2::pack_live(usov2::kLiveMaskHpf, 0u, 0u, 0u, 0u, hpf_mhz, live);
         uint16_t seq = 0;
         usov2::Frame reply{};
         if (!send_v2_cmd(usov2::CMD_SET_LIVE, live, sizeof(live), &seq) ||
             !wait_v2_response(usov2::RSP_ACK, seq, reply, 500)) return DSP_ERR_PORT_OPEN;
-        return reply.payload_len == 2 && reply.payload[0] == usov2::CMD_SET_LIVE &&
-               reply.payload[1] == usov2::ST_OK ? DSP_OK : DSP_ERR_INVALID_ARG;
+        const bool ok = reply.payload_len == 2 && reply.payload[0] == usov2::CMD_SET_LIVE &&
+                        reply.payload[1] == usov2::ST_OK;
+        if (ok) mcu_hpf_active_ = (hpf_mhz > 0u);
+        return ok ? DSP_OK : DSP_ERR_INVALID_ARG;
     }
     return write_byte(enabled ? 0x71 : 0x72) ? DSP_OK : DSP_ERR_PORT_OPEN;
 }

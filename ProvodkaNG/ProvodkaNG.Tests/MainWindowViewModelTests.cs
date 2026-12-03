@@ -700,9 +700,10 @@ public sealed class MainWindowViewModelTests
                 var options = vm.BuildUsoV2Options();
                 Assert.True(options.AdaptiveRate);
                 Assert.Equal(0, options.Decimation);
-                Assert.Equal(1, options.McuLpfMode);
+                Assert.Equal(0, options.McuLpfMode);
+                Assert.Equal(0.0, options.McuHpfCutoffHz, precision: 6);
                 Assert.True(vm.SelectedRateMode.Adaptive);
-                Assert.Equal(1, vm.SelectedMcuLpfMode.ModeCode);
+                Assert.Equal(0, vm.SelectedMcuLpfMode.ModeCode);
                 Assert.Equal(2, options.AdcFilter);
                 Assert.Equal(0xFF, options.Inpmux);
                 Assert.Equal(16.0, vm.CarrierFreqHz);
@@ -1072,5 +1073,13 @@ public sealed class MainWindowViewModelTests
         Assert.DoesNotContain("CRC16", vm.ActiveProtocolLabel);
         Assert.DoesNotContain("Fs=", vm.StatusBanner);
         Assert.DoesNotContain("SIMD", vm.StatusBanner);
+
+        // Fixed working profile firmwares (STM32 v3.2.1 @ 250/400 Hz, ADS1282 v2.1.1 @ 500 Hz)
+        var stmFixed = fake.UsoInfo! with { FwMajor = 3, FwMinor = 2, FwPatch = 1, ActiveSampleRateHz = 250.0 };
+        var ads1282Fixed = fake.UsoInfo! with { FwMajor = 2, FwMinor = 1, FwPatch = 1, ActiveSampleRateHz = 500.0, AdcClockHz = 4_096_000u };
+        Assert.True(stmFixed.IsFixedWorkingProfile);
+        Assert.True(ads1282Fixed.IsFixedWorkingProfile);
+        Assert.Equal("V2 (v3.2.1) • 250 Гц • фильтр ПК", MainWindowViewModel.FormatProtocolLabel(stmFixed, 250.0));
+        Assert.Equal("V2 (v2.1.1) • 500 Гц • фильтр ПК", MainWindowViewModel.FormatProtocolLabel(ads1282Fixed, 500.0));
     }
 }

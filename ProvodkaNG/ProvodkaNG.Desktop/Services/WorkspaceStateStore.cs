@@ -27,7 +27,7 @@ public sealed class AppSettingsDto
     public string? ThemeMode { get; set; }
     public string? DockTheme { get; set; }
     public int FormatId { get; set; } = 1;
-    public int GainIndex { get; set; } = 2;
+    public int GainIndex { get; set; } = 0;
     public double CarrierFreqHz { get; set; } = 5.0;
     public int Ncod { get; set; } = 0;
     public int DcpThreshold { get; set; } = 55;
@@ -36,7 +36,7 @@ public sealed class AppSettingsDto
     public int PlaybackSpeedMultiplier { get; set; } = 1;
     public int RateModeIndex { get; set; } = 0;
     public int AdcFilterCode { get; set; } = 3;
-    public int McuLpfModeCode { get; set; } = 1;
+    public int McuLpfModeCode { get; set; } = 0;
     public int InputMuxCode { get; set; } = 0x89;
 
     // Oscilloscope display preferences

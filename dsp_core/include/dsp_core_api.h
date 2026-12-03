@@ -304,9 +304,9 @@ typedef struct DspUsoV2Options {
     int32_t chop_enabled;       /* 0 = off, 1 = ADS1262 CHOP enabled */
     int32_t vbias_enabled;      /* 1 = enable ADS1262 VBIAS level-shift */
     int32_t inpmux;             /* 0x89=AIN8/9, 0xFF=short, 0xBB=temp, 0xCC=AVDD, 0xDD=DVDD */
-    int32_t mcu_lpf_mode;       /* 0=Bypass (linear phase), 1=Dynamic Butter4, 2=Legacy Butter10 */
-    double  mcu_lpf_cutoff_hz;  /* 0.0 = auto (~2.5 * carrier) */
-    double  mcu_hpf_cutoff_hz;  /* 0.0 = off, 0.1 = default DC blocker */
+    int32_t mcu_lpf_mode;       /* 0=Bypass (default, PC linear-phase FIR), 1=Dynamic Butter4, 2=Legacy Butter10 */
+    double  mcu_lpf_cutoff_hz;  /* 0.0 = auto */
+    double  mcu_hpf_cutoff_hz;  /* 0.0 = off on MCU (default, PC 0.1 Hz HPF), >0 = legacy MCU HPF */
     int32_t batch_size;         /* 0 = auto (~25 ms cadence), or 1..10 samples/frame */
     int32_t auto_recover;       /* 1 = V2 auto-recover transient ADC/USB glitches */
 } DspUsoV2Options;
@@ -339,7 +339,7 @@ typedef struct DspUsoRuntimeInfo {
     uint32_t rx_packets;
 } DspUsoRuntimeInfo;
 
-/** Populate DspUsoV2Options with optimal adaptive defaults. */
+/** Populate DspUsoV2Options with fixed-profile defaults (AUTO raw stream + PC filtering). */
 DSPCORE_API void DSPCORE_CALL dsp_uso_v2_options_default(DspUsoV2Options* opts);
 
 /** Apply V2 hardware/DSP options to an engine (takes effect immediately on next start or live if supported). */
@@ -356,6 +356,15 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_uso_reset_adc(DspEngine* engine);
 
 /** Query live MCU diagnostic counters over V2 CMD_GET_DIAG and update runtime info. */
 DSPCORE_API int32_t DSPCORE_CALL dsp_uso_refresh_diag(DspEngine* engine);
+
+/**
+ * Control built-in PC-side front-end filter (DC-blocking HPF + linear-phase FIR carrier LPF):
+ *   mode =  0 : Auto (enabled automatically for V2 streams when MCU LPF/HPF are bypassed; off for Legacy/.smp)
+ *   mode =  1 : Force ON (e.g. offline replay of raw 250/400/500 Hz recordings via dsp_push_samples)
+ *   mode = -1 : Force OFF (bypass built-in PC filter)
+ * Note: An explicitly loaded KIH*.dat file via dsp_load_fir_file() always overrides the built-in LPF.
+ */
+DSPCORE_API int32_t DSPCORE_CALL dsp_set_pc_filter_mode(DspEngine* engine, int32_t mode);
 
 /**
  * Copy recent continuous signed Sync Preamble (СП) correlation trace (-100..+100%)

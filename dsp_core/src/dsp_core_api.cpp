@@ -2,6 +2,7 @@
 #include "dsp_internal.hpp"
 #include "uso_source.hpp"
 #include "fir_resampler.hpp"
+#include "pc_frontend_filter.hpp"
 #include "correlator.hpp"
 #include "frame_decoder.hpp"
 
@@ -36,9 +37,14 @@ struct DspEngine {
     DspUsoRuntimeInfo cached_uso_info{};
     DspCallbacks    callbacks{};
     dsp::FirFilter            fir;
+    dsp::PcFrontendFilter     pc_filter;
     dsp::VirtualGridResampler resampler;
     dsp::SoftCorrelator       correlator;
     dsp::FrameDecoder         decoder;
+    bool    custom_fir_loaded{false};
+    bool    mcu_lpf_active{true};
+    bool    mcu_hpf_active{true};
+    int32_t pc_filter_mode{0}; /* 0=Auto (V2 MCU bypass), 1=Force ON, -1=Force OFF */
     int64_t gain_settling_samples{0};
 
     std::unique_ptr<dsp::IUsoSource> source;
@@ -136,6 +142,20 @@ struct DspEngine {
         }
     }
 
+    void sync_pc_filter_locked() {
+        bool want_lpf = false;
+        bool want_hpf = false;
+        if (pc_filter_mode > 0) {
+            want_lpf = !custom_fir_loaded;
+            want_hpf = (cfg.corrector_enabled != 0);
+        } else if (pc_filter_mode == 0) {
+            const bool is_v2 = (cached_uso_info.protocol_version == 2);
+            want_lpf = is_v2 && !mcu_lpf_active && !custom_fir_loaded;
+            want_hpf = is_v2 && !mcu_hpf_active && (cfg.corrector_enabled != 0);
+        }
+        pc_filter.configure(cfg.sample_rate_hz, cfg.carrier_freq_hz, want_lpf, want_hpf);
+    }
+
     void rebuild_pipeline_locked() {
         correlator.set_codebook(cfg.ncod);
         decoder.configure(cfg);
@@ -148,6 +168,8 @@ struct DspEngine {
         );
         resampler.reset(nom_h, frame_virt);
         fir.reset();
+        sync_pc_filter_locked();
+        pc_filter.reset();
         virtual_buf.clear();
         state                  = State::SearchingSync;
         phys_vec_cursor        = 0;
@@ -363,7 +385,18 @@ struct DspEngine {
         if (overflow_flag != 0) rebuild_pipeline_locked();
 
         filtered_scratch.resize(static_cast<size_t>(count));
-        fir.process_block(samples, filtered_scratch.data(), static_cast<size_t>(count));
+        if (custom_fir_loaded) {
+            if (pc_filter.hpf_enabled()) {
+                pc_filter.process_hpf_only_block(samples, filtered_scratch.data(), static_cast<size_t>(count));
+                fir.process_block(filtered_scratch.data(), filtered_scratch.data(), static_cast<size_t>(count));
+            } else {
+                fir.process_block(samples, filtered_scratch.data(), static_cast<size_t>(count));
+            }
+        } else if (pc_filter.lpf_enabled() || pc_filter.hpf_enabled()) {
+            pc_filter.process_block(samples, filtered_scratch.data(), static_cast<size_t>(count));
+        } else {
+            std::copy(samples, samples + count, filtered_scratch.data());
+        }
 
         if (callbacks.on_signal) {
             out_cb.raw_copy.assign(samples, samples + count);
@@ -464,7 +497,7 @@ DSPCORE_API DspEngine* DSPCORE_CALL dsp_create(const DspConfig* cfg, const DspCa
     }
 
     if (eng->cfg.fir_file_path[0] != '\0') {
-        eng->fir.load_from_file(eng->cfg.fir_file_path);
+        eng->custom_fir_loaded = (eng->fir.load_from_file(eng->cfg.fir_file_path) > 0);
     }
 
     eng->rebuild_pipeline_locked();
@@ -528,6 +561,8 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfi
 
     if (need_reset) {
         engine->rebuild_pipeline_locked();
+    } else if (corr_changed) {
+        engine->sync_pc_filter_locked();
     }
     return DSP_OK;
 }
@@ -535,7 +570,12 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfi
 DSPCORE_API int32_t DSPCORE_CALL dsp_load_fir_file(DspEngine* engine, const char* path) {
     if (!engine) return DSP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(engine->mutex);
-    return engine->fir.load_from_file(path);
+    int32_t rc = engine->fir.load_from_file(path);
+    if (rc >= 0) {
+        engine->custom_fir_loaded = (rc > 0);
+        engine->sync_pc_filter_locked();
+    }
+    return rc;
 }
 
 DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
@@ -582,6 +622,8 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
         }
         if (init_info.protocol_version <= 0) init_info.active_gain_index = engine->cfg.gain_index;
         engine->cached_uso_info = init_info;
+        engine->mcu_lpf_active  = src->mcu_lpf_active();
+        engine->mcu_hpf_active  = src->mcu_hpf_active();
         engine->gain_settling_samples = 0;
         engine->source            = std::move(src);
         engine->pending_gain      = false;
@@ -677,6 +719,8 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                 }
                 if (updated_info.protocol_version <= 0) updated_info.active_gain_index = reconfig_cfg.gain_index;
                 engine->cached_uso_info = updated_info;
+                engine->mcu_lpf_active  = src_ptr->mcu_lpf_active();
+                engine->mcu_hpf_active  = src_ptr->mcu_hpf_active();
                 engine->rebuild_pipeline_locked();
                 if (reconfig_rc != DSP_OK) { engine->running.store(false); continue; }
                 engine->gain_settling_samples = static_cast<int64_t>(std::ceil(engine->cfg.sample_rate_hz * 0.35));
@@ -722,6 +766,8 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
 
             DspUsoRuntimeInfo live_info{};
             src_ptr->get_runtime_info(live_info);
+            const bool live_mcu_lpf = src_ptr->mcu_lpf_active();
+            const bool live_mcu_hpf = src_ptr->mcu_hpf_active();
 
             if (got > 0) {
                 PendingCallbacks pending_cb;
@@ -731,11 +777,18 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                         live_info.active_gain_index = engine->cfg.gain_index;
                     }
                     engine->cached_uso_info = live_info;
+                    const bool mcu_filter_changed =
+                        (engine->mcu_lpf_active != live_mcu_lpf) ||
+                        (engine->mcu_hpf_active != live_mcu_hpf);
+                    engine->mcu_lpf_active = live_mcu_lpf;
+                    engine->mcu_hpf_active = live_mcu_hpf;
                     if (live_info.active_sample_rate_hz > 1.0 &&
                         std::fabs(engine->cfg.sample_rate_hz - live_info.active_sample_rate_hz) > 0.25 &&
                         engine->cfg.source_type == DSP_SRC_LEGACY_SERIAL) {
                         engine->cfg.sample_rate_hz = live_info.active_sample_rate_hz;
                         engine->rebuild_pipeline_locked();
+                    } else if (mcu_filter_changed) {
+                        engine->sync_pc_filter_locked();
                     }
                     if (engine->pending_gain) {
                         // An in-flight read may still belong to the previous gain.
@@ -864,14 +917,14 @@ DSPCORE_API void DSPCORE_CALL dsp_uso_v2_options_default(DspUsoV2Options* opts) 
     std::memset(opts, 0, sizeof(DspUsoV2Options));
     opts->adaptive_rate     = 1;
     opts->dr_code           = dsp::usov2::DR_400;
-    opts->decimation        = 0; /* auto */
+    opts->decimation        = 0; /* auto -> firmware resolves to 1 in fixed working profile */
     opts->adc_filter        = dsp::usov2::FLT_SINC4;
     opts->chop_enabled      = 0;
     opts->vbias_enabled     = 1;
     opts->inpmux            = 0x89;
-    opts->mcu_lpf_mode      = dsp::usov2::LPF_BUTTER4; /* Adaptive on-MCU LPF (no PC KIH*.dat needed) */
-    opts->mcu_lpf_cutoff_hz = 0.0; /* auto ~2.5 * carrier */
-    opts->mcu_hpf_cutoff_hz = 0.1;
+    opts->mcu_lpf_mode      = dsp::usov2::LPF_BYPASS; /* Raw V2 stream; linear-phase FIR runs on PC */
+    opts->mcu_lpf_cutoff_hz = 0.0;
+    opts->mcu_hpf_cutoff_hz = 0.0; /* DC-blocking HPF runs on PC */
     opts->batch_size        = 0; /* auto */
     opts->auto_recover      = 1;
 }
@@ -932,6 +985,17 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_uso_refresh_diag(DspEngine* engine) {
     std::lock_guard<std::mutex> lock(engine->mutex);
     if (!engine->running.load() || !engine->source) return DSP_ERR_NOT_FOUND;
     engine->pending_diag = true;
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_set_pc_filter_mode(DspEngine* engine, int32_t mode) {
+    if (!engine || mode < -1 || mode > 1) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    if (engine->pc_filter_mode != mode) {
+        engine->pc_filter_mode = mode;
+        engine->sync_pc_filter_locked();
+        engine->pc_filter.reset();
+    }
     return DSP_OK;
 }
 

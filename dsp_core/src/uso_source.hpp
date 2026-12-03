@@ -39,6 +39,10 @@ public:
     /** Negotiated actual sample rate (<= 0 means use cfg.sample_rate_hz). */
     virtual double effective_sample_rate_hz() const { return 0.0; }
 
+    /** Live MCU software filter status (true by default for already-filtered Legacy/.smp streams). */
+    virtual bool mcu_lpf_active() const { return true; }
+    virtual bool mcu_hpf_active() const { return true; }
+
     /** V2 hardware/DSP extensions (no-op defaults for legacy/file sources). */
     virtual void set_v2_options(const DspUsoV2Options&) {}
     virtual void get_runtime_info(DspUsoRuntimeInfo& out) const {
@@ -69,6 +73,8 @@ public:
     int32_t set_corrector(bool enabled) override;
     int32_t reconfigure(const DspConfig& cfg) override;
     double effective_sample_rate_hz() const override;
+    bool mcu_lpf_active() const override { return mcu_lpf_active_; }
+    bool mcu_hpf_active() const override { return mcu_hpf_active_; }
     void set_v2_options(const DspUsoV2Options& opts) override;
     void get_runtime_info(DspUsoRuntimeInfo& out) const override;
     int32_t recalibrate() override;
@@ -107,6 +113,8 @@ private:
 
     /* Dual-mode V2 state */
     bool               v2_active_;
+    bool               mcu_lpf_active_{true};
+    bool               mcu_hpf_active_{true};
     DspUsoV2Options    v2_opts_;
     DspUsoRuntimeInfo  runtime_info_;
     usov2::Receiver     v2_receiver_;

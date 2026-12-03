@@ -37,8 +37,6 @@
             <MenuItem Header="Переинициализировать и найти УСО32" Command="{Binding ForceReinitUsoCommand}" />
             <Separator />
             <MenuItem Header="Усиление">
-              <MenuItem Header="Авто" Command="{Binding SetGainCommand}" CommandParameter="-1" />
-              <Separator />
               <MenuItem Header="×1" Command="{Binding SetGainCommand}" CommandParameter="0" />
               <MenuItem Header="×2" Command="{Binding SetGainCommand}" CommandParameter="1" />
               <MenuItem Header="×4" Command="{Binding SetGainCommand}" CommandParameter="2" />

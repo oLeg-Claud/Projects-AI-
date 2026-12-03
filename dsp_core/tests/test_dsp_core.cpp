@@ -4,6 +4,7 @@
 #endif
 #include "../src/dsp_internal.hpp"
 #include "../src/uso_proto_v2.hpp"
+#include "../src/pc_frontend_filter.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -492,7 +493,8 @@ void test_uso_v2_protocol_and_abi() {
     dsp_uso_v2_options_default(&opts);
     CHECK(opts.adaptive_rate == 1);
     CHECK(opts.adc_filter == dsp::usov2::FLT_SINC4);
-    CHECK(opts.mcu_lpf_mode == dsp::usov2::LPF_BUTTER4);
+    CHECK(opts.mcu_lpf_mode == dsp::usov2::LPF_BYPASS);
+    CHECK(opts.mcu_hpf_cutoff_hz == 0.0);
 
     DspConfig cfg{};
     dsp_config_default(&cfg);
@@ -748,6 +750,186 @@ void test_manual_gain_only() {
     std::puts("[PASS] manual gain stays fixed on quiet input and overload");
 }
 
+/* Test 13: PC-side linear-phase FIR carrier LPF design across all 3 hardware rates (250/400/500 Hz) x 7 carriers */
+void test_pc_frontend_filter_all_rates_and_carriers() {
+    constexpr double kPi = 3.14159265358979323846;
+    const double rates[]    = { 250.0, 400.0, 500.0 };
+    const double carriers[] = { 16.0, 10.0, 7.0, 5.0, 3.6, 2.5, 1.8 };
+
+    auto mag_at_hz = [&](const std::vector<double>& taps, double fs, double f_hz) -> double {
+        double re = 0.0, im = 0.0;
+        const double w = 2.0 * kPi * f_hz / fs;
+        for (size_t k = 0; k < taps.size(); ++k) {
+            const double angle = w * static_cast<double>(k);
+            re += taps[k] * std::cos(angle);
+            im -= taps[k] * std::sin(angle);
+        }
+        return std::hypot(re, im);
+    };
+
+    double worst_50hz_db = -200.0;
+    for (double fs : rates) {
+        for (double carrier : carriers) {
+            const auto taps = dsp::PcFrontendFilter::design_carrier_lpf_taps(fs, carrier);
+            CHECK(!taps.empty());
+            CHECK((taps.size() & 1u) == 1u); /* Odd Type-I linear phase -> integer group delay */
+
+            /* Exact symmetry and unity DC gain */
+            double sum = 0.0;
+            for (size_t i = 0; i < taps.size(); ++i) {
+                sum += taps[i];
+                CHECK(std::fabs(taps[i] - taps[taps.size() - 1 - i]) < 1e-14);
+            }
+            CHECK(std::fabs(sum - 1.0) < 1e-12);
+
+            /* Exact downhole carrier fundamental must be flat in passband */
+            const double exact_fc = 1.0 / (2.0 * (0.393216 / dsp::exact_downhole_pw(carrier)));
+            const double pass_mag = mag_at_hz(taps, fs, exact_fc);
+            CHECK(pass_mag >= 0.98 && pass_mag <= 1.02);
+
+            /* 50 Hz and 100 Hz mains harmonics must be attenuated by >= 60 dB */
+            const double m50 = mag_at_hz(taps, fs, 50.0);
+            const double m100 = mag_at_hz(taps, fs, 100.0);
+            const double db50 = 20.0 * std::log10(std::max(1e-12, m50));
+            const double db100 = 20.0 * std::log10(std::max(1e-12, m100));
+            if (db50 > worst_50hz_db) worst_50hz_db = db50;
+            CHECK(db50 <= -60.0);
+            CHECK(db100 <= -60.0);
+            if (fs >= 400.0) {
+                const double db150 = 20.0 * std::log10(std::max(1e-12, mag_at_hz(taps, fs, 150.0)));
+                CHECK(db150 <= -60.0);
+            }
+        }
+    }
+
+    /* Verify DspEngine PC DC-blocking HPF: zero turn-on transient on +5e7 DC, passthrough when corrector=0 */
+    {
+        DspConfig cfg{};
+        dsp_config_default(&cfg);
+        cfg.sample_rate_hz    = 400.0;
+        cfg.carrier_freq_hz   = 10.0;
+        cfg.corrector_enabled = 1;
+
+        std::vector<double> captured_filt;
+        DspCallbacks cb{};
+        cb.user_data = &captured_filt;
+        cb.on_signal = [](const DspSignalBlock* blk, void* ud) {
+            auto* out = static_cast<std::vector<double>*>(ud);
+            out->insert(out->end(), blk->filtered_samples, blk->filtered_samples + blk->sample_count);
+        };
+
+        DspEngine* eng = dsp_create(&cfg, &cb);
+        CHECK(eng != nullptr);
+        CHECK(dsp_set_pc_filter_mode(eng, 1) == DSP_OK);
+        std::vector<double> dc_in(400, 50000000.0);
+        CHECK(dsp_push_samples(eng, dc_in.data(), static_cast<int32_t>(dc_in.size()), 0) == DSP_OK);
+        CHECK(captured_filt.size() == 400);
+        for (double v : captured_filt) {
+            CHECK(std::fabs(v) < 1e-4);
+        }
+
+        /* Toggle corrector OFF live -> constant DC must pass through LPF at unity */
+        captured_filt.clear();
+        cfg.corrector_enabled = 0;
+        CHECK(dsp_configure(eng, &cfg) == DSP_OK);
+        std::vector<double> dc_in2(800, 123456.0);
+        CHECK(dsp_push_samples(eng, dc_in2.data(), static_cast<int32_t>(dc_in2.size()), 0) == DSP_OK);
+        CHECK(std::fabs(captured_filt.back() - 123456.0) < 1.0);
+        dsp_destroy(eng);
+    }
+
+    ++g_tests_passed;
+    std::printf("[PASS] test_pc_frontend_filter_all_rates_and_carriers (21 profiles, worst 50Hz=%.1f dB, 0-transient HPF OK)\n",
+                worst_50hz_db);
+}
+
+/* Test 14: End-to-end PC front-end filter decoding at 250 / 400 / 500 Hz under -34 dB 50Hz+100Hz mains & giant DC */
+void test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection() {
+    constexpr double kPi = 3.14159265358979323846;
+    struct Case { double fs; double carrier; };
+    const Case cases[] = {
+        { 250.0, 16.0 },
+        { 400.0, 10.0 },
+        { 500.0,  5.0 }
+    };
+
+    std::vector<uint8_t> codes(37);
+    for (int i = 0; i < 37; ++i) codes[i] = static_cast<uint8_t>((i * 5 + 1) % 32);
+    for (int pause : {1, 11, 21, 30}) codes[pause] = 255;
+
+    for (const auto& tc : cases) {
+        DspConfig cfg{};
+        dsp_config_default(&cfg);
+        cfg.format_id         = DSP_FMT_STD_RETR;
+        cfg.sample_rate_hz    = tc.fs;
+        cfg.carrier_freq_hz   = tc.carrier;
+        cfg.corrector_enabled = 1;
+        cfg.enable_step_track = 0;
+        cfg.dcp_threshold     = 70;
+
+        const double step_h = dsp::compute_nominal_step_h(tc.fs, tc.carrier, cfg.source_type);
+        auto signal = synthesize_frames(0, +1, {codes, codes}, step_h, 10000.0, 600, 13);
+
+        /* Bury 10k telemetry under 50x (500k) 50 Hz mains + 20x (200k) 100 Hz harmonic + +25M DC bias */
+        for (size_t i = 0; i < signal.size(); ++i) {
+            const double t = static_cast<double>(i) / tc.fs;
+            signal[i] += 25000000.0
+                       + 500000.0 * std::sin(2.0 * kPi * 50.0 * t + 0.3)
+                       + 200000.0 * std::cos(2.0 * kPi * 100.0 * t - 0.7);
+        }
+
+        /* 1. Confirm unfiltered raw stream CANNOT decode under 50x mains interference */
+        {
+            std::vector<DspFrameData> raw_frames;
+            DspCallbacks cb{};
+            cb.user_data = &raw_frames;
+            cb.on_frame = [](const DspFrameData* f, void* u) {
+                static_cast<std::vector<DspFrameData>*>(u)->push_back(*f);
+            };
+            DspEngine* eng = dsp_create(&cfg, &cb);
+            CHECK(eng != nullptr);
+            CHECK(dsp_set_pc_filter_mode(eng, -1) == DSP_OK);
+            for (size_t i = 0; i < signal.size(); i += 100) {
+                CHECK(dsp_push_samples(eng, signal.data() + i,
+                    static_cast<int32_t>(std::min<size_t>(100, signal.size() - i)), 0) == DSP_OK);
+            }
+            dsp_destroy(eng);
+            CHECK(raw_frames.empty());
+        }
+
+        /* 2. With PC front-end filter ON, 50 Hz + 100 Hz + DC are stripped and all vectors decode cleanly */
+        {
+            std::vector<DspFrameData> filt_frames;
+            DspCallbacks cb{};
+            cb.user_data = &filt_frames;
+            cb.on_frame = [](const DspFrameData* f, void* u) {
+                static_cast<std::vector<DspFrameData>*>(u)->push_back(*f);
+            };
+            DspEngine* eng = dsp_create(&cfg, &cb);
+            CHECK(eng != nullptr);
+            CHECK(dsp_set_pc_filter_mode(eng, 1) == DSP_OK);
+            for (size_t i = 0; i < signal.size(); i += 100) {
+                CHECK(dsp_push_samples(eng, signal.data() + i,
+                    static_cast<int32_t>(std::min<size_t>(100, signal.size() - i)), 0) == DSP_OK);
+            }
+            dsp_destroy(eng);
+            CHECK(filt_frames.size() == 2);
+            for (const auto& fr : filt_frames) {
+                CHECK(fr.sync_corr_pct >= 88);
+                CHECK(fr.vector_count == 37);
+                for (int i = 0; i < 37; ++i) {
+                    if (codes[i] == 255) { CHECK(fr.reliabilities[i] == 0); continue; }
+                    CHECK(fr.vectors_5bit[i] == codes[i]);
+                    CHECK(fr.reliabilities[i] >= 85);
+                }
+            }
+        }
+    }
+
+    ++g_tests_passed;
+    std::puts("[PASS] test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection (250/400/500 Hz under -34 dB 50Hz+DC -> 100% decode)");
+}
+
 } // namespace
 
 int main() {
@@ -764,6 +946,8 @@ int main() {
     test_uso_v2_protocol_and_abi();
     test_real_downhole_smp_sp_and_nonblocking_configure();
     test_manual_gain_only();
+    test_pc_frontend_filter_all_rates_and_carriers();
+    test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection();
     std::printf("=== ALL %d TESTS PASSED ===\n", g_tests_passed);
     return 0;
 }

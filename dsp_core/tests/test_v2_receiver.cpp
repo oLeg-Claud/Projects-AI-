@@ -75,5 +75,13 @@ int main() {
     for (uint32_t i = 0; i < 3000; ++i) feed(receiver, batch(i * 3));
     REQUIRE(receiver.dropped_samples() > 0);
     REQUIRE(receiver.read(values, 16, &flags, &fs) == 3 && flags == Receiver::Discontinuity);
-    std::puts("V2 receiver: interleaving, fragmentation, exact seq, gaps, CRC, wrap, overflow and bounded queue OK");
+
+    receiver.reset();
+    uint8_t raw_flags = 0xFFu;
+    int32_t gain = -1;
+    feed(receiver, batch(0, 0, 2500, 0));
+    REQUIRE(receiver.read(values, 16, &flags, &fs, &gain, &raw_flags) == 3 && flags == 0 && fs == 250 && gain == 0 && raw_flags == 0);
+    feed(receiver, batch(3, kBatchLpfActive | kBatchHpfActive, 4000, 2));
+    REQUIRE(receiver.read(values, 16, &flags, &fs, &gain, &raw_flags) == 3 && (raw_flags & kBatchLpfActive) && (raw_flags & kBatchHpfActive));
+    std::puts("V2 receiver: interleaving, fragmentation, exact seq, gaps, CRC, wrap, overflow, filter flags and bounded queue OK");
 }

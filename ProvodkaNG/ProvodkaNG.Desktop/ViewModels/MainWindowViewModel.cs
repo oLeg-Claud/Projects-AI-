@@ -129,7 +129,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public IReadOnlyList<RateModeOption> RateModeOptions { get; } =
     [
-        new(true, 0x08, 0, "Авто (под несущую)")
+        new(true, 0x08, 0, "Авто (рабочий профиль)")
     ];
 
     private static readonly IReadOnlyList<AdcFilterOption> Ads1262FilterOptions =
@@ -152,7 +152,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public IReadOnlyList<McuLpfOption> McuLpfOptions { get; } =
     [
-        new(1, "Баттерворт 4-го пор. (авто)")
+        new(0, "Фильтрация на ПК (авто)")
     ];
 
     private static readonly IReadOnlyList<InputMuxOption> Ads1262InputMuxOptions =
@@ -779,9 +779,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ChopEnabled = false,
         VbiasEnabled = true,
         Inpmux = SelectedInputMux?.MuxCode ?? 0x89,
-        McuLpfMode = 1,
+        McuLpfMode = 0,
         McuLpfCutoffHz = 0.0,
-        McuHpfCutoffHz = CorrectorEnabled ? 0.1 : 0.0,
+        McuHpfCutoffHz = 0.0,
         BatchSize = 0,
         AutoRecover = true
     };
@@ -956,7 +956,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 PlaybackSpeedMultiplier = SelectedSpeed?.Multiplier ?? 1,
                 RateModeIndex = rateIdx,
                 AdcFilterCode = SelectedAdcFilter?.FilterCode ?? 3,
-                McuLpfModeCode = SelectedMcuLpfMode?.ModeCode ?? 1,
+                McuLpfModeCode = SelectedMcuLpfMode?.ModeCode ?? 0,
                 InputMuxCode = SelectedInputMux?.MuxCode ?? 0x89,
                 OscSweepMode = OscilloscopeVoltageFormatter.ToStoredString(OscSweepMode),
                 OscDisplayUnit = OscilloscopeVoltageFormatter.ToStoredString(OscDisplayUnit),
@@ -1434,9 +1434,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         UsoRuntimeInfo? info = _engine?.GetUsoInfo();
         double negotiatedFs = (info is not null && info.ActiveSampleRateHz > 1.0) ? info.ActiveSampleRateHz : 250.0;
         bool v2 = info?.IsV2 == true;
-        string protoLabel = v2
-            ? $"V2 ({info!.FirmwareVersionText}) • {negotiatedFs:0.#} Гц"
-            : $"Legacy • {negotiatedFs:0.#} Гц";
+        string protoLabel = FormatProtocolLabel(info, negotiatedFs);
 
         _dispatchToUi(() =>
         {
@@ -1496,9 +1494,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 if (liveInfo is not null)
                 {
                     double liveFs = liveInfo.ActiveSampleRateHz > 1.0 ? liveInfo.ActiveSampleRateHz : ActiveSampleRateHz;
-                    string liveProto = liveInfo.IsV2
-                        ? $"V2 ({liveInfo.FirmwareVersionText}) • {liveFs:0.#} Гц"
-                        : $"Legacy • {liveFs:0.#} Гц";
+                    string liveProto = FormatProtocolLabel(liveInfo, liveFs);
                     string diagLine = liveInfo.IsV2
                         ? $"Пакеты: {liveInfo.RxPackets} • Ошибки: {liveInfo.CrcErrors} • Пропуски: {liveInfo.DroppedSamples}"
                         : $"Пакеты: {liveInfo.RxPackets} • {liveFs:0.#} Гц";
@@ -1578,6 +1574,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         string.IsNullOrWhiteSpace(firmwareVersion)
             ? "УСО32 V2"
             : $"УСО32 V2 ({firmwareVersion})";
+
+    internal static string FormatProtocolLabel(UsoRuntimeInfo? info, double sampleRateHz)
+    {
+        if (info?.IsV2 != true)
+            return $"Legacy • {sampleRateHz:0.#} Гц";
+        return info.IsFixedWorkingProfile
+            ? $"V2 ({info.FirmwareVersionText}) • {sampleRateHz:0.#} Гц • фильтр ПК"
+            : $"V2 ({info.FirmwareVersionText}) • {sampleRateHz:0.#} Гц";
+    }
 
     private void WakeSupervisor()
     {
