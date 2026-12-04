@@ -33,6 +33,10 @@ public interface IDspEngineClient : IDisposable
     DspStatusCode ResetUsoAdc() => DspStatusCode.NotFound;
     DspStatusCode RefreshUsoDiagnostics() => DspStatusCode.NotFound;
     SyncCorrTraceSnapshot? GetSyncCorrTrace(int maxCount = 1024) => null;
+    SpSearchStatusSnapshot? GetSpSearchStatus() => null;
+    double[]? GetAccumProfile() => null;
+    DspStatusCode CancelSync() => DspStatusCode.Ok;
+    DspStatusCode ResetSpHistory() => DspStatusCode.Ok;
 }
 
 /// <summary>
@@ -382,6 +386,84 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
         catch (EntryPointNotFoundException)
         {
             return null;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public SpSearchStatusSnapshot? GetSpSearchStatus()
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            DspStatusCode status = DspNativeMethods.GetSpSearchStatus(_handle, out DspSpSearchStatusNative native);
+            return status == DspStatusCode.Ok ? SpSearchStatusSnapshot.FromNative(in native) : null;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public double[]? GetAccumProfile()
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            double[] buf = new double[53];
+            fixed (double* ptr = buf)
+            {
+                int n = DspNativeMethods.GetAccumProfile(_handle, ptr, buf.Length);
+                return n == 53 ? buf : null;
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public DspStatusCode CancelSync()
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            return DspNativeMethods.CancelSync(_handle);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return DspStatusCode.NotFound;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public DspStatusCode ResetSpHistory()
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            return DspNativeMethods.ResetSpHistory(_handle);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return DspStatusCode.NotFound;
         }
         finally
         {

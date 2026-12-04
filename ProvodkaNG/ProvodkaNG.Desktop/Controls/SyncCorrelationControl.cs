@@ -41,6 +41,9 @@ public sealed class SyncCorrelationControl : Control
     public static readonly StyledProperty<bool> IsDarkThemeProperty =
         AvaloniaProperty.Register<SyncCorrelationControl, bool>(nameof(IsDarkTheme), true);
 
+    public static readonly StyledProperty<string> SpStatusBadgeProperty =
+        AvaloniaProperty.Register<SyncCorrelationControl, string>(nameof(SpStatusBadge), string.Empty);
+
     static SyncCorrelationControl()
     {
         AffectsRender<SyncCorrelationControl>(
@@ -51,7 +54,8 @@ public sealed class SyncCorrelationControl : Control
             LatestSyncCorrPctProperty,
             DcpThresholdProperty,
             LastPikDriftProperty,
-            IsDarkThemeProperty);
+            IsDarkThemeProperty,
+            SpStatusBadgeProperty);
     }
 
     public SyncCorrelationControl()
@@ -107,6 +111,12 @@ public sealed class SyncCorrelationControl : Control
     {
         get => GetValue(IsDarkThemeProperty);
         set => SetValue(IsDarkThemeProperty, value);
+    }
+
+    public string SpStatusBadge
+    {
+        get => GetValue(SpStatusBadgeProperty);
+        set => SetValue(SpStatusBadgeProperty, value);
     }
 
     public override void Render(DrawingContext context)
@@ -242,8 +252,9 @@ public sealed class SyncCorrelationControl : Control
             context.DrawText(waitText, new Point(padL + (plotW - waitText.Width) * 0.5, midY - waitText.Height - 6));
         }
 
+        string badge = string.IsNullOrWhiteSpace(SpStatusBadge) ? string.Empty : $"   [{SpStatusBadge}]";
         string header =
-            $"Корреляция СП   Тек: {LiveSyncCorrSignedPct:+#;-#;0}%   Пик: {LiveSyncPeakPct}%   Захват: {LatestSyncCorrPct}%   Порог: ±{thr}%   Дрейф: {LastPikDrift:+#;-#;0}";
+            $"Корреляция СП   Тек: {LiveSyncCorrSignedPct:+#;-#;0}%   Пик: {LiveSyncPeakPct}%   Захват: {LatestSyncCorrPct}%   Порог: ±{thr}%   Дрейф: {LastPikDrift:+#;-#;0}{badge}";
         var headerText = new FormattedText(header, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 10.5, accentBrush);
         context.DrawText(headerText, new Point(padL, 5));
     }

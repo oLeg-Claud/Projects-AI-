@@ -621,6 +621,267 @@ int cmd_replay(const char* path, double fs, double carrier_hz, int32_t ncod, boo
     return 0;
 }
 
+double dft_tone_amp(const std::vector<double>& x, double fs, double f_hz, size_t start_idx = 0) {
+    if (start_idx >= x.size()) return 0.0;
+    const size_t n = x.size() - start_idx;
+    double mean = 0.0;
+    for (size_t i = start_idx; i < x.size(); ++i) mean += x[i];
+    mean /= static_cast<double>(n);
+    const double w = 2.0 * kPi * f_hz / fs;
+    double re = 0.0, im = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        const double d = x[start_idx + i] - mean;
+        const double ang = w * static_cast<double>(i);
+        re += d * std::cos(ang);
+        im -= d * std::sin(ang);
+    }
+    return 2.0 * std::hypot(re, im) / static_cast<double>(n);
+}
+
+double ac_rms(const std::vector<double>& x, size_t start_idx = 0) {
+    if (start_idx >= x.size()) return 0.0;
+    const size_t n = x.size() - start_idx;
+    double mean = 0.0;
+    for (size_t i = start_idx; i < x.size(); ++i) mean += x[i];
+    mean /= static_cast<double>(n);
+    double var = 0.0;
+    for (size_t i = start_idx; i < x.size(); ++i) {
+        const double d = x[i] - mean;
+        var += d * d;
+    }
+    return std::sqrt(var / static_cast<double>(n));
+}
+
+bool load_i32_file(const char* path, std::vector<double>& out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in.good()) return false;
+    out.clear();
+    int32_t s = 0;
+    while (in.read(reinterpret_cast<char*>(&s), sizeof(s))) {
+        out.push_back(static_cast<double>(s));
+    }
+    return !out.empty();
+}
+
+int cmd_real_mix(const char* sig_path, const char* noise_path, double fs, double carrier_hz, int32_t ncod) {
+    std::vector<double> sig_raw, noise_raw;
+    if (!load_i32_file(sig_path, sig_raw)) {
+        std::fprintf(stderr, "Failed to load signal .i32: %s\n", sig_path);
+        return 1;
+    }
+    if (!load_i32_file(noise_path, noise_raw)) {
+        std::fprintf(stderr, "Failed to load noise .i32: %s\n", noise_path);
+        return 1;
+    }
+
+    const auto spec = dsp::compute_sp_timing_spec(DSP_FMT_STD_RETR, carrier_hz);
+    const auto ref  = dsp::build_sp_reference_profile(fs, carrier_hz, ncod, true, true, 52, 16);
+
+    /* 1. Measure real channel noise spectrum before & after PC Frontend Filter */
+    std::vector<double> noise_filt(noise_raw.size(), 0.0);
+    {
+        dsp::PcFrontendFilter fe;
+        fe.configure(fs, carrier_hz, true, true);
+        fe.process_block(noise_raw.data(), noise_filt.data(), noise_raw.size());
+    }
+    const size_t settle = std::min<size_t>(noise_raw.size() / 10, static_cast<size_t>(std::llround(2.0 * fs)));
+    const double n_rms_raw  = ac_rms(noise_raw, settle);
+    const double n_rms_flt  = ac_rms(noise_filt, settle);
+    const double n_50_raw   = dft_tone_amp(noise_raw, fs, 50.0, settle);
+    const double n_50_flt   = dft_tone_amp(noise_filt, fs, 50.0, settle);
+    const double n_100_raw  = dft_tone_amp(noise_raw, fs, 100.0, settle);
+    const double n_100_flt  = dft_tone_amp(noise_filt, fs, 100.0, settle);
+    const double n_150_raw  = dft_tone_amp(noise_raw, fs, 150.0, settle);
+    const double n_150_flt  = dft_tone_amp(noise_filt, fs, 150.0, settle);
+
+    auto att_db = [](double a_flt, double a_raw) -> double {
+        if (a_raw <= 1e-12) return 0.0;
+        return 20.0 * std::log10(std::max(1e-12, a_flt) / a_raw);
+    };
+
+    std::printf("=== Stage 2 Real Hardware Mix Benchmark (ADS1282 %.0f Hz, Carrier %.1f Hz, Ncod=%d) ===\n",
+                fs, carrier_hz, ncod);
+    std::printf("Signal: %s (%zu samples = %.2f s)\n", sig_path, sig_raw.size(), static_cast<double>(sig_raw.size()) / fs);
+    std::printf("Noise : %s (%zu samples = %.2f s)\n", noise_path, noise_raw.size(), static_cast<double>(noise_raw.size()) / fs);
+    std::printf("PC-Filter on REAL noise:\n");
+    std::printf("  AC RMS : %10.1f -> %10.1f (%+.1f dB)\n", n_rms_raw, n_rms_flt, att_db(n_rms_flt, n_rms_raw));
+    std::printf("  50 Hz  : %10.1f -> %10.1f (%+.1f dB)\n", n_50_raw,  n_50_flt,  att_db(n_50_flt,  n_50_raw));
+    std::printf("  100 Hz : %10.1f -> %10.1f (%+.1f dB)\n", n_100_raw, n_100_flt, att_db(n_100_flt, n_100_raw));
+    std::printf("  150 Hz : %10.1f -> %10.1f (%+.1f dB)\n", n_150_raw, n_150_flt, att_db(n_150_flt, n_150_raw));
+
+    /* 2. Pure real-noise false-positive floor (0 signal) */
+    {
+        const auto tr_n = compute_corr_trace(noise_raw, fs, carrier_hz, ncod, true, true, 2);
+        double max_fast_n = 0.0;
+        for (double v : tr_n.values) max_fast_n = std::max(max_fast_n, std::fabs(v));
+        const auto res_n4 = run_accum_period_sweep(tr_n, spec, ref, 4, 26);
+        std::printf("Pure REAL noise floor: Fast|C|=%.3f | Accum N=4: Z=%.2f, cos=%.3f, mean_peak=%.3f (FP=%s)\n",
+                    max_fast_n, res_n4.z_score, res_n4.profile_cos, res_n4.mean_peak,
+                    (res_n4.found && res_n4.z_score >= 5.5 && res_n4.profile_cos >= 0.72) ? "YES!" : "0 (clean)");
+    }
+
+    /* 3. Extract ground-truth SP positions & measured period from clean real signal */
+    const auto tr_clean = compute_corr_trace(sig_raw, fs, carrier_hz, ncod, true, true, 1);
+    const double dt_virt_sec = tr_clean.step_h / fs;
+    std::vector<int32_t> gt_peaks;
+    const int32_t n_cl = static_cast<int32_t>(tr_clean.values.size());
+    for (int32_t i = 52; i < n_cl - 52; ++i) {
+        const double v = std::fabs(tr_clean.values[static_cast<size_t>(i)]);
+        if (v >= 0.70) {
+            bool is_max = true;
+            for (int32_t d = -40; d <= 40; ++d) {
+                if (std::fabs(tr_clean.values[static_cast<size_t>(i + d)]) > v) { is_max = false; break; }
+            }
+            if (is_max && (gt_peaks.empty() || i - gt_peaks.back() > 4000)) {
+                gt_peaks.push_back(i);
+            }
+        }
+    }
+    if (gt_peaks.size() < 4) {
+        std::fprintf(stderr, "Expected >= 4 ground-truth SPs in signal file, found %zu\n", gt_peaks.size());
+        return 1;
+    }
+    const int32_t gt_pol = (tr_clean.values[static_cast<size_t>(gt_peaks[0])] >= 0.0) ? 1 : -1;
+    const double gt_tau0_virt = static_cast<double>(gt_peaks[0]);
+    const double gt_period_sec =
+        static_cast<double>(gt_peaks.back() - gt_peaks.front()) * dt_virt_sec / static_cast<double>(gt_peaks.size() - 1);
+
+    std::printf("Clean ground-truth: %zu SPs, SP#1 virt=%d, pol=%+d, T_meas=%.6f s (%+.1f ppm vs T0=%.6f s)\n",
+                gt_peaks.size(), gt_peaks[0], gt_pol, gt_period_sec,
+                1e6 * (gt_period_sec - spec.t0_sec) / spec.t0_sec, spec.t0_sec);
+
+    /* 4. Measure in-band filtered signal power strictly over the ground-truth SP windows */
+    std::vector<double> sig_filt(sig_raw.size(), 0.0);
+    {
+        dsp::PcFrontendFilter fe;
+        fe.configure(fs, carrier_hz, true, true);
+        fe.process_block(sig_raw.data(), sig_filt.data(), sig_raw.size());
+    }
+    const size_t sp_len_in = static_cast<size_t>(std::llround(spec.t_sp_sec * fs));
+    double p_sig = 0.0;
+    size_t p_sig_cnt = 0;
+    for (int32_t pv : gt_peaks) {
+        const size_t i0 = static_cast<size_t>(std::llround(static_cast<double>(pv) * tr_clean.step_h));
+        for (size_t k = 0; k < sp_len_in && (i0 + k) < sig_filt.size(); ++k) {
+            p_sig += sig_filt[i0 + k] * sig_filt[i0 + k];
+            ++p_sig_cnt;
+        }
+    }
+    p_sig /= static_cast<double>(std::max<size_t>(1, p_sig_cnt));
+
+    /* Trim initial 5 s ADC/cable turn-on transient from noise mixing pool so in-band SNR is stationary */
+    const size_t trim_n = std::min<size_t>(noise_raw.size() / 5, static_cast<size_t>(std::llround(5.0 * fs)));
+    std::vector<double> noise_pool(noise_raw.begin() + static_cast<std::ptrdiff_t>(trim_n), noise_raw.end());
+    double noise_mean = 0.0;
+    for (double v : noise_pool) noise_mean += v;
+    noise_mean /= static_cast<double>(noise_pool.size());
+    for (double& v : noise_pool) v -= noise_mean;
+
+    std::vector<double> pool_filt(noise_pool.size(), 0.0);
+    {
+        dsp::PcFrontendFilter fe;
+        fe.configure(fs, carrier_hz, true, true);
+        fe.process_block(noise_pool.data(), pool_filt.data(), noise_pool.size());
+    }
+    const double pool_rms_flt = ac_rms(pool_filt, settle);
+    const double p_noise_inband = pool_rms_flt * pool_rms_flt;
+    std::printf("Stationary real-noise pool (t >= 5s): in-band RMS = %.1f (raw RMS = %.1f, ratio %.1f dB)\n",
+                pool_rms_flt, ac_rms(noise_pool, settle), att_db(pool_rms_flt, ac_rms(noise_pool, settle)));
+
+    const size_t Nn = noise_pool.size();
+    const size_t period_mirror = (Nn > 1) ? (2 * Nn - 2) : 1;
+    auto sample_noise_mirror = [&](size_t idx) -> double {
+        const size_t m = idx % period_mirror;
+        return noise_pool[(m < Nn) ? m : (period_mirror - m)];
+    };
+
+    /* 5. Real-signal + real-noise SNR sweep across 6 distinct noise offsets per SNR */
+    const double snr_grid_db[] = { 3.0, 0.0, -3.0, -6.0, -9.0, -12.0, -15.0, -18.0, -21.0 };
+    const int32_t n_trials = 6;
+    const double z_thresh = 5.5;
+    const double cos_thresh = 0.72;
+    const bool has_n5 = (gt_peaks.size() >= 5);
+
+    std::printf("\nReal-signal + Real-noise In-Band SNR Sweep (%d noise shifts/SNR, Z>=%.1f, cos>=%.2f):\n",
+                n_trials, z_thresh, cos_thresh);
+    std::printf("  %-7s | %-11s | %-23s | %-23s\n",
+                "SNR(dB)", "Fast(>=55)", "Accum N=4 (Z/cos/ms)", has_n5 ? "Accum N=5 (Z/cos/ms)" : "Accum N=5 (n/a)");
+
+    for (double snr_db : snr_grid_db) {
+        const double target_ratio = std::pow(10.0, snr_db / 10.0);
+        const double b_scale = std::sqrt(p_sig / (p_noise_inband * target_ratio));
+
+        int fast_ok = 0;
+        int acc4_ok = 0, acc5_ok = 0;
+        double sum_z4 = 0.0, sum_cos4 = 0.0, sum_terr4 = 0.0;
+        double sum_z5 = 0.0, sum_cos5 = 0.0, sum_terr5 = 0.0;
+
+        for (int tr_i = 0; tr_i < n_trials; ++tr_i) {
+            const size_t offset = (static_cast<size_t>(tr_i) * Nn) / static_cast<size_t>(n_trials);
+            std::vector<double> mix(sig_raw.size(), 0.0);
+            for (size_t i = 0; i < sig_raw.size(); ++i) {
+                mix[i] = sig_raw[i] + b_scale * sample_noise_mirror(i + offset);
+            }
+
+            const auto tr = compute_corr_trace(mix, fs, carrier_hz, ncod, true, true, 2);
+
+            /* Fast SP check around SP #1 */
+            const int32_t c0 = static_cast<int32_t>(std::llround(gt_tau0_virt / 2.0));
+            double peak0 = 0.0;
+            for (int32_t d = -6; d <= 6; ++d) {
+                const int32_t idx = c0 + d;
+                if (idx >= 0 && idx < static_cast<int32_t>(tr.values.size())) {
+                    peak0 = std::max(peak0, std::fabs(tr.values[static_cast<size_t>(idx)]));
+                }
+            }
+            if (peak0 >= 0.55) ++fast_ok;
+
+            /* Accumulative Signed-Profile N=4 */
+            {
+                const auto res = run_accum_period_sweep(tr, spec, ref, 4, 26);
+                const double pos_err = std::fabs(res.tau_virt - gt_tau0_virt);
+                const double t_err_ms = std::fabs(res.period_sec - gt_period_sec) * 1000.0;
+                if (res.found && res.z_score >= z_thresh && res.profile_cos >= cos_thresh &&
+                    pos_err <= 8.0 && res.polarity == gt_pol) {
+                    ++acc4_ok;
+                    sum_z4 += res.z_score;
+                    sum_cos4 += res.profile_cos;
+                    sum_terr4 += t_err_ms;
+                }
+            }
+
+            /* Accumulative Signed-Profile N=5 */
+            if (has_n5) {
+                const auto res = run_accum_period_sweep(tr, spec, ref, 5, 26);
+                const double pos_err = std::fabs(res.tau_virt - gt_tau0_virt);
+                const double t_err_ms = std::fabs(res.period_sec - gt_period_sec) * 1000.0;
+                if (res.found && res.z_score >= z_thresh && res.profile_cos >= cos_thresh &&
+                    pos_err <= 8.0 && res.polarity == gt_pol) {
+                    ++acc5_ok;
+                    sum_z5 += res.z_score;
+                    sum_cos5 += res.profile_cos;
+                    sum_terr5 += t_err_ms;
+                }
+            }
+        }
+
+        std::printf("  %+6.1f  | %2d/%-2d       |", snr_db, fast_ok, n_trials);
+        if (acc4_ok > 0) {
+            std::printf(" %d/%d (%4.1f/%.2f/%4.1fms) |",
+                        acc4_ok, n_trials, sum_z4 / acc4_ok, sum_cos4 / acc4_ok, sum_terr4 / acc4_ok);
+        } else {
+            std::printf(" 0/%d (  — /  — /  —  ) |", n_trials);
+        }
+        if (has_n5 && acc5_ok > 0) {
+            std::printf(" %d/%d (%4.1f/%.2f/%4.1fms)\n",
+                        acc5_ok, n_trials, sum_z5 / acc5_ok, sum_cos5 / acc5_ok, sum_terr5 / acc5_ok);
+        } else {
+            std::printf(" 0/%d (  — /  — /  —  )\n", n_trials);
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -642,12 +903,22 @@ int main(int argc, char** argv) {
         const bool pc_flt = (argc >= 7) ? (std::atoi(argv[6]) != 0) : true;
         return cmd_replay(argv[2], fs, carr, ncod, pc_flt);
     }
+    if (mode == "real_mix") {
+        if (argc < 7) {
+            std::fprintf(stderr, "Usage: sp_experiment_bench real_mix <signal.i32> <noise.i32> <fs_hz> <carrier_hz> <ncod>\n");
+            return 2;
+        }
+        const double fs = std::atof(argv[4]);
+        const double carr = std::atof(argv[5]);
+        const int32_t ncod = std::atoi(argv[6]);
+        return cmd_real_mix(argv[2], argv[3], fs, carr, ncod);
+    }
     if (mode == "all") {
         int rc = cmd_profiles();
         if (rc != 0) return rc;
         std::puts("");
         return cmd_snr_sweep();
     }
-    std::fprintf(stderr, "Usage: sp_experiment_bench [all|profiles|snr_sweep|replay <file.i32> <fs> <carrier> <ncod> [pc_filter]]\n");
+    std::fprintf(stderr, "Usage: sp_experiment_bench [all|profiles|snr_sweep|replay|real_mix]\n");
     return 2;
 }

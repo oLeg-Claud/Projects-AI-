@@ -57,6 +57,9 @@
               <MenuItem Header="Кодировка №1" Command="{Binding SetCodebookCommand}" CommandParameter="0" />
               <MenuItem Header="Кодировка №2" Command="{Binding SetCodebookCommand}" CommandParameter="1" />
             </MenuItem>
+            <Separator />
+            <MenuItem Header="Отменить синхронизацию СП" Command="{Binding CancelSyncCommand}" />
+            <MenuItem Header="Сбросить историю поиска СП" Command="{Binding ResetSpHistoryCommand}" />
           </MenuItem>
 
           <MenuItem Header="_Окна">

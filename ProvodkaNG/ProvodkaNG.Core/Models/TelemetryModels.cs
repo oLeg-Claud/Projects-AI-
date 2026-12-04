@@ -346,3 +346,49 @@ public sealed record SyncCorrTraceSnapshot(
     int LiveSignedPct,
     int LastLockedPct,
     int LockCount, int[]? LockedProfile = null, int WindowPoints = 0);
+
+/// <summary>
+/// Managed diagnostic snapshot of the SP search, accumulation, verification, and cautious tracking state machine.
+/// </summary>
+public sealed record SpSearchStatusSnapshot(
+    DspSpSearchState State,
+    DspSpBranch ActiveBranch,
+    int UsableFrames,
+    int SpanFrames,
+    int Polarity,
+    int VerifyHits,
+    int VerifyMisses,
+    bool PeriodFrozen,
+    double NominalPeriodSec,
+    double EstimatedPeriodSec,
+    double DriftPpm,
+    double DeltaTMaxSec,
+    double ProfileZScore,
+    double ProfileCosine,
+    double CompetitorRatio,
+    double AccumMeanPeak,
+    DspSpRejectReason LastRejectReason)
+{
+    public bool IsLocked => State is DspSpSearchState.Tracking or DspSpSearchState.Recovery;
+    public bool HasActiveHypothesis => State != DspSpSearchState.Search;
+
+    public static SpSearchStatusSnapshot FromNative(in DspSpSearchStatusNative n) => new(
+        n.State,
+        n.ActiveBranch,
+        n.UsableFrames,
+        n.SpanFrames,
+        n.Polarity,
+        n.VerifyHits,
+        n.VerifyMisses,
+        n.PeriodFrozen != 0,
+        n.NominalPeriodSec,
+        n.EstimatedPeriodSec,
+        n.DriftPpm,
+        n.DeltaTMaxSec,
+        n.ProfileZScore,
+        n.ProfileCosine,
+        n.CompetitorRatio,
+        n.AccumMeanPeak,
+        n.LastRejectReason);
+}
+

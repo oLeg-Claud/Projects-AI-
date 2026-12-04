@@ -323,3 +323,55 @@ public struct DspUsoRuntimeInfoNative
     public uint TxOverflows;
     public uint RxPackets;
 }
+
+public enum DspSpSearchState : int
+{
+    Search = 0,
+    Candidate = 1,
+    Verifying = 2,
+    Tracking = 3,
+    Recovery = 4
+}
+
+public enum DspSpBranch : int
+{
+    None = 0,
+    Fast = 1,
+    Accum = 2
+}
+
+public enum DspSpRejectReason : int
+{
+    None = 0,
+    VerifyFailed = 1,
+    ManualCancel = 2,
+    Outlier = 3,
+    SignalLost = 4,
+    GapReset = 5
+}
+
+/// <summary>
+/// Blittable 1:1 mirror of C struct DspSpSearchStatus (sizeof = 104 bytes, align = 8).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DspSpSearchStatusNative
+{
+    public DspSpSearchState State;
+    public DspSpBranch ActiveBranch;
+    public int UsableFrames;
+    public int SpanFrames;
+    public int Polarity;
+    public int VerifyHits;
+    public int VerifyMisses;
+    public int PeriodFrozen;
+    public double NominalPeriodSec;
+    public double EstimatedPeriodSec;
+    public double DriftPpm;
+    public double DeltaTMaxSec;
+    public double ProfileZScore;
+    public double ProfileCosine;
+    public double CompetitorRatio;
+    public double AccumMeanPeak;
+    public DspSpRejectReason LastRejectReason;
+    public int Reserved;
+}

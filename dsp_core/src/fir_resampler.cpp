@@ -223,4 +223,18 @@ bool VirtualGridResampler::report_sync_drift(int32_t drift_virtual_samples, bool
     return false;
 }
 
+bool VirtualGridResampler::apply_cautious_step_h(
+    double new_step_h,
+    double max_rel_delta,
+    int32_t drift_virt_id
+) {
+    if (new_step_h <= 1e-6 || max_rel_delta <= 0.0) return false;
+    const double rel = std::fabs(new_step_h - nominal_step_h_) / nominal_step_h_;
+    if (rel >= max_rel_delta) return false;
+    if (std::fabs(new_step_h - step_h_) <= 1e-12) return false;
+    step_h_ = new_step_h;
+    last_drift_id_ = drift_virt_id;
+    return true;
+}
+
 } // namespace dsp

@@ -973,6 +973,385 @@ void test_sp_timing_model_and_delta_bounds() {
     std::puts("[PASS] test_sp_timing_model_and_delta_bounds (Format #13 T0=40.304640s/128.974848s, DELTA 0.064..0.568s OK)");
 }
 
+/* Test 16: Real serial ADS1282 500 Hz raw stream (v2.1.4, Format #13, 16 Hz, MCU filter OFF -> PC filter ON) */
+void test_recorded_ads1282_500hz_format13_16hz() {
+    std::ifstream input(DSP_TEST_FIXTURES "/ads1282_500hz_f13_16hz.i32", std::ios::binary);
+    CHECK(input.good());
+    std::vector<double> signal;
+    int32_t sample = 0;
+    while (input.read(reinterpret_cast<char*>(&sample), sizeof(sample))) {
+        signal.push_back(static_cast<double>(sample));
+    }
+    CHECK(signal.size() == 104950);
+
+    std::vector<DspFrameData> frames;
+    DspCallbacks cb{};
+    cb.user_data = &frames;
+    cb.on_frame = [](const DspFrameData* f, void* u) {
+        static_cast<std::vector<DspFrameData>*>(u)->push_back(*f);
+    };
+
+    DspConfig cfg{};
+    dsp_config_default(&cfg);
+    cfg.format_id         = DSP_FMT_STD_RETR;
+    cfg.carrier_freq_hz   = 16.0;
+    cfg.sample_rate_hz    = 500.0;
+    cfg.ncod              = 0;
+    cfg.corrector_enabled = 1;
+
+    DspEngine* engine = dsp_create(&cfg, &cb);
+    CHECK(engine != nullptr);
+    CHECK(dsp_set_pc_filter_mode(engine, 1) == DSP_OK); /* Raw ADS1282 V2 stream -> PC LPF+HPF ON */
+
+    for (size_t i = 0; i < signal.size(); i += 100) {
+        CHECK(dsp_push_samples(
+                  engine,
+                  signal.data() + i,
+                  static_cast<int32_t>(std::min<size_t>(100, signal.size() - i)),
+                  0) == DSP_OK);
+    }
+
+    int32_t profile[53]{};
+    CHECK(dsp_get_locked_profile(engine, profile, 53) == 53);
+    CHECK(profile[26] <= -88);
+    dsp_destroy(engine);
+
+    /* 209.9 s capture contains 5 SPs -> 4 complete Format #13 frames (33 data vectors + 4 pauses each) */
+    CHECK(frames.size() == 4);
+    int min_data_rel = 100;
+    int min_sync_pct = 100;
+    for (const auto& fr : frames) {
+        CHECK(fr.vector_count == 37);
+        CHECK(fr.phase_polarity == -1);
+        CHECK(fr.sync_corr_pct >= 90);
+        if (fr.sync_corr_pct < min_sync_pct) min_sync_pct = fr.sync_corr_pct;
+        for (int i = 0; i < 37; ++i) {
+            if (i == 1 || i == 11 || i == 21 || i == 30) {
+                CHECK(fr.reliabilities[i] == 0);
+            } else {
+                CHECK(fr.reliabilities[i] >= 85);
+                if (fr.reliabilities[i] < min_data_rel) min_data_rel = fr.reliabilities[i];
+            }
+        }
+    }
+
+    ++g_tests_passed;
+    std::printf("[PASS] test_recorded_ads1282_500hz_format13_16hz (4 complete frames @ 500Hz raw, min_sync=%d%%, min_vec_rel=%d%%)\n",
+                min_sync_pct, min_data_rel);
+}
+
+/* Test 17: Stage 3 real ADS1282 pure-noise 0 FP + weak -9 dB real-signal+real-noise accumulative lock & ABI check */
+void test_sp_accum_weak_real_ads1282_lock_and_zero_noise_fp() {
+    static_assert(sizeof(DspSpSearchStatus) == 104, "DspSpSearchStatus ABI size mismatch");
+    static_assert(offsetof(DspSpSearchStatus, nominal_period_sec) == 32, "DspSpSearchStatus offset mismatch");
+    static_assert(offsetof(DspSpSearchStatus, last_reject_reason) == 96, "DspSpSearchStatus offset mismatch");
+
+    auto load_i32 = [](const char* path) {
+        std::ifstream in(path, std::ios::binary);
+        CHECK(in.good());
+        std::vector<double> out;
+        int32_t s = 0;
+        while (in.read(reinterpret_cast<char*>(&s), sizeof(s))) out.push_back(static_cast<double>(s));
+        CHECK(!out.empty());
+        return out;
+    };
+
+    const auto sig_raw   = load_i32(DSP_TEST_FIXTURES "/ads1282_500hz_f13_16hz.i32");
+    const auto noise_raw = load_i32(DSP_TEST_FIXTURES "/ads1282_500hz_noise.i32");
+
+    /* 17a. Pure REAL ADS1282 noise (179.9 s @ 500 Hz) -> MUST produce 0 frames, 0 FP, untouched step_h */
+    {
+        int frames = 0;
+        DspCallbacks cb{};
+        cb.user_data = &frames;
+        cb.on_frame = [](const DspFrameData*, void* u) { ++(*static_cast<int*>(u)); };
+
+        DspConfig cfg{};
+        dsp_config_default(&cfg);
+        cfg.format_id         = DSP_FMT_STD_RETR;
+        cfg.carrier_freq_hz   = 16.0;
+        cfg.sample_rate_hz    = 500.0;
+        cfg.ncod              = 0;
+        cfg.corrector_enabled = 1;
+        cfg.enable_step_track = 1;
+
+        DspEngine* eng = dsp_create(&cfg, &cb);
+        CHECK(eng != nullptr);
+        CHECK(dsp_set_pc_filter_mode(eng, 1) == DSP_OK);
+        const double init_h = dsp_get_step_h(eng);
+
+        for (size_t i = 0; i < noise_raw.size(); i += 250) {
+            CHECK(dsp_push_samples(
+                      eng,
+                      noise_raw.data() + i,
+                      static_cast<int32_t>(std::min<size_t>(250, noise_raw.size() - i)),
+                      0) == DSP_OK);
+        }
+
+        DspSpSearchStatus st{};
+        CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+        CHECK(frames == 0);
+        CHECK(st.state == DSP_SP_SEARCH);
+        CHECK(st.active_branch == DSP_SP_BRANCH_NONE);
+        CHECK(std::fabs(dsp_get_step_h(eng) - init_h) < 1e-12);
+        dsp_destroy(eng);
+    }
+
+    /* 17b. Real ADS1282 signal + scaled stationary real ADS1282 noise at -9 dB in-band SNR:
+     * Fast SP (|C| >= 55%) CANNOT lock, while Accumulative Signed-Profile Search MUST verify on unseen SP & lock! */
+    {
+        /* Calibrate exact in-band power after identical PC filter */
+        std::vector<double> sig_f(sig_raw.size(), 0.0);
+        {
+            dsp::PcFrontendFilter fe;
+            fe.configure(500.0, 16.0, true, true);
+            fe.process_block(sig_raw.data(), sig_f.data(), sig_raw.size());
+        }
+        std::vector<double> pool(noise_raw.begin() + 2500, noise_raw.end()); /* Skip 5 s turn-on transient */
+        double n_mean = 0.0;
+        for (double v : pool) n_mean += v;
+        n_mean /= static_cast<double>(pool.size());
+        for (double& v : pool) v -= n_mean;
+
+        std::vector<double> pool_f(pool.size(), 0.0);
+        {
+            dsp::PcFrontendFilter fe;
+            fe.configure(500.0, 16.0, true, true);
+            fe.process_block(pool.data(), pool_f.data(), pool.size());
+        }
+        double p_noise = 0.0;
+        for (size_t i = 1000; i < pool_f.size(); ++i) p_noise += pool_f[i] * pool_f[i];
+        p_noise /= static_cast<double>(pool_f.size() - 1000);
+
+        double p_sig = 0.0;
+        for (size_t i = 1000; i < sig_f.size(); ++i) p_sig += sig_f[i] * sig_f[i];
+        p_sig /= static_cast<double>(sig_f.size() - 1000);
+
+        const double target_snr_lin = std::pow(10.0, -9.0 / 10.0);
+        const double b_scale = std::sqrt(p_sig / (p_noise * target_snr_lin));
+
+        const size_t Nn = pool.size();
+        const size_t p_mir = 2 * Nn - 2;
+        std::vector<double> mix(sig_raw.size(), 0.0);
+        for (size_t i = 0; i < sig_raw.size(); ++i) {
+            const size_t m = i % p_mir;
+            const double nv = pool[(m < Nn) ? m : (p_mir - m)];
+            mix[i] = sig_raw[i] + b_scale * nv;
+        }
+
+        DspConfig cfg{};
+        dsp_config_default(&cfg);
+        cfg.format_id         = DSP_FMT_STD_RETR;
+        cfg.carrier_freq_hz   = 16.0;
+        cfg.sample_rate_hz    = 500.0;
+        cfg.ncod              = 0;
+        cfg.dcp_threshold     = 55;
+        cfg.corrector_enabled = 1;
+        cfg.enable_step_track = 1;
+
+        DspEngine* eng = dsp_create(&cfg, nullptr);
+        CHECK(eng != nullptr);
+        CHECK(dsp_set_pc_filter_mode(eng, 1) == DSP_OK);
+        const double init_h = dsp_get_step_h(eng);
+
+        bool saw_verifying = false;
+        bool h_unchanged_during_verify = true;
+        for (size_t i = 0; i < mix.size(); i += 250) {
+            CHECK(dsp_push_samples(
+                      eng,
+                      mix.data() + i,
+                      static_cast<int32_t>(std::min<size_t>(250, mix.size() - i)),
+                      0) == DSP_OK);
+            DspSpSearchStatus cur{};
+            CHECK(dsp_get_sp_search_status(eng, &cur) == DSP_OK);
+            if (cur.state == DSP_SP_VERIFYING) {
+                saw_verifying = true;
+                if (std::fabs(dsp_get_step_h(eng) - init_h) > 1e-12) {
+                    h_unchanged_during_verify = false;
+                }
+            }
+        }
+
+        DspSpSearchStatus st{};
+        CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+        CHECK(saw_verifying);
+        CHECK(h_unchanged_during_verify); /* SP_SEARCH_SPEC §9: unconfirmed candidate NEVER modifies H */
+        CHECK(st.state == DSP_SP_TRACKING);
+        CHECK(st.active_branch == DSP_SP_BRANCH_ACCUM);
+        CHECK(st.polarity == -1);
+        CHECK(std::fabs(st.estimated_period_sec - 40.306412) < 0.015);
+        CHECK(st.profile_cosine >= 0.80);
+
+        double acc_prof[53]{};
+        CHECK(dsp_get_accum_profile(eng, acc_prof, 53) == 53);
+        CHECK(acc_prof[26] < -0.15);
+
+        int32_t live_pct = 0, locked_pct = 0, locks = 0;
+        dsp_get_sync_corr_trace(eng, nullptr, 0, &live_pct, &locked_pct, &locks);
+        CHECK(locks >= 1);
+
+        dsp_destroy(eng);
+        ++g_tests_passed;
+        std::printf("[PASS] test_sp_accum_weak_real_ads1282_lock_and_zero_noise_fp (0 noise FP; -9dB real lock T=%.4fs, cos=%.3f, locks=%d)\n",
+                    st.estimated_period_sec, st.profile_cosine, locks);
+    }
+}
+
+/* Test 18: Stage 3 weak drifted signal accumulative decode, manual cancel exclusion (§12), reset, and recovery freeze (§7, §9) */
+void test_sp_accum_weak_synthetic_drift_cancel_and_recovery() {
+    constexpr double kPi = 3.14159265358979323846;
+    const double fs = 250.0;
+    const double carrier = 16.0;
+    const auto spec = dsp::compute_sp_timing_spec(DSP_FMT_STD_RETR, carrier);
+    const double drift_sec = +0.032; /* +0.5 * DeltaT_max (inside +/-0.064 s bound) */
+    const double true_T = spec.t0_sec + drift_sec;
+    const double step_h_nom = dsp::compute_nominal_step_h(fs, carrier, DSP_SRC_LEGACY_SERIAL);
+    const double step_h_true = step_h_nom * (true_T / spec.t0_sec);
+
+    /* Synthesize 9 frames of Format #13 with polarity +1 and +0.032 s period drift */
+    std::vector<uint8_t> codes(37);
+    for (int i = 0; i < 37; ++i) codes[i] = static_cast<uint8_t>((i * 3 + 5) % 32);
+    for (int p : {1, 11, 21, 30}) codes[p] = 255;
+    std::vector<std::vector<uint8_t>> tx_frames(9, codes);
+    auto clean = synthesize_frames(0, +1, tx_frames, step_h_true, 1.0, 0.0, 777);
+
+    /* Calibrate -7 dB in-band white noise + 10x 50 Hz mains */
+    std::vector<double> filt_clean(clean.size(), 0.0);
+    {
+        dsp::PcFrontendFilter fe;
+        fe.configure(fs, carrier, true, true);
+        fe.process_block(clean.data(), filt_clean.data(), clean.size());
+    }
+    double p_sig = 0.0;
+    for (size_t i = 500; i < filt_clean.size(); ++i) p_sig += filt_clean[i] * filt_clean[i];
+    p_sig /= static_cast<double>(filt_clean.size() - 500);
+
+    std::mt19937 rng(0xC0FFEEu);
+    std::normal_distribution<double> nd(0.0, 1.0);
+    std::vector<double> unit_n(clean.size(), 0.0);
+    for (size_t i = 0; i < unit_n.size(); ++i) {
+        unit_n[i] = nd(rng) + 10.0 * std::sin(2.0 * kPi * 50.0 * (static_cast<double>(i) / fs));
+    }
+    std::vector<double> filt_n(unit_n.size(), 0.0);
+    {
+        dsp::PcFrontendFilter fe;
+        fe.configure(fs, carrier, true, true);
+        fe.process_block(unit_n.data(), filt_n.data(), unit_n.size());
+    }
+    double p_n = 0.0;
+    for (size_t i = 500; i < filt_n.size(); ++i) p_n += filt_n[i] * filt_n[i];
+    p_n /= static_cast<double>(filt_n.size() - 500);
+
+    const double b_scale = std::sqrt(p_sig / (p_n * std::pow(10.0, -7.0 / 10.0)));
+    std::vector<double> weak_sig(clean.size(), 0.0);
+    for (size_t i = 0; i < clean.size(); ++i) weak_sig[i] = clean[i] + b_scale * unit_n[i];
+
+    int decoded_frames = 0;
+    DspCallbacks cb{};
+    cb.user_data = &decoded_frames;
+    cb.on_frame = [](const DspFrameData*, void* u) { ++(*static_cast<int*>(u)); };
+
+    DspConfig cfg{};
+    dsp_config_default(&cfg);
+    cfg.format_id         = DSP_FMT_STD_RETR;
+    cfg.carrier_freq_hz   = carrier;
+    cfg.sample_rate_hz    = fs;
+    cfg.ncod              = 0;
+    cfg.dcp_threshold     = 55;
+    cfg.corrector_enabled = 1;
+    cfg.enable_step_track = 1;
+
+    DspEngine* eng = dsp_create(&cfg, &cb);
+    CHECK(eng != nullptr);
+    CHECK(dsp_set_pc_filter_mode(eng, 1) == DSP_OK);
+    const double init_h = dsp_get_step_h(eng);
+
+    /* Stream first 7 frames -> verify accumulative confirmation, frame decode, and cautious H tracking */
+    const size_t cut_7frames = (weak_sig.size() * 7) / 9;
+    for (size_t i = 0; i < cut_7frames; i += 250) {
+        CHECK(dsp_push_samples(
+                  eng,
+                  weak_sig.data() + i,
+                  static_cast<int32_t>(std::min<size_t>(250, cut_7frames - i)),
+                  0) == DSP_OK);
+    }
+
+    DspSpSearchStatus st{};
+    CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+    CHECK(st.state == DSP_SP_TRACKING);
+    CHECK(st.active_branch == DSP_SP_BRANCH_ACCUM);
+    CHECK(st.polarity == +1);
+    CHECK(decoded_frames >= 2);
+    CHECK(std::fabs(st.estimated_period_sec - true_T) < 0.015);
+    CHECK(dsp_get_step_h(eng) > init_h); /* Cautious H moved in positive drift direction */
+    CHECK(std::fabs(st.estimated_period_sec - spec.t0_sec) < spec.delta_t_max_sec);
+
+    /* Feed 4 frames of pure noise -> verify Tracking -> Recovery with period_frozen == 1 (§7, §9) */
+    const size_t noise_len = static_cast<size_t>(std::ceil(spec.t0_sec * 4.2 * fs));
+    std::vector<double> pure_noise(noise_len, 0.0);
+    for (size_t i = 0; i < noise_len; ++i) {
+        pure_noise[i] = b_scale * (nd(rng) + 10.0 * std::sin(2.0 * kPi * 50.0 * (static_cast<double>(i) / fs)));
+    }
+    bool entered_recovery = false;
+    double h_before_recovery = dsp_get_step_h(eng);
+    for (size_t i = 0; i < pure_noise.size(); i += 250) {
+        CHECK(dsp_push_samples(
+                  eng,
+                  pure_noise.data() + i,
+                  static_cast<int32_t>(std::min<size_t>(250, pure_noise.size() - i)),
+                  0) == DSP_OK);
+        CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+        if (st.state == DSP_SP_RECOVERY) {
+            if (!entered_recovery) {
+                entered_recovery = true;
+                h_before_recovery = dsp_get_step_h(eng);
+            }
+            CHECK(st.period_frozen == 1);
+            CHECK(std::fabs(dsp_get_step_h(eng) - h_before_recovery) < 1e-12);
+        }
+    }
+    CHECK(entered_recovery);
+
+    /* Test manual sync cancel exclusion & explicit full history reset (§12) */
+    CHECK(dsp_reset_sp_history(eng) == DSP_OK);
+    CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+    CHECK(st.state == DSP_SP_SEARCH);
+    CHECK(st.usable_frames == 0);
+
+    for (size_t i = 0; i < cut_7frames; i += 250) {
+        CHECK(dsp_push_samples(
+                  eng,
+                  weak_sig.data() + i,
+                  static_cast<int32_t>(std::min<size_t>(250, cut_7frames - i)),
+                  0) == DSP_OK);
+    }
+    CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+    CHECK(st.state == DSP_SP_TRACKING);
+
+    CHECK(dsp_cancel_sync(eng) == DSP_OK);
+    CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+    CHECK(st.state == DSP_SP_SEARCH);
+    CHECK(st.active_branch == DSP_SP_BRANCH_NONE);
+    CHECK(st.last_reject_reason == DSP_SP_REJECT_MANUAL_CANCEL);
+
+    /* Push another 0.5 frame of the same signal -> excluded hypothesis must NOT immediately re-lock! */
+    const size_t half_frame = static_cast<size_t>(std::llround(0.5 * spec.t0_sec * fs));
+    for (size_t i = cut_7frames; i < std::min(weak_sig.size(), cut_7frames + half_frame); i += 250) {
+        CHECK(dsp_push_samples(
+                  eng,
+                  weak_sig.data() + i,
+                  static_cast<int32_t>(std::min<size_t>(250, weak_sig.size() - i)),
+                  0) == DSP_OK);
+    }
+    CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+    CHECK(st.state == DSP_SP_SEARCH);
+
+    dsp_destroy(eng);
+    ++g_tests_passed;
+    std::printf("[PASS] test_sp_accum_weak_synthetic_drift_cancel_and_recovery (decoded=%d weak frames, +32ms drift tracked, Recovery frozen, Cancel excluded)\n",
+                decoded_frames);
+}
+
 } // namespace
 
 int main() {
@@ -992,6 +1371,9 @@ int main() {
     test_pc_frontend_filter_all_rates_and_carriers();
     test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection();
     test_sp_timing_model_and_delta_bounds();
+    test_recorded_ads1282_500hz_format13_16hz();
+    test_sp_accum_weak_real_ads1282_lock_and_zero_noise_fp();
+    test_sp_accum_weak_synthetic_drift_cancel_and_recovery();
     std::printf("=== ALL %d TESTS PASSED ===\n", g_tests_passed);
     return 0;
 }

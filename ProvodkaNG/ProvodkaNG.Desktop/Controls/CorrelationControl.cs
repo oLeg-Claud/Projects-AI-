@@ -40,6 +40,9 @@ public sealed class CorrelationControl : Control
     public static readonly StyledProperty<bool> IsDarkThemeProperty =
         AvaloniaProperty.Register<CorrelationControl, bool>(nameof(IsDarkTheme), true);
 
+    public static readonly StyledProperty<string> SpStatusBadgeProperty =
+        AvaloniaProperty.Register<CorrelationControl, string>(nameof(SpStatusBadge), string.Empty);
+
     static CorrelationControl()
     {
         AffectsRender<CorrelationControl>(
@@ -51,7 +54,8 @@ public sealed class CorrelationControl : Control
             DcpThresholdProperty,
             LatestSyncCorrPctProperty,
             LastPikDriftProperty,
-            IsDarkThemeProperty);
+            IsDarkThemeProperty,
+            SpStatusBadgeProperty);
     }
 
     public CorrelationControl()
@@ -115,6 +119,12 @@ public sealed class CorrelationControl : Control
         set => SetValue(IsDarkThemeProperty, value);
     }
 
+    public string SpStatusBadge
+    {
+        get => GetValue(SpStatusBadgeProperty);
+        set => SetValue(SpStatusBadgeProperty, value);
+    }
+
     public override void Render(DrawingContext context)
     {
         base.Render(context);
@@ -146,8 +156,9 @@ public sealed class CorrelationControl : Control
         double topH = Math.Max(32, (h - 46) * 0.38);
         int thr = Math.Clamp(DcpThreshold, 0, 100);
 
+        string badge = string.IsNullOrWhiteSpace(SpStatusBadge) ? string.Empty : $"   [{SpStatusBadge}]";
         var spHeader = new FormattedText(
-            $"СП: захв. {LatestSyncCorrPct}%   Пик: {LiveSyncPeakPct}%   Порог: {thr}%   Дрейф: {LastPikDrift:+#;-#;0}",
+            $"СП: захв. {LatestSyncCorrPct}%   Пик: {LiveSyncPeakPct}%   Порог: {thr}%   Дрейф: {LastPikDrift:+#;-#;0}{badge}",
             CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight,
             typeface,

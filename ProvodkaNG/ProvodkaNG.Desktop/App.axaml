@@ -197,6 +197,59 @@
               </StackPanel>
             </Border>
           </Grid>
+
+          <Border Classes="kpi-card">
+            <StackPanel Spacing="3">
+              <TextBlock Text="ПОИСК И НАКОПЛЕНИЕ СП" Classes="kpi-label" />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <TextBlock Grid.Column="0"
+                           Text="{Binding Main.SpSearchStateLabel}"
+                           FontSize="12.5"
+                           FontWeight="Bold"
+                           FontFamily="Consolas, monospace"
+                           Foreground="{DynamicResource AccentCyanBrush}" />
+                <TextBlock Grid.Column="1"
+                           Text="{Binding Main.SpSearchBranchLabel}"
+                           FontSize="11"
+                           FontWeight="SemiBold"
+                           FontFamily="Consolas, monospace"
+                           Foreground="{DynamicResource AccentAmberBrush}"
+                           VerticalAlignment="Center" />
+              </Grid>
+              <TextBlock Text="{Binding Main.SpHistorySummary, StringFormat='История: {0}'}"
+                         FontSize="10.5"
+                         FontFamily="Consolas, monospace"
+                         Foreground="{DynamicResource TextSecondaryBrush}" />
+              <TextBlock Text="{Binding Main.SpPeriodSummary, StringFormat='Период: {0}'}"
+                         FontSize="10.5"
+                         FontFamily="Consolas, monospace"
+                         Foreground="{DynamicResource TextPrimaryBrush}"
+                         TextWrapping="Wrap" />
+              <TextBlock Text="{Binding Main.SpQualitySummary}"
+                         FontSize="10.5"
+                         FontFamily="Consolas, monospace"
+                         Foreground="{DynamicResource TextSecondaryBrush}"
+                         TextWrapping="Wrap" />
+              <TextBlock Text="{Binding Main.SpRejectReasonLabel}"
+                         IsVisible="{Binding Main.HasSpRejectReason}"
+                         FontSize="10"
+                         Foreground="{DynamicResource AccentAmberBrush}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+            <Button Grid.Column="0"
+                    Content="Отменить синхр."
+                    Command="{Binding Main.CancelSyncCommand}"
+                    ToolTip.Tip="Снять захват и временно исключить текущую гипотезу без удаления истории"
+                    HorizontalAlignment="Stretch" />
+            <Button Grid.Column="1"
+                    Content="Сброс истории СП"
+                    Command="{Binding Main.ResetSpHistoryCommand}"
+                    ToolTip.Tip="Полностью очистить накопленную историю поиска СП и исключения"
+                    HorizontalAlignment="Stretch" />
+          </Grid>
         </StackPanel>
       </ScrollViewer>
     </DataTemplate>
@@ -332,6 +385,7 @@
                                      LatestSyncCorrPct="{Binding Main.SyncCorrPct}"
                                      DcpThreshold="{Binding Main.DcpThreshold}"
                                      LastPikDrift="{Binding Main.LastPikDrift}"
+                                     SpStatusBadge="{Binding Main.SpHeaderBadge}"
                                      IsDarkTheme="{Binding Main.IsDarkTheme}" />
       </Border>
     </DataTemplate>
@@ -347,6 +401,7 @@
                                  DcpThreshold="{Binding Main.DcpThreshold}"
                                  LatestSyncCorrPct="{Binding Main.SyncCorrPct}"
                                  LastPikDrift="{Binding Main.LastPikDrift}"
+                                 SpStatusBadge="{Binding Main.SpHeaderBadge}"
                                  IsDarkTheme="{Binding Main.IsDarkTheme}" />
       </Border>
     </DataTemplate>

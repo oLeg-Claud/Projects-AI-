@@ -24,6 +24,10 @@ public sealed class MainWindowViewModelTests
         public DspSettings? LastConfigured { get; private set; }
         public SyncCorrTraceSnapshot? NextSyncTrace { get; set; }
         public UsoRuntimeInfo? UsoInfo { get; set; }
+        public SpSearchStatusSnapshot? NextSpStatus { get; set; }
+        public double[]? NextAccumProfile { get; set; }
+        public int CancelSyncCalls { get; private set; }
+        public int ResetSpHistoryCalls { get; private set; }
 
         public event EventHandler<ToolfaceReading>? ToolfaceReceived;
         public event EventHandler<VectorReading>? VectorDecoded;
@@ -43,6 +47,62 @@ public sealed class MainWindowViewModelTests
         public FrameSnapshot? GetLastFrame() => null;
         public SyncCorrTraceSnapshot? GetSyncCorrTrace(int maxCount = 1024) => NextSyncTrace;
         public UsoRuntimeInfo? GetUsoInfo() => UsoInfo;
+        public SpSearchStatusSnapshot? GetSpSearchStatus() => NextSpStatus;
+        public double[]? GetAccumProfile() => NextAccumProfile;
+
+        public DspStatusCode CancelSync()
+        {
+            CancelSyncCalls++;
+            int usable = NextSpStatus?.UsableFrames ?? 0;
+            int span = NextSpStatus?.SpanFrames ?? 0;
+            double nom = NextSpStatus?.NominalPeriodSec ?? 40.3;
+            NextSpStatus = new SpSearchStatusSnapshot(
+                DspSpSearchState.Search,
+                DspSpBranch.None,
+                usable,
+                span,
+                0,
+                0,
+                0,
+                false,
+                nom,
+                nom,
+                0.0,
+                0.25,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                DspSpRejectReason.ManualCancel);
+            return DspStatusCode.Ok;
+        }
+
+        public DspStatusCode ResetSpHistory()
+        {
+            ResetSpHistoryCalls++;
+            double nom = NextSpStatus?.NominalPeriodSec ?? 40.3;
+            NextSpStatus = new SpSearchStatusSnapshot(
+                DspSpSearchState.Search,
+                DspSpBranch.None,
+                0,
+                0,
+                0,
+                0,
+                0,
+                false,
+                nom,
+                nom,
+                0.0,
+                0.25,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                DspSpRejectReason.None);
+            NextAccumProfile = null;
+            return DspStatusCode.Ok;
+        }
+
         public void Dispose() { IsRunning = false; }
 
         public void EmitToolface(ToolfaceReading reading) => ToolfaceReceived?.Invoke(this, reading);
@@ -1081,5 +1141,158 @@ public sealed class MainWindowViewModelTests
         Assert.True(ads1282Fixed.IsFixedWorkingProfile);
         Assert.Equal("V2 (v3.2.1) • 250 Гц • фильтр ПК", MainWindowViewModel.FormatProtocolLabel(stmFixed, 250.0));
         Assert.Equal("V2 (v2.1.1) • 500 Гц • фильтр ПК", MainWindowViewModel.FormatProtocolLabel(ads1282Fixed, 500.0));
+    }
+
+    [Fact]
+    public void SpSearchStatusSnapshot_FromNative_MapsAllFieldsAndHelpers()
+    {
+        var native = new DspSpSearchStatusNative
+        {
+            State = DspSpSearchState.Recovery,
+            ActiveBranch = DspSpBranch.Accum,
+            UsableFrames = 6,
+            SpanFrames = 8,
+            Polarity = -1,
+            VerifyHits = 2,
+            VerifyMisses = 0,
+            PeriodFrozen = 1,
+            NominalPeriodSec = 40.300,
+            EstimatedPeriodSec = 40.306,
+            DriftPpm = 148.9,
+            DeltaTMaxSec = 0.250,
+            ProfileZScore = 7.4,
+            ProfileCosine = 0.96,
+            CompetitorRatio = 2.3,
+            AccumMeanPeak = 0.28,
+            LastRejectReason = DspSpRejectReason.SignalLost
+        };
+
+        SpSearchStatusSnapshot snap = SpSearchStatusSnapshot.FromNative(in native);
+
+        Assert.Equal(DspSpSearchState.Recovery, snap.State);
+        Assert.Equal(DspSpBranch.Accum, snap.ActiveBranch);
+        Assert.Equal(6, snap.UsableFrames);
+        Assert.Equal(8, snap.SpanFrames);
+        Assert.Equal(-1, snap.Polarity);
+        Assert.True(snap.PeriodFrozen);
+        Assert.True(snap.IsLocked);
+        Assert.True(snap.HasActiveHypothesis);
+        Assert.Equal(40.306, snap.EstimatedPeriodSec, precision: 6);
+        Assert.Equal(DspSpRejectReason.SignalLost, snap.LastRejectReason);
+    }
+
+    [Fact]
+    public void SpSearchFormatters_ProduceClearRussianDiagnostics_WithoutCallingCorrelationProbability()
+    {
+        Assert.Equal("Поиск", MainWindowViewModel.FormatSpSearchState(DspSpSearchState.Search));
+        Assert.Equal("Кандидат", MainWindowViewModel.FormatSpSearchState(DspSpSearchState.Candidate));
+        Assert.Equal("Проверка", MainWindowViewModel.FormatSpSearchState(DspSpSearchState.Verifying));
+        Assert.Equal("Сопровождение", MainWindowViewModel.FormatSpSearchState(DspSpSearchState.Tracking));
+        Assert.Equal("Восстановление", MainWindowViewModel.FormatSpSearchState(DspSpSearchState.Recovery));
+
+        Assert.Equal("Быстрая", MainWindowViewModel.FormatSpBranch(DspSpBranch.Fast));
+        Assert.Equal("Накопление", MainWindowViewModel.FormatSpBranch(DspSpBranch.Accum));
+        Assert.Equal("—", MainWindowViewModel.FormatSpBranch(DspSpBranch.None));
+
+        var recovery = new SpSearchStatusSnapshot(
+            DspSpSearchState.Recovery,
+            DspSpBranch.Accum,
+            6,
+            8,
+            -1,
+            2,
+            0,
+            true,
+            40.300,
+            40.306,
+            44.0,
+            0.25,
+            8.1,
+            0.98,
+            2.4,
+            0.25,
+            DspSpRejectReason.SignalLost);
+
+        Assert.Equal("6 / 8 кадр. • пол. −", MainWindowViewModel.FormatSpHistorySummary(recovery));
+        Assert.Equal("40.306 с (+44 ppm) [заморожен]", MainWindowViewModel.FormatSpPeriodSummary(recovery));
+        string quality = MainWindowViewModel.FormatSpQualitySummary(recovery);
+        Assert.Equal("Z: 8.1 • Форма: 0.98 • Отрыв: 2.4×", quality);
+        Assert.DoesNotContain("вероятн", quality, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Восстановление • Накопление • T фикс.", MainWindowViewModel.FormatSpHeaderBadge(recovery));
+        Assert.NotEmpty(MainWindowViewModel.FormatSpRejectReason(DspSpRejectReason.ManualCancel));
+    }
+
+    [Fact]
+    public async Task SpSearchDiagnostics_AndExplicitCancelVsReset_WorkEndToEnd()
+    {
+        double[] accumProfile = new double[53];
+        accumProfile[26] = 0.25;
+        accumProfile[25] = 0.12;
+        accumProfile[27] = 0.12;
+
+        var fake = new FakeDspEngine
+        {
+            NextSyncTrace = new SyncCorrTraceSnapshot([2, 8, 24, 5], 5, 24, 1, LockedProfile: null, WindowPoints: 400),
+            NextAccumProfile = accumProfile,
+            NextSpStatus = new SpSearchStatusSnapshot(
+                DspSpSearchState.Tracking,
+                DspSpBranch.Accum,
+                5,
+                5,
+                1,
+                2,
+                0,
+                false,
+                40.300,
+                40.306,
+                44.0,
+                0.25,
+                8.1,
+                0.98,
+                2.4,
+                0.25,
+                DspSpRejectReason.None)
+        };
+
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => fake,
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM4", true, 206, DspStatusCode.Ok),
+            autoStart: true);
+
+        for (int i = 0; i < 40 && !vm.IsConnected; i++)
+            await Task.Delay(25);
+
+        Assert.True(vm.IsConnected);
+        vm.FlushPlotsToUi();
+
+        Assert.Equal(DspSpSearchState.Tracking, vm.SpSearchState);
+        Assert.Equal("Сопровождение", vm.SpSearchStateLabel);
+        Assert.Equal("Накопление", vm.SpSearchBranchLabel);
+        Assert.Equal("5 кадр. • пол. +", vm.SpHistorySummary);
+        Assert.Equal("40.306 с (+44 ppm)", vm.SpPeriodSummary);
+        Assert.Equal("Z: 8.1 • Форма: 0.98 • Отрыв: 2.4×", vm.SpQualitySummary);
+        Assert.Equal("Сопровождение • Накопление", vm.SpHeaderBadge);
+        Assert.False(vm.HasSpRejectReason);
+        Assert.NotNull(vm.LockedProfile);
+        Assert.Equal(53, vm.LockedProfile!.Length);
+        Assert.Equal(25, vm.LockedProfile![26]);
+
+        // 1. Explicit manual sync cancel: excludes current hypothesis without wiping accumulated frame history
+        vm.CancelSyncCommand.Execute(null);
+        Assert.Equal(1, fake.CancelSyncCalls);
+        Assert.Equal(0, fake.ResetSpHistoryCalls);
+        Assert.Equal(DspSpSearchState.Search, vm.SpSearchState);
+        Assert.Equal("5 кадр.", vm.SpHistorySummary);
+        Assert.True(vm.HasSpRejectReason);
+        Assert.Contains("исключена", vm.SpRejectReasonLabel);
+        Assert.Null(vm.LockedProfile);
+
+        // 2. Separate explicit full history reset: wipes history & sync correlation history
+        vm.ResetSpHistoryCommand.Execute(null);
+        Assert.Equal(1, fake.ResetSpHistoryCalls);
+        Assert.Equal("0 кадр.", vm.SpHistorySummary);
+        Assert.False(vm.HasSpRejectReason);
+        Assert.Empty(vm.SyncCorrHistory);
     }
 }

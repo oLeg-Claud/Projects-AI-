@@ -13,6 +13,7 @@ add_library(DspCore SHARED
     src/fir_resampler.cpp
     src/correlator.cpp
     src/frame_decoder.cpp
+    src/sp_accumulator.cpp
     src/dsp_core_api.cpp
 )
 

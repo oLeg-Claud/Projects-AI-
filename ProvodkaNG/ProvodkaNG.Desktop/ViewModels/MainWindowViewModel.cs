@@ -387,6 +387,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _liveSyncCorrSignedPct;
     [ObservableProperty] private int _liveSyncPeakPct;
 
+    // --- SP Search / Accumulation / Tracking Diagnostics (SP_SEARCH_SPEC §12) ---
+    [ObservableProperty] private DspSpSearchState _spSearchState = DspSpSearchState.Search;
+    [ObservableProperty] private string _spSearchStateLabel = "Поиск";
+    [ObservableProperty] private string _spSearchBranchLabel = "—";
+    [ObservableProperty] private string _spHistorySummary = "0 кадр.";
+    [ObservableProperty] private string _spPeriodSummary = "—";
+    [ObservableProperty] private string _spQualitySummary = "Z: — • Форма: —";
+    [ObservableProperty] private string _spRejectReasonLabel = string.Empty;
+    [ObservableProperty] private bool _hasSpRejectReason;
+    [ObservableProperty] private bool _isSpPeriodFrozen;
+    [ObservableProperty] private string _spHeaderBadge = string.Empty;
+
     // --- Latest Decoded Frame Telemetry ---
     [ObservableProperty] private int _frameNumber;
     [ObservableProperty] private string _modeBadge = "ПОИСК УСО32";
@@ -1180,6 +1192,72 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    private void CancelSync()
+    {
+        IDspEngineClient? eng = _engine;
+        if (eng is null)
+        {
+            StatusBanner = "Движок ЦОС не активен.";
+            return;
+        }
+
+        DspStatusCode rc;
+        SpSearchStatusSnapshot? updated;
+        try
+        {
+            rc = eng.CancelSync();
+            updated = eng.GetSpSearchStatus();
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        _dispatchToUi(() =>
+        {
+            LockedProfile = null;
+            ApplySpSearchStatus(updated);
+            StatusBanner = rc == DspStatusCode.Ok
+                ? "Синхронизация отменена (текущая гипотеза временно исключена)."
+                : $"Отмена синхронизации недоступна ({rc}).";
+        });
+    }
+
+    [RelayCommand]
+    private void ResetSpHistory()
+    {
+        IDspEngineClient? eng = _engine;
+        if (eng is null)
+        {
+            StatusBanner = "Движок ЦОС не активен.";
+            return;
+        }
+
+        DspStatusCode rc;
+        SpSearchStatusSnapshot? updated;
+        try
+        {
+            rc = eng.ResetSpHistory();
+            updated = eng.GetSpSearchStatus();
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        _dispatchToUi(() =>
+        {
+            _lastSpLockCount = 0;
+            LockedProfile = null;
+            SyncCorrHistory = Array.Empty<int>();
+            ApplySpSearchStatus(updated);
+            StatusBanner = rc == DspStatusCode.Ok
+                ? "История накопления СП полностью сброшена."
+                : $"Сброс истории СП недоступен ({rc}).";
+        });
+    }
+
+    [RelayCommand]
     private void ExitApplication() => RequestExit?.Invoke();
 
     public void PlaySmpFile(string path)
@@ -1260,20 +1338,29 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         SyncCorrTraceSnapshot? spTrace = null;
+        SpSearchStatusSnapshot? spStatus = null;
+        int[]? accumProfilePct = null;
         IDspEngineClient? eng = _engine;
         if (eng is not null)
         {
             try
             {
                 spTrace = eng.GetSyncCorrTrace(4096);
+                spStatus = eng.GetSpSearchStatus();
+                if (spTrace?.LockedProfile is null && spStatus is { HasActiveHypothesis: true })
+                {
+                    accumProfilePct = ConvertAccumProfileToSignedPct(eng.GetAccumProfile());
+                }
             }
             catch (ObjectDisposedException)
             {
                 spTrace = null;
+                spStatus = null;
+                accumProfilePct = null;
             }
         }
 
-        if (!hasSignal && spTrace is null)
+        if (!hasSignal && spTrace is null && spStatus is null)
             return;
 
         SpectrumSnapshot? spec = null;
@@ -1313,7 +1400,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (spTrace is not null)
             {
                 SyncWindowPoints = spTrace.WindowPoints;
-                LockedProfile = spTrace.LockedProfile;
+                LockedProfile = spTrace.LockedProfile ?? accumProfilePct;
                 LiveSyncCorrTrace = spTrace.TraceSignedPct;
                 LiveSyncCorrSignedPct = spTrace.LiveSignedPct;
                 LiveSyncPeakPct = spPeak;
@@ -1327,6 +1414,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                         syncHist.RemoveAt(0);
                     SyncCorrHistory = syncHist;
                 }
+            }
+            else if (accumProfilePct is not null)
+            {
+                LockedProfile = accumProfilePct;
+            }
+
+            if (spStatus is not null)
+            {
+                ApplySpSearchStatus(spStatus);
             }
         });
     }
@@ -1584,6 +1680,135 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             : $"V2 ({info.FirmwareVersionText}) • {sampleRateHz:0.#} Гц";
     }
 
+    public static string FormatSpSearchState(DspSpSearchState state) => state switch
+    {
+        DspSpSearchState.Search => "Поиск",
+        DspSpSearchState.Candidate => "Кандидат",
+        DspSpSearchState.Verifying => "Проверка",
+        DspSpSearchState.Tracking => "Сопровождение",
+        DspSpSearchState.Recovery => "Восстановление",
+        _ => "Поиск"
+    };
+
+    public static string FormatSpBranch(DspSpBranch branch) => branch switch
+    {
+        DspSpBranch.Fast => "Быстрая",
+        DspSpBranch.Accum => "Накопление",
+        _ => "—"
+    };
+
+    public static string FormatSpRejectReason(DspSpRejectReason reason) => reason switch
+    {
+        DspSpRejectReason.VerifyFailed => "Проверка гипотезы не подтверждена",
+        DspSpRejectReason.ManualCancel => "Отмена оператором (гипотеза исключена)",
+        DspSpRejectReason.Outlier => "Отсеян одиночный выброс",
+        DspSpRejectReason.SignalLost => "Потеря подтверждения СП (период заморожен)",
+        DspSpRejectReason.GapReset => "Сброс истории из-за разрыва потока",
+        _ => string.Empty
+    };
+
+    public static string FormatSpHistorySummary(SpSearchStatusSnapshot st)
+    {
+        string baseSpan = st.SpanFrames > st.UsableFrames
+            ? $"{st.UsableFrames} / {st.SpanFrames} кадр."
+            : $"{st.UsableFrames} кадр.";
+
+        string verifyPart = st.State == DspSpSearchState.Verifying
+            ? $" • +{st.VerifyHits}/-{st.VerifyMisses}"
+            : string.Empty;
+
+        string polPart = st.Polarity != 0 && st.State != DspSpSearchState.Search
+            ? (st.Polarity > 0 ? " • пол. +" : " • пол. −")
+            : string.Empty;
+
+        return baseSpan + verifyPart + polPart;
+    }
+
+    public static string FormatSpPeriodSummary(SpSearchStatusSnapshot st)
+    {
+        double period = st.EstimatedPeriodSec > 0.0 ? st.EstimatedPeriodSec : st.NominalPeriodSec;
+        if (period <= 0.0)
+            return "—";
+
+        string drift = string.Create(CultureInfo.InvariantCulture, $"{st.DriftPpm:+0;-0;0} ppm");
+        string frozen = st.PeriodFrozen ? " [заморожен]" : string.Empty;
+        return string.Create(CultureInfo.InvariantCulture, $"{period:0.000} с ({drift}){frozen}");
+    }
+
+    public static string FormatSpQualitySummary(SpSearchStatusSnapshot st)
+    {
+        if (st.ProfileZScore <= 0.0 && st.ProfileCosine <= 0.0)
+            return "Z: — • Форма: —";
+
+        string zPart = string.Create(CultureInfo.InvariantCulture, $"Z: {st.ProfileZScore:0.0}");
+        string cosPart = string.Create(CultureInfo.InvariantCulture, $"Форма: {st.ProfileCosine:0.00}");
+        if (st.CompetitorRatio > 0.0)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{zPart} • {cosPart} • Отрыв: {st.CompetitorRatio:0.0}×");
+        }
+        return $"{zPart} • {cosPart}";
+    }
+
+    public static string FormatSpHeaderBadge(SpSearchStatusSnapshot st)
+    {
+        string state = FormatSpSearchState(st.State);
+        if (st.State == DspSpSearchState.Search)
+        {
+            return st.UsableFrames > 0 ? $"{state} ({st.UsableFrames} к.)" : state;
+        }
+
+        string branch = st.ActiveBranch != DspSpBranch.None ? $" • {FormatSpBranch(st.ActiveBranch)}" : string.Empty;
+        string frozen = st.PeriodFrozen ? " • T фикс." : string.Empty;
+        return $"{state}{branch}{frozen}";
+    }
+
+    public static int[]? ConvertAccumProfileToSignedPct(double[]? accum)
+    {
+        if (accum is not { Length: 53 })
+            return null;
+
+        int[] result = new int[53];
+        bool anyNonZero = false;
+        for (int i = 0; i < 53; i++)
+        {
+            int pct = Math.Clamp((int)Math.Round(accum[i] * 100.0, MidpointRounding.AwayFromZero), -100, 100);
+            result[i] = pct;
+            if (pct != 0)
+                anyNonZero = true;
+        }
+        return anyNonZero ? result : null;
+    }
+
+    private void ApplySpSearchStatus(SpSearchStatusSnapshot? status)
+    {
+        if (status is null)
+        {
+            SpSearchState = DspSpSearchState.Search;
+            SpSearchStateLabel = "Поиск";
+            SpSearchBranchLabel = "—";
+            SpHistorySummary = "0 кадр.";
+            SpPeriodSummary = "—";
+            SpQualitySummary = "Z: — • Форма: —";
+            SpRejectReasonLabel = string.Empty;
+            HasSpRejectReason = false;
+            IsSpPeriodFrozen = false;
+            SpHeaderBadge = string.Empty;
+            return;
+        }
+
+        SpSearchState = status.State;
+        SpSearchStateLabel = FormatSpSearchState(status.State);
+        SpSearchBranchLabel = FormatSpBranch(status.ActiveBranch);
+        SpHistorySummary = FormatSpHistorySummary(status);
+        SpPeriodSummary = FormatSpPeriodSummary(status);
+        SpQualitySummary = FormatSpQualitySummary(status);
+        string reject = FormatSpRejectReason(status.LastRejectReason);
+        SpRejectReasonLabel = reject;
+        HasSpRejectReason = !string.IsNullOrEmpty(reject);
+        IsSpPeriodFrozen = status.PeriodFrozen;
+        SpHeaderBadge = FormatSpHeaderBadge(status);
+    }
+
     private void WakeSupervisor()
     {
         try
@@ -1658,6 +1883,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             LiveSyncCorrTrace = null;
             LiveSyncCorrSignedPct = 0;
             LiveSyncPeakPct = 0;
+            ApplySpSearchStatus(null);
         });
     }
 

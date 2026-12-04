@@ -383,6 +383,84 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_get_sync_corr_trace(
     int32_t* out_lock_count
 );
 
+/* ============================================================================
+ * Accumulative Signed-Profile SP Search & Cautious Tracking (SP_SEARCH_SPEC §7, §12)
+ * ============================================================================ */
+
+typedef enum DspSpSearchState {
+    DSP_SP_SEARCH    = 0, /* Parallel Fast SP + Accumulative signed-profile search */
+    DSP_SP_CANDIDATE = 1, /* Candidate hypothesis extracted, awaiting forecast window */
+    DSP_SP_VERIFYING = 2, /* Checking frozen forecast on NEW unseen SP observations */
+    DSP_SP_TRACKING  = 3, /* Confirmed lock (Fast or Accum); cautious period tracking active */
+    DSP_SP_RECOVERY  = 4  /* Confidence lost: period frozen, local forecast + global search */
+} DspSpSearchState;
+
+typedef enum DspSpBranch {
+    DSP_SP_BRANCH_NONE  = 0,
+    DSP_SP_BRANCH_FAST  = 1,
+    DSP_SP_BRANCH_ACCUM = 2
+} DspSpBranch;
+
+typedef enum DspSpRejectReason {
+    DSP_SP_REJECT_NONE          = 0,
+    DSP_SP_REJECT_VERIFY_FAILED = 1,
+    DSP_SP_REJECT_MANUAL_CANCEL = 2,
+    DSP_SP_REJECT_OUTLIER       = 3,
+    DSP_SP_REJECT_SIGNAL_LOST   = 4,
+    DSP_SP_REJECT_GAP_RESET     = 5
+} DspSpRejectReason;
+
+/**
+ * Diagnostics snapshot for SP search/tracking state machine (sizeof = 104 bytes, align = 8).
+ */
+typedef struct DspSpSearchStatus {
+    int32_t state;                  /* DspSpSearchState */
+    int32_t active_branch;          /* DspSpBranch */
+    int32_t usable_frames;          /* Usable frames currently in accumulative history */
+    int32_t span_frames;            /* Time span of history in nominal frame lengths */
+    int32_t polarity;               /* +1, -1, or 0 if undecided */
+    int32_t verify_hits;            /* Confirmed unseen SP observations during verification */
+    int32_t verify_misses;          /* Missed/contradicted unseen SP observations */
+    int32_t period_frozen;          /* 1 if cautious period updates are frozen */
+    double  nominal_period_sec;     /* Exact nominal T0 (s) */
+    double  estimated_period_sec;   /* Working / candidate period T (s) */
+    double  drift_ppm;              /* Relative error 1e6 * (T - T0) / T0 */
+    double  delta_t_max_sec;        /* Inherited DELTA bound |T - T0| < delta_t_max_sec (s) */
+    double  profile_z_score;        /* Peak prominence vs guarded background RMS */
+    double  profile_cosine;         /* Signed profile cosine match |cos(A_N, ref)| in [0..1] */
+    double  competitor_ratio;       /* Best / second-best independent hypothesis ratio */
+    double  accum_mean_peak;        /* Mean signed correlation peak |A_N(0)| in [0..1] */
+    int32_t last_reject_reason;     /* DspSpRejectReason */
+    int32_t reserved;               /* Explicit 8-byte alignment padding */
+} DspSpSearchStatus;
+
+/** Copy current SP search/tracking diagnostics snapshot. */
+DSPCORE_API int32_t DSPCORE_CALL dsp_get_sp_search_status(
+    DspEngine* engine,
+    DspSpSearchStatus* out_status
+);
+
+/**
+ * Copy latest accumulated signed SP profile A_N(u) over [-26..+26] virtual samples (53 doubles).
+ * Returns number of points written (0 if none yet, or 53), or < 0 on error.
+ */
+DSPCORE_API int32_t DSPCORE_CALL dsp_get_accum_profile(
+    DspEngine* engine,
+    double* out_profile,
+    int32_t capacity
+);
+
+/**
+ * Manual sync cancel (SP_SEARCH_SPEC §12): releases active lock, rejects current candidate,
+ * and adds its (tau, T) to temporary exclusion so old history does not immediately re-lock.
+ */
+DSPCORE_API int32_t DSPCORE_CALL dsp_cancel_sync(DspEngine* engine);
+
+/**
+ * Explicit full reset of SP accumulative history, exclusions, and search state (§12).
+ */
+DSPCORE_API int32_t DSPCORE_CALL dsp_reset_sp_history(DspEngine* engine);
+
 #ifdef __cplusplus
 }
 #endif

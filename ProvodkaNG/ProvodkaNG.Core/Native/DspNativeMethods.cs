@@ -165,6 +165,9 @@ public static unsafe class DspNativeMethods
     [DllImport(LibraryName, EntryPoint = "dsp_get_locked_profile", CallingConvention = CallingConvention.StdCall)]
     public static extern int GetLockedProfile(IntPtr engine, int* output, int capacity);
 
+    [DllImport(LibraryName, EntryPoint = "dsp_set_pc_filter_mode", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode SetPcFilterMode(nint engine, int mode);
+
     [DllImport(LibraryName, EntryPoint = "dsp_get_sync_corr_trace", CallingConvention = CallingConvention.StdCall)]
     public static extern int GetSyncCorrTrace(
         nint engine,
@@ -173,4 +176,16 @@ public static unsafe class DspNativeMethods
         out int outLivePct,
         out int outLockedPct,
         out int outLockCount);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_get_sp_search_status", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode GetSpSearchStatus(nint engine, out DspSpSearchStatusNative outStatus);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_get_accum_profile", CallingConvention = CallingConvention.StdCall)]
+    public static extern int GetAccumProfile(nint engine, double* outProfile, int capacity);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_cancel_sync", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode CancelSync(nint engine);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_reset_sp_history", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode ResetSpHistory(nint engine);
 }

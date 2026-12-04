@@ -54,6 +54,7 @@ public:
 
     double step_h() const { return step_h_; }
     double nominal_step_h() const { return nominal_step_h_; }
+    double frac_pos() const { return frac_pos_; }
     int32_t last_drift_id() const { return last_drift_id_; }
 
     /**
@@ -69,6 +70,12 @@ public:
      * Returns true if step H was adjusted to compensate quartz crystal drift.
      */
     bool report_sync_drift(int32_t drift_virtual_samples, bool enable_tracking);
+
+    /**
+     * Apply a cautiously fitted step H from SpAccumulator (SP_SEARCH_SPEC §9),
+     * preserving continuous fractional read phase without jumping current vector alignment.
+     */
+    bool apply_cautious_step_h(double new_step_h, double max_rel_delta, int32_t drift_virt_id);
 
 private:
     double  nominal_step_h_;

@@ -5,6 +5,7 @@
 #include "pc_frontend_filter.hpp"
 #include "correlator.hpp"
 #include "frame_decoder.hpp"
+#include "sp_accumulator.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -41,11 +42,13 @@ struct DspEngine {
     dsp::VirtualGridResampler resampler;
     dsp::SoftCorrelator       correlator;
     dsp::FrameDecoder         decoder;
+    dsp::SpAccumulator        sp_accum;
     bool    custom_fir_loaded{false};
     bool    mcu_lpf_active{true};
     bool    mcu_hpf_active{true};
     int32_t pc_filter_mode{0}; /* 0=Auto (V2 MCU bypass), 1=Force ON, -1=Force OFF */
     int64_t gain_settling_samples{0};
+    int64_t total_input_samples{0};
 
     std::unique_ptr<dsp::IUsoSource> source;
     std::thread       worker;
@@ -156,7 +159,26 @@ struct DspEngine {
         pc_filter.configure(cfg.sample_rate_hz, cfg.carrier_freq_hz, want_lpf, want_hpf);
     }
 
-    void rebuild_pipeline_locked() {
+    void configure_sp_accum_locked(DspSpRejectReason reason = DSP_SP_REJECT_NONE) {
+        sp_accum.configure(
+            cfg.sample_rate_hz,
+            cfg.carrier_freq_hz,
+            cfg.format_id,
+            cfg.ncod,
+            cfg.source_type,
+            pc_filter.lpf_enabled(),
+            pc_filter.hpf_enabled()
+        );
+        if (reason != DSP_SP_REJECT_NONE) {
+            sp_accum.reset_history(reason);
+        }
+    }
+
+    double virtual_buf_end_input_pos_locked() const {
+        return static_cast<double>(total_input_samples) + resampler.frac_pos() - resampler.step_h();
+    }
+
+    void rebuild_pipeline_locked(DspSpRejectReason reset_reason = DSP_SP_REJECT_NONE) {
         correlator.set_codebook(cfg.ncod);
         decoder.configure(cfg);
         total_phys_vecs = decoder.total_physical_vectors();
@@ -170,11 +192,13 @@ struct DspEngine {
         fir.reset();
         sync_pc_filter_locked();
         pc_filter.reset();
+        configure_sp_accum_locked(reset_reason);
         virtual_buf.clear();
         state                  = State::SearchingSync;
         phys_vec_cursor        = 0;
         next_vec_pos           = 0;
         total_virtual_consumed = 0;
+        total_input_samples    = 0;
         last_sync_abs_pos      = -1;
         trace_input.clear(); locked_profile.clear(); trace_base = 0; pending_peak = -1;
         sync_trace_head = sync_trace_count = 0;
@@ -198,22 +222,95 @@ struct DspEngine {
     void process_virtual_buffer_locked(PendingCallbacks& out_cb) {
         const int32_t ig = std::max<int32_t>(0, cfg.search_window_ig);
         const int32_t edge_margin = std::max<int32_t>(ig, 16);
-        const int32_t frame_virt = DSP_SYNC_SAMPLES + total_phys_vecs * DSP_VEC_SAMPLES;
 
         bool progress = true;
         while (progress) {
             progress = false;
 
             if (state == State::SearchingSync) {
-                /* Wait until we have at least one sync preamble + search margin */
-                const size_t min_search = static_cast<size_t>(DSP_SYNC_SAMPLES + 2 * edge_margin);
+                /* 1. Check if Accumulative Signed-Profile branch confirmed a weak SP ready inside virtual_buf */
+                dsp::SpAccumulator::AssistedLockEvent assisted{};
+                if (sp_accum.take_assisted_lock(assisted) && virtual_buf.size() >= static_cast<size_t>(DSP_SYNC_SAMPLES)) {
+                    const double last_in = virtual_buf_end_input_pos_locked();
+                    const int64_t approx_idx =
+                        static_cast<int64_t>(virtual_buf.size() - 1) -
+                        static_cast<int64_t>(std::llround((last_in - assisted.sp_input_sample) / resampler.step_h()));
+                    const int64_t max_idx = static_cast<int64_t>(virtual_buf.size()) - DSP_SYNC_SAMPLES;
+                    if (approx_idx >= -16 && approx_idx <= max_idx + 16) {
+                        const int64_t r_lo = std::max<int64_t>(0, approx_idx - 10);
+                        const int64_t r_hi = std::min<int64_t>(max_idx, approx_idx + 10);
+                        int64_t best_idx = std::clamp<int64_t>(approx_idx, 0, max_idx);
+                        double  best_signed_c = -1e9;
+                        for (int64_t idx = r_lo; idx <= r_hi; ++idx) {
+                            const double c = static_cast<double>(assisted.polarity) *
+                                             correlator.correlate_sync_raw_at(virtual_buf.data() + idx);
+                            if (c > best_signed_c) {
+                                best_signed_c = c;
+                                best_idx = idx;
+                            }
+                        }
+
+                        const int64_t abs_sync = total_virtual_consumed + best_idx;
+                        last_sync_abs_pos = abs_sync;
+                        frame_number++;
+                        frame_phase               = assisted.polarity;
+                        phys_vec_cursor           = 0;
+                        last_locked_sync_corr_pct = assisted.reliability_pct;
+                        sync_lock_count++;
+
+                        if (assisted.has_profile) {
+                            locked_profile.assign(assisted.profile_pct.begin(), assisted.profile_pct.end());
+                            pending_peak = -1;
+                        } else {
+                            pending_peak = abs_sync;
+                            peak_step    = resampler.step_h();
+                        }
+
+                        {
+                            const int32_t signed_lock = (frame_phase >= 0)
+                                ? assisted.reliability_pct
+                                : -assisted.reliability_pct;
+                            if (std::abs(signed_lock) > std::abs(sync_bucket_peak)) {
+                                sync_bucket_peak = signed_lock;
+                            }
+                        }
+
+                        decoder.begin_frame(
+                            frame_number,
+                            frame_phase,
+                            assisted.reliability_pct,
+                            resampler.step_h(),
+                            resampler.last_drift_id()
+                        );
+
+                        const size_t vec0_start = static_cast<size_t>(best_idx + DSP_SYNC_SAMPLES);
+                        if (vec0_start > static_cast<size_t>(ig)) {
+                            discard_prefix(vec0_start - static_cast<size_t>(ig));
+                            next_vec_pos = static_cast<size_t>(ig);
+                        } else {
+                            next_vec_pos = vec0_start;
+                        }
+
+                        state    = State::DecodingVectors;
+                        progress = true;
+                        continue;
+                    }
+                }
+
+                /* 2. Fast SP branch: zero-latency lock for strong signals (>= dcp_threshold) */
+                const double last_in = virtual_buf_end_input_pos_locked();
+                const bool hold_forecast_guard = sp_accum.is_forecast_imminent(last_in);
+                const size_t forecast_extra = hold_forecast_guard ? 80u : 0u;
+                const size_t min_search = static_cast<size_t>(DSP_SYNC_SAMPLES + 2 * edge_margin) + forecast_extra;
                 if (virtual_buf.size() < min_search) break;
 
                 /* Search within first chunk (bounded to keep latency low) */
-                const size_t search_len = std::min<size_t>(
-                    virtual_buf.size(),
-                    static_cast<size_t>(DSP_SYNC_SAMPLES + DSP_VEC_SAMPLES)
-                );
+                const size_t search_cap = static_cast<size_t>(DSP_SYNC_SAMPLES + DSP_VEC_SAMPLES);
+                const size_t avail_for_search = (virtual_buf.size() > forecast_extra)
+                                                    ? (virtual_buf.size() - forecast_extra)
+                                                    : virtual_buf.size();
+                const size_t search_len = std::min<size_t>(avail_for_search, search_cap);
+                if (search_len < static_cast<size_t>(DSP_SYNC_SAMPLES)) break;
                 const size_t num_lags = search_len - static_cast<size_t>(DSP_SYNC_SAMPLES) + 1;
 
                 const auto sync_res = correlator.search_sync_preamble(
@@ -238,13 +335,27 @@ struct DspEngine {
                     }
 
                     const int64_t abs_sync = total_virtual_consumed + sync_res.peak_index;
-                    if (last_sync_abs_pos >= 0) {
-                        const int64_t measured_period = abs_sync - last_sync_abs_pos;
-                        const int32_t drift = static_cast<int32_t>(measured_period - frame_virt);
-                        if (std::abs(drift) < frame_virt / 4) {
-                            resampler.report_sync_drift(drift, cfg.enable_step_track != 0);
-                        }
+                    const double sp_in_sample =
+                        last_in -
+                        static_cast<double>(static_cast<int64_t>(virtual_buf.size() - 1) - sync_res.peak_index) *
+                        resampler.step_h();
+
+                    dsp::SpAccumulator::PeriodAdjustment fast_adj{};
+                    sp_accum.report_fast_lock(
+                        sp_in_sample,
+                        sync_res.phase_polarity,
+                        sync_res.reliability_pct,
+                        cfg.enable_step_track != 0,
+                        fast_adj
+                    );
+                    if (fast_adj.should_apply && cfg.enable_step_track != 0) {
+                        resampler.apply_cautious_step_h(
+                            fast_adj.new_step_h,
+                            fast_adj.max_rel_delta,
+                            fast_adj.drift_virt_id
+                        );
                     }
+
                     pending_peak = abs_sync;
                     peak_step = resampler.step_h();
                     last_sync_abs_pos = abs_sync;
@@ -382,7 +493,7 @@ struct DspEngine {
     void push_samples_locked(const double* samples, int32_t count, int32_t overflow_flag, PendingCallbacks& out_cb) {
         if (!samples || count <= 0) return;
         // Never correlate across a transport gap or an invalid ADC block.
-        if (overflow_flag != 0) rebuild_pipeline_locked();
+        if (overflow_flag != 0) rebuild_pipeline_locked(DSP_SP_REJECT_GAP_RESET);
 
         filtered_scratch.resize(static_cast<size_t>(count));
         if (custom_fir_loaded) {
@@ -406,11 +517,30 @@ struct DspEngine {
         }
 
         if (overflow_flag & dsp::usov2::Receiver::Overflow) {
-            rebuild_pipeline_locked();
+            rebuild_pipeline_locked(DSP_SP_REJECT_GAP_RESET);
             return;
         }
         const auto old_size = virtual_buf.size();
         resampler.push_filtered(filtered_scratch.data(), static_cast<size_t>(count), virtual_buf);
+        total_input_samples += static_cast<int64_t>(count);
+
+        /* Advance parallel fixed-nominal-scale accumulative signed-profile SP search */
+        dsp::SpAccumulator::PeriodAdjustment accum_adj{};
+        sp_accum.push_filtered(
+            filtered_scratch.data(),
+            static_cast<size_t>(count),
+            state == State::DecodingVectors,
+            cfg.enable_step_track != 0,
+            accum_adj
+        );
+        if (accum_adj.should_apply && cfg.enable_step_track != 0) {
+            resampler.apply_cautious_step_h(
+                accum_adj.new_step_h,
+                accum_adj.max_rel_delta,
+                accum_adj.drift_virt_id
+            );
+        }
+
         trace_input.insert(trace_input.end(), virtual_buf.begin() + old_size, virtual_buf.end());
         update_sync_trace_locked();
         process_virtual_buffer_locked(out_cb);
@@ -995,6 +1125,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_set_pc_filter_mode(DspEngine* engine, int32
         engine->pc_filter_mode = mode;
         engine->sync_pc_filter_locked();
         engine->pc_filter.reset();
+        engine->configure_sp_accum_locked();
     }
     return DSP_OK;
 }
@@ -1047,6 +1178,49 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_get_locked_profile(DspEngine* engine, int32
     std::lock_guard<std::mutex> lock(engine->mutex);
     std::copy(engine->locked_profile.begin(), engine->locked_profile.end(), out);
     return static_cast<int32_t>(engine->locked_profile.size());
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_get_sp_search_status(
+    DspEngine* engine,
+    DspSpSearchStatus* out_status
+) {
+    if (!engine || !out_status) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    engine->sp_accum.get_status(*out_status);
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_get_accum_profile(
+    DspEngine* engine,
+    double* out_profile,
+    int32_t capacity
+) {
+    if (!engine || !out_profile || capacity < 53) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    return engine->sp_accum.get_accum_profile(out_profile, capacity);
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_cancel_sync(DspEngine* engine) {
+    if (!engine) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    engine->sp_accum.cancel_sync();
+    engine->state           = DspEngine::State::SearchingSync;
+    engine->phys_vec_cursor = 0;
+    engine->next_vec_pos    = 0;
+    engine->pending_peak    = -1;
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_reset_sp_history(DspEngine* engine) {
+    if (!engine) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    engine->sp_accum.reset_history(DSP_SP_REJECT_NONE);
+    engine->state           = DspEngine::State::SearchingSync;
+    engine->phys_vec_cursor = 0;
+    engine->next_vec_pos    = 0;
+    engine->pending_peak    = -1;
+    engine->locked_profile.clear();
+    return DSP_OK;
 }
 
 } /* extern "C" */
