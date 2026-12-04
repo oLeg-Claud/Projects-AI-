@@ -31,6 +31,7 @@ public sealed class DspNativeAbiTests
         Assert.Equal(72, (int)Marshal.OffsetOf<DspUsoRuntimeInfoNative>(nameof(DspUsoRuntimeInfoNative.AdcClockHz)));
         Assert.Equal(32, (int)Marshal.OffsetOf<DspSpSearchStatusNative>(nameof(DspSpSearchStatusNative.NominalPeriodSec)));
         Assert.Equal(96, (int)Marshal.OffsetOf<DspSpSearchStatusNative>(nameof(DspSpSearchStatusNative.LastRejectReason)));
+        Assert.Equal(100, (int)Marshal.OffsetOf<DspSpSearchStatusNative>(nameof(DspSpSearchStatusNative.ChannelPhaseDegX10)));
 
         Assert.Equal(4, (int)Marshal.OffsetOf<DspConfigNative>(nameof(DspConfigNative.PortOrPath)));
         Assert.Equal(264, (int)Marshal.OffsetOf<DspConfigNative>(nameof(DspConfigNative.UsoBitMode)));

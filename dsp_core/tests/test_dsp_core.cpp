@@ -1045,6 +1045,7 @@ void test_sp_accum_weak_real_ads1282_lock_and_zero_noise_fp() {
     static_assert(sizeof(DspSpSearchStatus) == 104, "DspSpSearchStatus ABI size mismatch");
     static_assert(offsetof(DspSpSearchStatus, nominal_period_sec) == 32, "DspSpSearchStatus offset mismatch");
     static_assert(offsetof(DspSpSearchStatus, last_reject_reason) == 96, "DspSpSearchStatus offset mismatch");
+    static_assert(offsetof(DspSpSearchStatus, channel_phase_deg_x10) == 100, "DspSpSearchStatus offset mismatch");
 
     auto load_i32 = [](const char* path) {
         std::ifstream in(path, std::ios::binary);
@@ -1353,6 +1354,254 @@ void test_sp_accum_weak_synthetic_drift_cancel_and_recovery() {
                 decoded_frames);
 }
 
+/* Helper: apply exact constant phase shift +phi_rad across all positive frequencies via radix-2 FFT */
+std::vector<double> apply_constant_phase_shift_fft(const std::vector<double>& x, double phi_rad) {
+    constexpr double kPi = 3.14159265358979323846;
+    size_t nfft = 1;
+    while (nfft < x.size() * 2) nfft <<= 1;
+
+    std::vector<double> re(nfft, 0.0);
+    std::vector<double> im(nfft, 0.0);
+    std::copy(x.begin(), x.end(), re.begin());
+
+    auto fft = [&](bool inv) {
+        for (size_t i = 1, j = 0; i < nfft; ++i) {
+            size_t bit = nfft >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) {
+                std::swap(re[i], re[j]);
+                std::swap(im[i], im[j]);
+            }
+        }
+        for (size_t len = 2; len <= nfft; len <<= 1) {
+            const double ang = (inv ? 2.0 : -2.0) * kPi / static_cast<double>(len);
+            const double wr0 = std::cos(ang);
+            const double wi0 = std::sin(ang);
+            const size_t half = len >> 1;
+            for (size_t i = 0; i < nfft; i += len) {
+                double wr = 1.0, wi = 0.0;
+                for (size_t j = 0; j < half; ++j) {
+                    const size_t u = i + j, v = u + half;
+                    const double vr = re[v] * wr - im[v] * wi;
+                    const double vi = re[v] * wi + im[v] * wr;
+                    re[v] = re[u] - vr;
+                    im[v] = im[u] - vi;
+                    re[u] += vr;
+                    im[u] += vi;
+                    const double nwr = wr * wr0 - wi * wi0;
+                    const double nwi = wr * wi0 + wi * wr0;
+                    wr = nwr;
+                    wi = nwi;
+                }
+            }
+        }
+        if (inv) {
+            const double inv_n = 1.0 / static_cast<double>(nfft);
+            for (size_t i = 0; i < nfft; ++i) {
+                re[i] *= inv_n;
+                im[i] *= inv_n;
+            }
+        }
+    };
+
+    fft(false);
+    const double c = std::cos(phi_rad);
+    const double s = std::sin(phi_rad);
+    const size_t half = nfft >> 1;
+    for (size_t k = 1; k < half; ++k) {
+        const double r = re[k], m = im[k];
+        re[k] = r * c - m * s;
+        im[k] = r * s + m * c;
+    }
+    for (size_t k = half + 1; k < nfft; ++k) {
+        const double r = re[k], m = im[k];
+        re[k] = r * c + m * s;
+        im[k] = -r * s + m * c;
+    }
+    fft(true);
+    return std::vector<double>(re.begin(), re.begin() + static_cast<std::ptrdiff_t>(x.size()));
+}
+
+/* Test 19: Quadrature I/Q template orthogonality, arbitrary channel phase (+90/-90/+45/-135 deg) SP lock & 100% RM(1,4) decode */
+void test_iq_correlator_arbitrary_phase_and_decoding() {
+    constexpr double kPi = 3.14159265358979323846;
+
+    /* 19a. Verify exact orthogonality, zero-mean Q, and energy matching for both codebooks */
+    dsp::SoftCorrelator corr;
+    for (int ncod = 0; ncod <= 1; ++ncod) {
+        corr.set_codebook(ncod);
+        const auto& si = corr.sync_template();
+        const auto& sq = corr.sync_template_q();
+        double mean_i = 0.0, mean_q = 0.0, en_i = 0.0, en_q = 0.0, dot = 0.0;
+        for (size_t i = 0; i < si.size(); ++i) {
+            mean_i += si[i];
+            mean_q += sq[i];
+            en_i   += si[i] * si[i];
+            en_q   += sq[i] * sq[i];
+        }
+        mean_i /= static_cast<double>(si.size());
+        mean_q /= static_cast<double>(sq.size());
+        for (size_t i = 0; i < si.size(); ++i) dot += (si[i] - mean_i) * sq[i];
+        CHECK(std::fabs(mean_q) < 1e-10);
+        CHECK(std::fabs(dot) < 1e-7);
+        CHECK(std::fabs(en_q - en_i) < 1e-6);
+
+        for (int c = 0; c < DSP_RM14_CODES; ++c) {
+            const auto& vi = corr.vec_template(c);
+            const auto& vq = corr.vec_template_q(c);
+            double mvq = 0.0, evi = 0.0, evq = 0.0, vdot = 0.0;
+            for (size_t i = 0; i < vi.size(); ++i) {
+                mvq  += vq[i];
+                evi  += vi[i] * vi[i];
+                evq  += vq[i] * vq[i];
+                vdot += vi[i] * vq[i];
+            }
+            CHECK(std::fabs(mvq) < 1e-10);
+            CHECK(std::fabs(vdot) < 1e-7);
+            CHECK(std::fabs(evq - evi) < 1e-6);
+        }
+    }
+
+    /* 19b. End-to-end Format #13 decoding under arbitrary channel phase shifts including +/-90 deg */
+    const double fs = 400.0;
+    const double carrier = 16.0;
+    const double step_h = dsp::compute_nominal_step_h(fs, carrier, DSP_SRC_LEGACY_SERIAL);
+
+    std::vector<uint8_t> phys_codes(37);
+    std::vector<uint8_t> expected_logical;
+    for (int i = 0; i < 37; ++i) {
+        if (i == 1 || i == 11 || i == 21 || i == 30) {
+            phys_codes[i] = 255; /* Repeater pause slots */
+        } else {
+            const uint8_t code5 = static_cast<uint8_t>(expected_logical.size() % 32);
+            phys_codes[i] = code5;
+            expected_logical.push_back(code5);
+        }
+    }
+    CHECK(expected_logical.size() == 33);
+
+    const std::vector<std::vector<uint8_t>> tx_frames(1, phys_codes);
+    const auto base_sig = synthesize_frames(0, +1, tx_frames, step_h, 1000.0, 0.0, 400);
+
+    const double test_angles_deg[] = { 90.0, -90.0, 45.0, -135.0 };
+    for (double deg : test_angles_deg) {
+        const auto rotated = apply_constant_phase_shift_fft(base_sig, deg * (kPi / 180.0));
+
+        std::vector<DspFrameData> frames;
+        DspCallbacks cb{};
+        cb.user_data = &frames;
+        cb.on_frame = [](const DspFrameData* f, void* u) {
+            static_cast<std::vector<DspFrameData>*>(u)->push_back(*f);
+        };
+
+        DspConfig cfg{};
+        dsp_config_default(&cfg);
+        cfg.format_id         = DSP_FMT_STD_RETR;
+        cfg.carrier_freq_hz   = carrier;
+        cfg.sample_rate_hz    = fs;
+        cfg.ncod              = 0;
+        cfg.dcp_threshold     = 55;
+        cfg.corrector_enabled = 0;
+        cfg.enable_step_track = 0;
+
+        DspEngine* eng = dsp_create(&cfg, &cb);
+        CHECK(eng != nullptr);
+        CHECK(dsp_set_pc_filter_mode(eng, -1) == DSP_OK);
+
+        for (size_t i = 0; i < rotated.size(); i += 200) {
+            CHECK(dsp_push_samples(
+                      eng,
+                      rotated.data() + i,
+                      static_cast<int32_t>(std::min<size_t>(200, rotated.size() - i)),
+                      0) == DSP_OK);
+        }
+
+        CHECK(frames.size() == 1);
+        CHECK(frames[0].sync_corr_pct >= 88);
+        CHECK(frames[0].vector_count == 37);
+        for (int v = 0; v < 37; ++v) {
+            if (phys_codes[v] == 255) continue;
+            CHECK(frames[0].vectors_5bit[v] == phys_codes[v]);
+            CHECK(frames[0].reliabilities[v] >= 80);
+        }
+
+        DspSpSearchStatus st{};
+        CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+        const double est_deg = static_cast<double>(st.channel_phase_deg_x10) / 10.0;
+        double err_deg = est_deg - deg;
+        while (err_deg >  180.0) err_deg -= 360.0;
+        while (err_deg < -180.0) err_deg += 360.0;
+        CHECK(std::fabs(err_deg) <= 8.0);
+
+        int32_t prof[53]{};
+        CHECK(dsp_get_locked_profile(eng, prof, 53) == 53);
+        CHECK(std::abs(prof[26]) >= 88);
+        CHECK(std::abs(prof[22] - prof[30]) <= 12);
+
+        dsp_destroy(eng);
+    }
+
+    ++g_tests_passed;
+    std::printf("[PASS] test_iq_correlator_arbitrary_phase_and_decoding (+90/-90/+45/-135 deg: 33/33 RM(1,4) exact + phase within 8 deg)\n");
+}
+
+/* Test 20: Real ADS1282 500 Hz low-power air-coupled recording (~-87 deg phase shift) coherent I/Q lock */
+void test_recorded_ads1282_500hz_lowpwr_iq_lock() {
+    std::ifstream in(DSP_TEST_FIXTURES "/ads1282_500hz_f13_16hz_lowpwr.i32", std::ios::binary);
+    CHECK(in.good());
+    std::vector<double> raw;
+    int32_t s = 0;
+    while (in.read(reinterpret_cast<char*>(&s), sizeof(s))) {
+        raw.push_back(static_cast<double>(s));
+    }
+    CHECK(raw.size() > 80000);
+
+    DspConfig cfg{};
+    dsp_config_default(&cfg);
+    cfg.format_id         = DSP_FMT_STD_RETR;
+    cfg.carrier_freq_hz   = 16.0;
+    cfg.sample_rate_hz    = 500.0;
+    cfg.ncod              = 0;
+    cfg.dcp_threshold     = 55;
+    cfg.corrector_enabled = 1;
+    cfg.enable_step_track = 1;
+
+    DspEngine* eng = dsp_create(&cfg, nullptr);
+    CHECK(eng != nullptr);
+    CHECK(dsp_set_pc_filter_mode(eng, 1) == DSP_OK);
+
+    for (size_t i = 0; i < raw.size(); i += 250) {
+        CHECK(dsp_push_samples(
+                  eng,
+                  raw.data() + i,
+                  static_cast<int32_t>(std::min<size_t>(250, raw.size() - i)),
+                  0) == DSP_OK);
+    }
+
+    DspSpSearchStatus st{};
+    CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+    CHECK(st.state == DSP_SP_TRACKING);
+    CHECK(st.active_branch == DSP_SP_BRANCH_ACCUM);
+    CHECK(st.profile_cosine >= 0.92);
+    CHECK(std::fabs(st.estimated_period_sec - 40.3064) < 0.015);
+    const double phi_deg = static_cast<double>(st.channel_phase_deg_x10) / 10.0;
+    CHECK(phi_deg >= -105.0 && phi_deg <= -70.0);
+
+    double acc_prof[53]{};
+    CHECK(dsp_get_accum_profile(eng, acc_prof, 53) == 53);
+    CHECK(std::fabs(acc_prof[26]) >= 0.30);
+
+    int32_t live_pct = 0, locked_pct = 0, locks = 0;
+    dsp_get_sync_corr_trace(eng, nullptr, 0, &live_pct, &locked_pct, &locks);
+    CHECK(locks >= 1);
+
+    dsp_destroy(eng);
+    ++g_tests_passed;
+    std::printf("[PASS] test_recorded_ads1282_500hz_lowpwr_iq_lock (T=%.4fs, phi=%.1f deg, cos=%.3f, Z=%.2f, peak=%.3f, locks=%d)\n",
+                st.estimated_period_sec, phi_deg, st.profile_cosine, st.profile_z_score, std::fabs(acc_prof[26]), locks);
+}
+
 } // namespace
 
 int main() {
@@ -1375,6 +1624,8 @@ int main() {
     test_recorded_ads1282_500hz_format13_16hz();
     test_sp_accum_weak_real_ads1282_lock_and_zero_noise_fp();
     test_sp_accum_weak_synthetic_drift_cancel_and_recovery();
+    test_iq_correlator_arbitrary_phase_and_decoding();
+    test_recorded_ads1282_500hz_lowpwr_iq_lock();
     std::printf("=== ALL %d TESTS PASSED ===\n", g_tests_passed);
     return 0;
 }

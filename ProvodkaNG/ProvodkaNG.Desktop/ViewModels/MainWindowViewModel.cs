@@ -1717,9 +1717,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ? $" • +{st.VerifyHits}/-{st.VerifyMisses}"
             : string.Empty;
 
-        string polPart = st.Polarity != 0 && st.State != DspSpSearchState.Search
-            ? (st.Polarity > 0 ? " • пол. +" : " • пол. −")
-            : string.Empty;
+        string polPart = string.Empty;
+        if (st.Polarity != 0 && st.State != DspSpSearchState.Search)
+        {
+            polPart = st.Polarity > 0 ? " • пол. +" : " • пол. −";
+            if (Math.Abs(st.ChannelPhaseDeg) >= 0.5)
+            {
+                polPart += string.Create(CultureInfo.InvariantCulture, $" (φ {st.ChannelPhaseDeg:+0;-0;0}°)");
+            }
+        }
 
         return baseSpan + verifyPart + polPart;
     }

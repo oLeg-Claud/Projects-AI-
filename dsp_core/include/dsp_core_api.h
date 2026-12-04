@@ -431,7 +431,7 @@ typedef struct DspSpSearchStatus {
     double  competitor_ratio;       /* Best / second-best independent hypothesis ratio */
     double  accum_mean_peak;        /* Mean signed correlation peak |A_N(0)| in [0..1] */
     int32_t last_reject_reason;     /* DspSpRejectReason */
-    int32_t reserved;               /* Explicit 8-byte alignment padding */
+    int32_t channel_phase_deg_x10;  /* Estimated channel phase phi in 0.1 deg (-1800..+1800), 0 when undecided */
 } DspSpSearchStatus;
 
 /** Copy current SP search/tracking diagnostics snapshot. */

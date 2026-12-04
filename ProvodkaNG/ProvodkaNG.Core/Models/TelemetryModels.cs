@@ -367,7 +367,8 @@ public sealed record SpSearchStatusSnapshot(
     double ProfileCosine,
     double CompetitorRatio,
     double AccumMeanPeak,
-    DspSpRejectReason LastRejectReason)
+    DspSpRejectReason LastRejectReason,
+    double ChannelPhaseDeg = 0.0)
 {
     public bool IsLocked => State is DspSpSearchState.Tracking or DspSpSearchState.Recovery;
     public bool HasActiveHypothesis => State != DspSpSearchState.Search;
@@ -389,6 +390,7 @@ public sealed record SpSearchStatusSnapshot(
         n.ProfileCosine,
         n.CompetitorRatio,
         n.AccumMeanPeak,
-        n.LastRejectReason);
+        n.LastRejectReason,
+        n.ChannelPhaseDegX10 / 10.0);
 }
 

@@ -373,5 +373,5 @@ public struct DspSpSearchStatusNative
     public double CompetitorRatio;
     public double AccumMeanPeak;
     public DspSpRejectReason LastRejectReason;
-    public int Reserved;
+    public int ChannelPhaseDegX10;
 }

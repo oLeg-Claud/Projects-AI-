@@ -39,6 +39,7 @@ public:
         bool    ready{false};
         double  sp_input_sample{0.0}; /* Exact SP start in engine input-sample coordinates */
         int32_t polarity{1};          /* Confirmed polarity (+1 or -1) */
+        double  phase_rad{0.0};       /* Confirmed channel phase atan2(Q, I) in (-pi, +pi] */
         int32_t reliability_pct{0};   /* Accumulated peak % (for telemetry/display) */
         bool    has_profile{false};
         std::array<int32_t, kProfilePts53> profile_pct{};
@@ -79,7 +80,7 @@ public:
 
     /**
      * Feed a block of filtered input samples (already passed through PC/custom FIR filter).
-     * Advances the fixed-nominal-scale correlation history and runs search / verification / tracking.
+     * Advances the fixed-nominal-scale I/Q correlation history and runs search / verification / tracking.
      * `enable_step_track`: whether confirmed period updates may suggest step_h adjustments.
      */
     void push_filtered(
@@ -92,11 +93,12 @@ public:
 
     /**
      * Notify SpAccumulator that the Fast SP branch locked onto a strong SP (>= dcp_threshold)
-     * at exact input-sample coordinate `sp_input_sample`.
+     * at exact input-sample coordinate `sp_input_sample` with channel phase `phase_rad`.
      */
     void report_fast_lock(
         double sp_input_sample,
         int32_t polarity,
+        double phase_rad,
         int32_t reliability_pct,
         bool enable_step_track,
         PeriodAdjustment& out_period_adj
@@ -115,7 +117,7 @@ public:
     /** Populate public C ABI diagnostics snapshot (SP_SEARCH_SPEC §12). */
     void get_status(DspSpSearchStatus& out_status) const;
 
-    /** Copy latest accumulated signed profile A_N(u) over [-26..+26] (53 doubles). Returns 0 or 53. */
+    /** Copy latest accumulated signed de-rotated profile A_N(u) over [-26..+26] (53 doubles). Returns 0 or 53. */
     int32_t get_accum_profile(double* out_profile, int32_t capacity) const;
 
     const SpTimingSpec& timing_spec() const { return spec_; }
@@ -137,6 +139,7 @@ private:
 
     void ensure_reference_profile();
     void clear_runtime_state(bool clear_exclusions, DspSpRejectReason reason);
+    void set_candidate_phase(double phase_rad);
     void advance_correlation_history();
     void run_period_sweep(int64_t latest_mf_pt);
     void step_verifying(int64_t latest_mf_pt, bool enable_step_track, PeriodAdjustment& out_adj);
@@ -150,8 +153,20 @@ private:
     );
     bool is_excluded(int64_t tau_abs_pt, double period_sec, int64_t latest_pt) const;
     double local_bg_rms(int64_t exclude_center_pt) const;
-    void extract_profile_53_at(int64_t center_pt, std::array<double, kProfilePts53>& out_prof) const;
-    void populate_assisted_lock(int64_t sp_pt, int32_t polarity, double mean_peak_abs);
+    void eval_rot_sub_profile(
+        size_t local_center,
+        double phase_cos,
+        double phase_sin,
+        std::vector<double>& out_prof
+    ) const;
+    void extract_profile_53_at(
+        int64_t center_pt,
+        double phase_cos,
+        double phase_sin,
+        int32_t display_polarity,
+        std::array<double, kProfilePts53>& out_prof
+    ) const;
+    void populate_assisted_lock(int64_t sp_pt, int32_t polarity, double phase_rad, double mean_peak_abs);
 
     /* Configuration & cached reference profile key */
     double  sample_rate_hz_{250.0};
@@ -180,15 +195,17 @@ private:
     double  dt_pt_sec_{0.0};
     int32_t frame_pts_nom_{0};
 
-    /* Fixed-nominal-scale frontend resampler & unrounded correlation history */
+    /* Fixed-nominal-scale frontend resampler & unrounded I/Q correlation history */
     VirtualGridResampler nominal_resampler_;
     SoftCorrelator       correlator_;
     std::vector<double>  nom_virt_buf_;
     int64_t              nom_virt_base_{0};
     int64_t              next_eval_virt_{0};
 
-    std::vector<double>  corr_hist_; /* Unrounded C[pt] at kEvalStep nominal virtual samples */
-    std::vector<double>  mf_hist_;   /* Precomputed 1D matched filter mf[pt] = dot(C, ref_sub)/ref_norm */
+    std::vector<double>  corr_i_hist_; /* Unrounded C_I[pt] at kEvalStep nominal virtual samples */
+    std::vector<double>  corr_q_hist_; /* Unrounded C_Q[pt] (+90 deg Hilbert) at kEvalStep nominal virtual samples */
+    std::vector<double>  mf_i_hist_;   /* Matched filter on C_I against ref_sub / ref_norm */
+    std::vector<double>  mf_q_hist_;   /* Matched filter on C_Q against ref_sub / ref_norm */
     int64_t              hist_base_pt_{0};
     int64_t              last_sweep_pt_{0};
     int64_t              total_input_samples_{0};
@@ -201,6 +218,9 @@ private:
     int64_t cand_tau_abs_pt_{0};
     double  cand_period_sec_{0.0};
     int32_t cand_polarity_{0};
+    double  cand_phase_rad_{0.0};
+    double  cand_phase_cos_{1.0};
+    double  cand_phase_sin_{0.0};
     int32_t cand_span_frames_{0};
     int64_t forecast_center_pt_{0};
     int64_t last_confirmed_pt_{-1};

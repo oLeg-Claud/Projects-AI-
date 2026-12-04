@@ -1164,7 +1164,8 @@ public sealed class MainWindowViewModelTests
             ProfileCosine = 0.96,
             CompetitorRatio = 2.3,
             AccumMeanPeak = 0.28,
-            LastRejectReason = DspSpRejectReason.SignalLost
+            LastRejectReason = DspSpRejectReason.SignalLost,
+            ChannelPhaseDegX10 = -875
         };
 
         SpSearchStatusSnapshot snap = SpSearchStatusSnapshot.FromNative(in native);
@@ -1179,6 +1180,7 @@ public sealed class MainWindowViewModelTests
         Assert.True(snap.HasActiveHypothesis);
         Assert.Equal(40.306, snap.EstimatedPeriodSec, precision: 6);
         Assert.Equal(DspSpRejectReason.SignalLost, snap.LastRejectReason);
+        Assert.Equal(-87.5, snap.ChannelPhaseDeg, precision: 3);
     }
 
     [Fact]
@@ -1214,6 +1216,8 @@ public sealed class MainWindowViewModelTests
             DspSpRejectReason.SignalLost);
 
         Assert.Equal("6 / 8 кадр. • пол. −", MainWindowViewModel.FormatSpHistorySummary(recovery));
+        var rotated = recovery with { Polarity = 1, ChannelPhaseDeg = -87.0 };
+        Assert.Equal("6 / 8 кадр. • пол. + (φ -87°)", MainWindowViewModel.FormatSpHistorySummary(rotated));
         Assert.Equal("40.306 с (+44 ppm) [заморожен]", MainWindowViewModel.FormatSpPeriodSummary(recovery));
         string quality = MainWindowViewModel.FormatSpQualitySummary(recovery);
         Assert.Equal("Z: 8.1 • Форма: 0.98 • Отрыв: 2.4×", quality);

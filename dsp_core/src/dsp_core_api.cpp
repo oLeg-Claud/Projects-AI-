@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <memory>
@@ -75,6 +76,9 @@ struct DspEngine {
     State    state{State::SearchingSync};
     int32_t  frame_number{0};
     int32_t  frame_phase{1};
+    double   frame_phase_rad{0.0};
+    double   frame_phase_cos{1.0};
+    double   frame_phase_sin{0.0};
     int32_t  phys_vec_cursor{0};
     int32_t  total_phys_vecs{39};
     size_t   next_vec_pos{0};
@@ -116,7 +120,10 @@ struct DspEngine {
 
     std::vector<double> trace_input;
     int64_t trace_base{0}, pending_peak{-1};
-    double peak_step{1};
+    double  peak_step{1};
+    double  pending_peak_cos{1.0};
+    double  pending_peak_sin{0.0};
+    int32_t pending_peak_pol{1};
     std::vector<int32_t> locked_profile;
 
     void update_sync_trace_locked() {
@@ -125,13 +132,26 @@ struct DspEngine {
             locked_profile.resize(53);
             for (int i = -26; i <= 26; ++i) {
                 auto offset = pending_peak + std::llround(i / peak_step) - trace_base;
-                locked_profile[i + 26] = offset < 0 ? 0 : correlator.correlate_sync_at(trace_input.data() + offset);
+                if (offset < 0) {
+                    locked_profile[i + 26] = 0;
+                } else {
+                    const double proj = correlator.correlate_sync_phase_at(
+                        trace_input.data() + offset,
+                        pending_peak_cos,
+                        pending_peak_sin
+                    );
+                    locked_profile[i + 26] = std::clamp<int32_t>(
+                        static_cast<int32_t>(std::lround(static_cast<double>(pending_peak_pol) * proj * 100.0)),
+                        -100,
+                        100
+                    );
+                }
             }
             pending_peak = -1;
         }
         while (sync_trace_next_abs <= max_valid_abs) {
             const size_t offset = static_cast<size_t>(sync_trace_next_abs - trace_base);
-            const int32_t pct = correlator.correlate_sync_at(trace_input.data() + offset);
+            const int32_t pct = correlator.correlate_sync_iq_signed_pct_at(trace_input.data() + offset);
             live_sync_corr_pct = pct;
             if (std::abs(pct) >= std::abs(sync_bucket_peak)) {
                 sync_bucket_peak = pct;
@@ -195,12 +215,19 @@ struct DspEngine {
         configure_sp_accum_locked(reset_reason);
         virtual_buf.clear();
         state                  = State::SearchingSync;
+        frame_phase            = 1;
+        frame_phase_rad        = 0.0;
+        frame_phase_cos        = 1.0;
+        frame_phase_sin        = 0.0;
         phys_vec_cursor        = 0;
         next_vec_pos           = 0;
         total_virtual_consumed = 0;
         total_input_samples    = 0;
         last_sync_abs_pos      = -1;
         trace_input.clear(); locked_profile.clear(); trace_base = 0; pending_peak = -1;
+        pending_peak_cos       = 1.0;
+        pending_peak_sin       = 0.0;
+        pending_peak_pol       = 1;
         sync_trace_head = sync_trace_count = 0;
         sync_trace_next_abs    = 0;
         sync_bucket_evals      = 0;
@@ -239,11 +266,16 @@ struct DspEngine {
                     if (approx_idx >= -16 && approx_idx <= max_idx + 16) {
                         const int64_t r_lo = std::max<int64_t>(0, approx_idx - 10);
                         const int64_t r_hi = std::min<int64_t>(max_idx, approx_idx + 10);
+                        const double c_phi = std::cos(assisted.phase_rad);
+                        const double s_phi = std::sin(assisted.phase_rad);
                         int64_t best_idx = std::clamp<int64_t>(approx_idx, 0, max_idx);
                         double  best_signed_c = -1e9;
                         for (int64_t idx = r_lo; idx <= r_hi; ++idx) {
-                            const double c = static_cast<double>(assisted.polarity) *
-                                             correlator.correlate_sync_raw_at(virtual_buf.data() + idx);
+                            const double c = correlator.correlate_sync_phase_at(
+                                virtual_buf.data() + idx,
+                                c_phi,
+                                s_phi
+                            );
                             if (c > best_signed_c) {
                                 best_signed_c = c;
                                 best_idx = idx;
@@ -254,6 +286,9 @@ struct DspEngine {
                         last_sync_abs_pos = abs_sync;
                         frame_number++;
                         frame_phase               = assisted.polarity;
+                        frame_phase_rad           = assisted.phase_rad;
+                        frame_phase_cos           = c_phi;
+                        frame_phase_sin           = s_phi;
                         phys_vec_cursor           = 0;
                         last_locked_sync_corr_pct = assisted.reliability_pct;
                         sync_lock_count++;
@@ -262,8 +297,11 @@ struct DspEngine {
                             locked_profile.assign(assisted.profile_pct.begin(), assisted.profile_pct.end());
                             pending_peak = -1;
                         } else {
-                            pending_peak = abs_sync;
-                            peak_step    = resampler.step_h();
+                            pending_peak     = abs_sync;
+                            peak_step        = resampler.step_h();
+                            pending_peak_cos = c_phi;
+                            pending_peak_sin = s_phi;
+                            pending_peak_pol = assisted.polarity;
                         }
 
                         {
@@ -344,6 +382,7 @@ struct DspEngine {
                     sp_accum.report_fast_lock(
                         sp_in_sample,
                         sync_res.phase_polarity,
+                        sync_res.phase_rad,
                         sync_res.reliability_pct,
                         cfg.enable_step_track != 0,
                         fast_adj
@@ -356,12 +395,19 @@ struct DspEngine {
                         );
                     }
 
-                    pending_peak = abs_sync;
-                    peak_step = resampler.step_h();
+                    frame_phase      = sync_res.phase_polarity;
+                    frame_phase_rad  = sync_res.phase_rad;
+                    frame_phase_cos  = std::cos(sync_res.phase_rad);
+                    frame_phase_sin  = std::sin(sync_res.phase_rad);
+
+                    pending_peak     = abs_sync;
+                    peak_step        = resampler.step_h();
+                    pending_peak_cos = frame_phase_cos;
+                    pending_peak_sin = frame_phase_sin;
+                    pending_peak_pol = frame_phase;
                     last_sync_abs_pos = abs_sync;
 
                     frame_number++;
-                    frame_phase     = sync_res.phase_polarity;
                     phys_vec_cursor = 0;
                     last_locked_sync_corr_pct = sync_res.reliability_pct;
                     sync_lock_count++;
@@ -416,10 +462,11 @@ struct DspEngine {
                                                      : 0;
                         const int32_t eff_ig = static_cast<int32_t>(next_vec_pos - win_start);
 
-                        const auto vres = correlator.decode_vector(
+                        const auto vres = correlator.decode_vector_iq(
                             virtual_buf.data() + win_start,
                             eff_ig,
-                            frame_phase
+                            frame_phase_cos,
+                            frame_phase_sin
                         );
                         const double lat_ms = std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - t0

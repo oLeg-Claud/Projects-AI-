@@ -8,6 +8,8 @@ namespace dsp {
 
 namespace {
 
+constexpr double  kPiSp                 = 3.14159265358979323846;
+
 constexpr double  kCandZThresh          = 5.5;
 constexpr double  kCandCosThresh        = 0.72;
 constexpr double  kCandCompetitorThresh = 1.25;
@@ -30,6 +32,16 @@ constexpr size_t  kMaxFitObs            = 8;
 constexpr double  kPeriodAlpha          = 0.25;
 constexpr double  kPeriodDeadbandSec    = 0.0005; /* 0.5 ms */
 constexpr double  kPeriodMaxStepFrac    = 0.10;   /* <= 10% of DeltaT_max per single update */
+
+/* Gentle slow phase-drift tracking inside confirmed DSP_SP_TRACKING */
+constexpr double  kTrackPhaseBlend      = 0.15;
+constexpr double  kTrackPhaseMaxStepRad = 25.0 * (kPiSp / 180.0);
+
+double wrap_phase_rad(double phi) {
+    while (phi <= -kPiSp) phi += 2.0 * kPiSp;
+    while (phi >   kPiSp) phi -= 2.0 * kPiSp;
+    return phi;
+}
 
 } // namespace
 
@@ -105,13 +117,22 @@ void SpAccumulator::ensure_reference_profile() {
     ref_dirty_       = false;
 }
 
+void SpAccumulator::set_candidate_phase(double phase_rad) {
+    cand_phase_rad_ = wrap_phase_rad(phase_rad);
+    cand_phase_cos_ = std::cos(cand_phase_rad_);
+    cand_phase_sin_ = std::sin(cand_phase_rad_);
+    cand_polarity_  = (cand_phase_cos_ >= -1e-9) ? 1 : -1;
+}
+
 void SpAccumulator::clear_runtime_state(bool clear_exclusions, DspSpRejectReason reason) {
     nominal_resampler_.reset(nominal_step_h_, spec_.frame_virtual_samples);
     nom_virt_buf_.clear();
     nom_virt_base_       = 0;
     next_eval_virt_      = 0;
-    corr_hist_.clear();
-    mf_hist_.clear();
+    corr_i_hist_.clear();
+    corr_q_hist_.clear();
+    mf_i_hist_.clear();
+    mf_q_hist_.clear();
     hist_base_pt_        = 0;
     last_sweep_pt_       = 0;
     total_input_samples_ = 0;
@@ -123,6 +144,9 @@ void SpAccumulator::clear_runtime_state(bool clear_exclusions, DspSpRejectReason
     cand_tau_abs_pt_    = 0;
     cand_period_sec_    = spec_.t0_sec;
     cand_polarity_      = 0;
+    cand_phase_rad_     = 0.0;
+    cand_phase_cos_     = 1.0;
+    cand_phase_sin_     = 0.0;
     cand_span_frames_   = 0;
     forecast_center_pt_ = 0;
     last_confirmed_pt_  = -1;
@@ -158,7 +182,7 @@ void SpAccumulator::reset_history(DspSpRejectReason reason) {
 }
 
 void SpAccumulator::cancel_sync() {
-    const int64_t latest_pt = hist_base_pt_ + static_cast<int64_t>(corr_hist_.size());
+    const int64_t latest_pt = hist_base_pt_ + static_cast<int64_t>(corr_i_hist_.size());
     if (state_ == DSP_SP_CANDIDATE || state_ == DSP_SP_VERIFYING ||
         state_ == DSP_SP_TRACKING  || state_ == DSP_SP_RECOVERY) {
         const double active_period = (state_ == DSP_SP_TRACKING || state_ == DSP_SP_RECOVERY)
@@ -184,6 +208,9 @@ void SpAccumulator::cancel_sync() {
     active_branch_         = DSP_SP_BRANCH_NONE;
     last_reject_reason_    = DSP_SP_REJECT_MANUAL_CANCEL;
     cand_polarity_         = 0;
+    cand_phase_rad_        = 0.0;
+    cand_phase_cos_        = 1.0;
+    cand_phase_sin_        = 0.0;
     verify_hits_           = 0;
     verify_misses_         = 0;
     verify_trials_         = 0;
@@ -220,19 +247,26 @@ void SpAccumulator::advance_correlation_history() {
 
     while (next_eval_virt_ <= max_valid_virt) {
         const size_t offset = static_cast<size_t>(next_eval_virt_ - nom_virt_base_);
-        const double c = correlator_.correlate_sync_raw_at(nom_virt_buf_.data() + offset);
-        corr_hist_.push_back(c);
-        mf_hist_.push_back(0.0);
+        const SyncIqResult iq = correlator_.correlate_sync_iq_at(nom_virt_buf_.data() + offset);
+        corr_i_hist_.push_back(iq.i);
+        corr_q_hist_.push_back(iq.q);
+        mf_i_hist_.push_back(0.0);
+        mf_q_hist_.push_back(0.0);
 
-        /* Compute 1D matched filter for the newly matured center index (idx = back - hw_pts_) */
-        const int32_t n = static_cast<int32_t>(corr_hist_.size());
+        /* Compute I & Q matched filters for the newly matured center index (idx = back - hw_pts_) */
+        const int32_t n = static_cast<int32_t>(corr_i_hist_.size());
         if (n >= 2 * hw_pts_ + 1) {
             const int32_t center = n - 1 - hw_pts_;
-            double dot = 0.0;
+            double dot_i = 0.0;
+            double dot_q = 0.0;
             for (int32_t k = -hw_pts_; k <= hw_pts_; ++k) {
-                dot += corr_hist_[static_cast<size_t>(center + k)] * ref_sub_[static_cast<size_t>(k + hw_pts_)];
+                const double r = ref_sub_[static_cast<size_t>(k + hw_pts_)];
+                const size_t idx = static_cast<size_t>(center + k);
+                dot_i += corr_i_hist_[idx] * r;
+                dot_q += corr_q_hist_[idx] * r;
             }
-            mf_hist_[static_cast<size_t>(center)] = dot / ref_norm_;
+            mf_i_hist_[static_cast<size_t>(center)] = dot_i / ref_norm_;
+            mf_q_hist_[static_cast<size_t>(center)] = dot_q / ref_norm_;
         }
 
         next_eval_virt_ += kEvalStep;
@@ -245,20 +279,25 @@ void SpAccumulator::advance_correlation_history() {
         nom_virt_base_ += trim_virt;
     }
 
-    /* Cap rolling correlation history to kMaxAccumFrames + margin */
+    /* Cap rolling I/Q correlation history to kMaxAccumFrames + margin */
     const size_t max_pts = static_cast<size_t>((kMaxAccumFrames + 1) * frame_pts_nom_ + 4 * hw_pts_);
-    if (corr_hist_.size() > max_pts + 1024) {
-        const size_t drop = corr_hist_.size() - max_pts;
-        corr_hist_.erase(corr_hist_.begin(), corr_hist_.begin() + static_cast<std::ptrdiff_t>(drop));
-        mf_hist_.erase(mf_hist_.begin(), mf_hist_.begin() + static_cast<std::ptrdiff_t>(drop));
+    if (corr_i_hist_.size() > max_pts + 1024) {
+        const size_t drop = corr_i_hist_.size() - max_pts;
+        const auto d = static_cast<std::ptrdiff_t>(drop);
+        corr_i_hist_.erase(corr_i_hist_.begin(), corr_i_hist_.begin() + d);
+        corr_q_hist_.erase(corr_q_hist_.begin(), corr_q_hist_.begin() + d);
+        mf_i_hist_.erase(mf_i_hist_.begin(), mf_i_hist_.begin() + d);
+        mf_q_hist_.erase(mf_q_hist_.begin(), mf_q_hist_.begin() + d);
         hist_base_pt_ += static_cast<int64_t>(drop);
     }
 }
 
 double SpAccumulator::local_bg_rms(int64_t exclude_center_pt) const {
-    const int64_t n = static_cast<int64_t>(mf_hist_.size());
+    const int64_t n = static_cast<int64_t>(mf_i_hist_.size());
     if (n <= 2 * hw_pts_ + 32) return 1.0;
 
+    /* 1D-equivalent background sigma from isotropic I/Q energy:
+     * E[(M_I^2 + M_Q^2) / 2] = sigma_1D^2, halving variance of sigma estimate. */
     const int64_t guard_pts = static_cast<int64_t>(std::max<int32_t>(hw_pts_ * 2, 65 / kEvalStep));
     const int64_t i_end = n - hw_pts_;
     const int64_t i_start = std::max<int64_t>(hw_pts_, i_end - static_cast<int64_t>(2 * frame_pts_nom_));
@@ -267,36 +306,72 @@ double SpAccumulator::local_bg_rms(int64_t exclude_center_pt) const {
     for (int64_t i = i_start; i < i_end; ++i) {
         const int64_t abs_pt = hist_base_pt_ + i;
         if (std::llabs(abs_pt - exclude_center_pt) <= guard_pts) continue;
-        const double v = mf_hist_[static_cast<size_t>(i)];
-        sq += v * v;
+        const double vi = mf_i_hist_[static_cast<size_t>(i)];
+        const double vq = mf_q_hist_[static_cast<size_t>(i)];
+        sq += vi * vi + vq * vq;
         ++cnt;
     }
-    return (cnt > 20) ? std::sqrt(sq / static_cast<double>(cnt)) : 1.0;
+    return (cnt > 20) ? std::sqrt(0.5 * sq / static_cast<double>(cnt)) : 1.0;
 }
 
-void SpAccumulator::extract_profile_53_at(int64_t center_pt, std::array<double, kProfilePts53>& out_prof) const {
-    out_prof.fill(0.0);
-    const int64_t n = static_cast<int64_t>(corr_hist_.size());
-    for (int32_t u = -kProfileHalfVirt; u <= kProfileHalfVirt; ++u) {
-        /* Map virtual-sample offset u onto kEvalStep=2 grid via linear interpolation */
-        const double rel_pt = static_cast<double>(center_pt - hist_base_pt_) + static_cast<double>(u) / static_cast<double>(kEvalStep);
-        const int64_t i0 = static_cast<int64_t>(std::floor(rel_pt));
-        const double a = rel_pt - static_cast<double>(i0);
-        if (i0 >= 0 && i0 + 1 < n) {
-            out_prof[static_cast<size_t>(u + kProfileHalfVirt)] =
-                corr_hist_[static_cast<size_t>(i0)] * (1.0 - a) +
-                corr_hist_[static_cast<size_t>(i0 + 1)] * a;
-        } else if (i0 >= 0 && i0 < n) {
-            out_prof[static_cast<size_t>(u + kProfileHalfVirt)] = corr_hist_[static_cast<size_t>(i0)];
-        }
+void SpAccumulator::eval_rot_sub_profile(
+    size_t local_center,
+    double phase_cos,
+    double phase_sin,
+    std::vector<double>& out_prof
+) const {
+    out_prof.resize(static_cast<size_t>(2 * hw_pts_ + 1));
+    for (int32_t u = -hw_pts_; u <= hw_pts_; ++u) {
+        const size_t idx = static_cast<size_t>(static_cast<int64_t>(local_center) + u);
+        out_prof[static_cast<size_t>(u + hw_pts_)] =
+            phase_cos * corr_i_hist_[idx] + phase_sin * corr_q_hist_[idx];
     }
 }
 
-void SpAccumulator::populate_assisted_lock(int64_t sp_pt, int32_t polarity, double mean_peak_abs) {
+void SpAccumulator::extract_profile_53_at(
+    int64_t center_pt,
+    double phase_cos,
+    double phase_sin,
+    int32_t display_polarity,
+    std::array<double, kProfilePts53>& out_prof
+) const {
+    out_prof.fill(0.0);
+    const int64_t n = static_cast<int64_t>(corr_i_hist_.size());
+    const double pol_sign = (display_polarity < 0) ? -1.0 : 1.0;
+    for (int32_t u = -kProfileHalfVirt; u <= kProfileHalfVirt; ++u) {
+        /* Map virtual-sample offset u onto kEvalStep=2 grid via linear interpolation */
+        const double rel_pt = static_cast<double>(center_pt - hist_base_pt_) +
+                              static_cast<double>(u) / static_cast<double>(kEvalStep);
+        const int64_t i0 = static_cast<int64_t>(std::floor(rel_pt));
+        const double a = rel_pt - static_cast<double>(i0);
+        double ci = 0.0;
+        double cq = 0.0;
+        if (i0 >= 0 && i0 + 1 < n) {
+            const size_t s0 = static_cast<size_t>(i0);
+            ci = corr_i_hist_[s0] * (1.0 - a) + corr_i_hist_[s0 + 1] * a;
+            cq = corr_q_hist_[s0] * (1.0 - a) + corr_q_hist_[s0 + 1] * a;
+        } else if (i0 >= 0 && i0 < n) {
+            const size_t s0 = static_cast<size_t>(i0);
+            ci = corr_i_hist_[s0];
+            cq = corr_q_hist_[s0];
+        }
+        /* De-rotated symmetric profile with signed polarity display convention */
+        out_prof[static_cast<size_t>(u + kProfileHalfVirt)] =
+            pol_sign * (phase_cos * ci + phase_sin * cq);
+    }
+}
+
+void SpAccumulator::populate_assisted_lock(
+    int64_t sp_pt,
+    int32_t polarity,
+    double phase_rad,
+    double mean_peak_abs
+) {
     pending_assisted_lock_ = AssistedLockEvent{};
     pending_assisted_lock_.ready           = true;
     pending_assisted_lock_.sp_input_sample = static_cast<double>(sp_pt * kEvalStep) * nominal_step_h_;
     pending_assisted_lock_.polarity        = (polarity >= 0) ? 1 : -1;
+    pending_assisted_lock_.phase_rad       = wrap_phase_rad(phase_rad);
     pending_assisted_lock_.reliability_pct = std::clamp(
         static_cast<int32_t>(std::llround(std::fabs(mean_peak_abs) * 100.0)),
         15,
@@ -315,7 +390,7 @@ void SpAccumulator::populate_assisted_lock(int64_t sp_pt, int32_t polarity, doub
 }
 
 void SpAccumulator::run_period_sweep(int64_t latest_mf_pt) {
-    const int64_t n_pts = static_cast<int64_t>(mf_hist_.size());
+    const int64_t n_pts = static_cast<int64_t>(mf_i_hist_.size());
     if (n_pts < static_cast<int64_t>(frame_pts_nom_ * (kMinSearchFrames - 1) + 2 * hw_pts_ + 24)) {
         return;
     }
@@ -351,15 +426,17 @@ void SpAccumulator::run_period_sweep(int64_t latest_mf_pt) {
         n_pts - hw_pts_ - 2
     );
 
-    double  best_abs_sum    = -1.0;
-    double  best_signed_sum = 0.0;
-    int64_t best_tau_local  = tau_min;
-    double  best_dt_sec     = 0.0;
-    double  best_bg_rms     = 1.0;
+    double  best_amp_sum   = -1.0;
+    double  best_si        = 0.0;
+    double  best_sq        = 0.0;
+    int64_t best_tau_local = tau_min;
+    double  best_dt_sec    = 0.0;
+    double  best_bg_rms    = 1.0;
 
     /* Track second-best independent hypothesis (separated by > guard_pts) for competitor ratio (§8) */
     std::vector<double> acc_scores(static_cast<size_t>(std::max<int64_t>(1, tau_max_cap - tau_min)), 0.0);
     std::vector<double> best_acc_slice;
+    const double inv_n = 1.0 / static_cast<double>(eff_frames);
 
     for (int32_t g = -half_grid; g <= half_grid; ++g) {
         const double dt_sec = static_cast<double>(g) * grid_step_sec;
@@ -369,45 +446,54 @@ void SpAccumulator::run_period_sweep(int64_t latest_mf_pt) {
         const int64_t max_valid_tau = std::min<int64_t>(tau_max_cap, n_pts - hw_pts_ - 2 - span_pts);
         if (max_valid_tau <= tau_min + 20) continue;
 
-        double  local_best_abs    = -1.0;
-        double  local_best_signed = 0.0;
-        int64_t local_best_tau    = tau_min;
+        double  local_best_amp = -1.0;
+        double  local_best_si  = 0.0;
+        double  local_best_sq  = 0.0;
+        int64_t local_best_tau = tau_min;
 
         for (int64_t tau = tau_min; tau < max_valid_tau; ++tau) {
-            double s = 0.0;
+            double si = 0.0;
+            double sq = 0.0;
             for (int32_t k = 0; k < eff_frames; ++k) {
-                const int64_t idx = tau + static_cast<int64_t>(std::llround(static_cast<double>(k) * T_pts));
-                s += mf_hist_[static_cast<size_t>(idx)];
+                const size_t idx = static_cast<size_t>(
+                    tau + static_cast<int64_t>(std::llround(static_cast<double>(k) * T_pts))
+                );
+                si += mf_i_hist_[idx];
+                sq += mf_q_hist_[idx];
             }
-            s /= static_cast<double>(eff_frames);
-            acc_scores[static_cast<size_t>(tau - tau_min)] = s;
-            const double a = std::fabs(s);
-            if (a > local_best_abs) {
+            si *= inv_n;
+            sq *= inv_n;
+            const double amp = std::hypot(si, sq);
+            acc_scores[static_cast<size_t>(tau - tau_min)] = amp;
+            if (amp > local_best_amp) {
                 if (is_excluded(hist_base_pt_ + tau, cand_period, latest_mf_pt)) {
                     continue;
                 }
-                local_best_abs    = a;
-                local_best_signed = s;
-                local_best_tau    = tau;
+                local_best_amp = amp;
+                local_best_si  = si;
+                local_best_sq  = sq;
+                local_best_tau = tau;
             }
         }
 
-        if (local_best_abs > best_abs_sum) {
-            best_abs_sum    = local_best_abs;
-            best_signed_sum = local_best_signed;
-            best_tau_local  = local_best_tau;
-            best_dt_sec     = dt_sec;
+        if (local_best_amp > best_amp_sum) {
+            best_amp_sum   = local_best_amp;
+            best_si        = local_best_si;
+            best_sq        = local_best_sq;
+            best_tau_local = local_best_tau;
+            best_dt_sec    = dt_sec;
 
-            /* Background RMS excluding +/- guard_pts around candidate */
+            /* 1D-equivalent background RMS excluding +/- guard_pts around candidate:
+             * E[amp^2 / 2] = E[(si^2 + sq^2) / 2] = sigma_1D^2 */
             double bg_sq = 0.0;
             int64_t bg_cnt = 0;
             for (int64_t tau = tau_min; tau < max_valid_tau; ++tau) {
                 if (std::llabs(tau - local_best_tau) <= guard_pts) continue;
-                const double v = acc_scores[static_cast<size_t>(tau - tau_min)];
-                bg_sq += v * v;
+                const double a = acc_scores[static_cast<size_t>(tau - tau_min)];
+                bg_sq += a * a;
                 ++bg_cnt;
             }
-            best_bg_rms = (bg_cnt > 20) ? std::sqrt(bg_sq / static_cast<double>(bg_cnt)) : 1.0;
+            best_bg_rms = (bg_cnt > 20) ? std::sqrt(0.5 * bg_sq / static_cast<double>(bg_cnt)) : 1.0;
             best_acc_slice.assign(
                 acc_scores.begin(),
                 acc_scores.begin() + static_cast<std::ptrdiff_t>(max_valid_tau - tau_min)
@@ -415,28 +501,33 @@ void SpAccumulator::run_period_sweep(int64_t latest_mf_pt) {
         }
     }
 
-    if (best_abs_sum <= 0.0 || best_acc_slice.empty()) return;
+    if (best_amp_sum <= 0.0 || best_acc_slice.empty()) return;
 
     /* Find strongest independent competitor outside guard band around best_tau_local */
-    double second_best_abs = 0.0;
+    double second_best_amp = 0.0;
     for (size_t i = 0; i < best_acc_slice.size(); ++i) {
         const int64_t tau = tau_min + static_cast<int64_t>(i);
         if (std::llabs(tau - best_tau_local) <= guard_pts) continue;
-        second_best_abs = std::max(second_best_abs, std::fabs(best_acc_slice[i]));
+        second_best_amp = std::max(second_best_amp, best_acc_slice[i]);
     }
 
     const double cand_period = spec_.t0_sec + best_dt_sec;
     const double T_pts = cand_period / dt_pt_sec_;
-    const int32_t pol = (best_signed_sum >= 0.0) ? 1 : -1;
+    const double phi = std::atan2(best_sq, best_si);
+    const double c_phi = std::cos(phi);
+    const double s_phi = std::sin(phi);
+    const int32_t pol = (c_phi >= -1e-9) ? 1 : -1;
 
-    /* Split-half consistency & single-outlier immunity (§8) */
+    /* Split-half consistency & single-outlier immunity at fixed coherent phase phi (§8) */
     double sum_pos_m = 0.0;
     double max_m = 0.0;
     double half1_sum = 0.0, half2_sum = 0.0;
     const int32_t mid = eff_frames / 2;
     for (int32_t k = 0; k < eff_frames; ++k) {
-        const int64_t idx = best_tau_local + static_cast<int64_t>(std::llround(static_cast<double>(k) * T_pts));
-        const double m_k = static_cast<double>(pol) * mf_hist_[static_cast<size_t>(idx)];
+        const size_t idx = static_cast<size_t>(
+            best_tau_local + static_cast<int64_t>(std::llround(static_cast<double>(k) * T_pts))
+        );
+        const double m_k = c_phi * mf_i_hist_[idx] + s_phi * mf_q_hist_[idx];
         if (m_k > 0.0) sum_pos_m += m_k;
         if (m_k > max_m) max_m = m_k;
         if (k < mid) half1_sum += m_k;
@@ -444,35 +535,36 @@ void SpAccumulator::run_period_sweep(int64_t latest_mf_pt) {
     }
     const double half1_avg = half1_sum / static_cast<double>(std::max<int32_t>(1, mid));
     const double half2_avg = half2_sum / static_cast<double>(std::max<int32_t>(1, eff_frames - mid));
-    const double mean_m    = best_abs_sum;
+    const double mean_m    = best_amp_sum;
     const double max_share = (sum_pos_m > 1e-12) ? (max_m / sum_pos_m) : 1.0;
     const bool split_half_ok = (half1_avg > 0.15 * mean_m) && (half2_avg > 0.15 * mean_m);
     const bool single_outlier = (max_share > kCandMaxFrameShare);
 
-    /* Reconstruct full accumulated signed profile A_N(u) at winning (tau, T) */
+    /* Reconstruct full de-rotated accumulated profile A_N(u) at winning (tau, T, phi) */
     std::vector<double> acc_prof(static_cast<size_t>(2 * hw_pts_ + 1), 0.0);
     std::array<double, kProfilePts53> acc53{};
     acc53.fill(0.0);
     for (int32_t k = 0; k < eff_frames; ++k) {
         const int64_t center = best_tau_local + static_cast<int64_t>(std::llround(static_cast<double>(k) * T_pts));
         for (int32_t u = -hw_pts_; u <= hw_pts_; ++u) {
-            acc_prof[static_cast<size_t>(u + hw_pts_)] += corr_hist_[static_cast<size_t>(center + u)];
+            const size_t idx = static_cast<size_t>(center + u);
+            acc_prof[static_cast<size_t>(u + hw_pts_)] +=
+                c_phi * corr_i_hist_[idx] + s_phi * corr_q_hist_[idx];
         }
         std::array<double, kProfilePts53> p53{};
-        extract_profile_53_at(hist_base_pt_ + center, p53);
+        extract_profile_53_at(hist_base_pt_ + center, c_phi, s_phi, pol, p53);
         for (size_t i = 0; i < kProfilePts53; ++i) acc53[i] += p53[i];
     }
-    const double inv_n = 1.0 / static_cast<double>(eff_frames);
     for (double& v : acc_prof) v *= inv_n;
     for (double& v : acc53)    v *= inv_n;
 
-    const double cos_sim = std::fabs(sp_profile_signed_cosine(
+    const double cos_sim = std::max(0.0, sp_profile_signed_cosine(
         acc_prof.data() + hw_pts_,
         ref_sub_.data() + hw_pts_,
         hw_pts_
     ));
-    const double z_score = (best_bg_rms > 1e-12) ? (best_abs_sum / best_bg_rms) : 0.0;
-    const double comp_ratio = (second_best_abs > 1e-12) ? (best_abs_sum / second_best_abs) : 10.0;
+    const double z_score = (best_bg_rms > 1e-12) ? (best_amp_sum / best_bg_rms) : 0.0;
+    const double comp_ratio = (second_best_amp > 1e-12) ? (best_amp_sum / second_best_amp) : 10.0;
     const double mean_peak = std::fabs(acc_prof[static_cast<size_t>(hw_pts_)]);
 
     /* Update live search diagnostics */
@@ -490,7 +582,7 @@ void SpAccumulator::run_period_sweep(int64_t latest_mf_pt) {
         /* Promote to frozen Candidate -> Verifying on strictly UNSEEN future SPs (§7, §8) */
         cand_tau_abs_pt_  = hist_base_pt_ + best_tau_local;
         cand_period_sec_  = cand_period;
-        cand_polarity_    = pol;
+        set_candidate_phase(phi);
         cand_span_frames_ = eff_frames;
 
         /* Ensure forecast is strictly AFTER all observations used for candidate selection */
@@ -533,11 +625,12 @@ void SpAccumulator::step_verifying(
         return;
     }
 
-    /* Search strictly with frozen polarity (no sign flipping allowed, §6.2 & §8) */
+    /* Search strictly with frozen channel phase (no free phase/sign flipping allowed, §6.2 & §8) */
     int64_t best_pt = forecast_center_pt_;
     double  best_signed_mf = -1e9;
     for (int64_t p = lo; p <= hi; ++p) {
-        const double v = static_cast<double>(cand_polarity_) * mf_hist_[static_cast<size_t>(p - hist_base_pt_)];
+        const size_t idx = static_cast<size_t>(p - hist_base_pt_);
+        const double v = cand_phase_cos_ * mf_i_hist_[idx] + cand_phase_sin_ * mf_q_hist_[idx];
         if (v > best_signed_mf) {
             best_signed_mf = v;
             best_pt = p;
@@ -548,17 +641,18 @@ void SpAccumulator::step_verifying(
     const double z_single = (bg_rms > 1e-12) ? (best_signed_mf / bg_rms) : 0.0;
 
     const size_t local_center = static_cast<size_t>(best_pt - hist_base_pt_);
-    const double cos_single = static_cast<double>(cand_polarity_) * sp_profile_signed_cosine(
-        corr_hist_.data() + local_center,
+    std::vector<double> rot_prof;
+    eval_rot_sub_profile(local_center, cand_phase_cos_, cand_phase_sin_, rot_prof);
+    const double cos_single = sp_profile_signed_cosine(
+        rot_prof.data() + hw_pts_,
         ref_sub_.data() + hw_pts_,
         hw_pts_
     );
 
     ++verify_trials_;
     verify_mf_sum_ += best_signed_mf;
-    for (int32_t u = -hw_pts_; u <= hw_pts_; ++u) {
-        verify_prof_sum_[static_cast<size_t>(u + hw_pts_)] +=
-            corr_hist_[static_cast<size_t>(static_cast<int64_t>(local_center) + u)];
+    for (size_t i = 0; i < rot_prof.size(); ++i) {
+        verify_prof_sum_[i] += rot_prof[i];
     }
 
     if (z_single >= 1.8 && cos_single >= 0.45) {
@@ -571,7 +665,7 @@ void SpAccumulator::step_verifying(
     const double inv_m = 1.0 / static_cast<double>(verify_trials_);
     std::vector<double> ver_avg(static_cast<size_t>(2 * hw_pts_ + 1), 0.0);
     for (size_t i = 0; i < ver_avg.size(); ++i) ver_avg[i] = verify_prof_sum_[i] * inv_m;
-    const double cum_cos = static_cast<double>(cand_polarity_) * sp_profile_signed_cosine(
+    const double cum_cos = sp_profile_signed_cosine(
         ver_avg.data() + hw_pts_,
         ref_sub_.data() + hw_pts_,
         hw_pts_
@@ -593,9 +687,9 @@ void SpAccumulator::step_verifying(
         track_misses_       = 0;
         last_confirmed_pt_  = best_pt;
 
-        /* Blend newly verified SP into accumulated signed profile */
+        /* Blend newly verified SP into accumulated signed de-rotated profile */
         std::array<double, kProfilePts53> p53{};
-        extract_profile_53_at(best_pt, p53);
+        extract_profile_53_at(best_pt, cand_phase_cos_, cand_phase_sin_, cand_polarity_, p53);
         if (has_accum_profile_) {
             const double w_old = static_cast<double>(cand_span_frames_) / static_cast<double>(cand_span_frames_ + 1);
             const double w_new = 1.0 - w_old;
@@ -626,7 +720,7 @@ void SpAccumulator::step_verifying(
         }
 
         /* Arm assisted lock for this exact confirmed SP so DspEngine decodes the frame immediately */
-        populate_assisted_lock(best_pt, cand_polarity_, last_mean_peak_);
+        populate_assisted_lock(best_pt, cand_polarity_, cand_phase_rad_, last_mean_peak_);
 
         /* Advance forecast to next SP */
         forecast_center_pt_ = best_pt + static_cast<int64_t>(std::llround(working_period_sec_ / dt_pt_sec_));
@@ -645,6 +739,9 @@ void SpAccumulator::step_verifying(
         active_branch_      = DSP_SP_BRANCH_NONE;
         last_reject_reason_ = DSP_SP_REJECT_VERIFY_FAILED;
         cand_polarity_      = 0;
+        cand_phase_rad_     = 0.0;
+        cand_phase_cos_     = 1.0;
+        cand_phase_sin_     = 0.0;
         last_sweep_pt_      = latest_mf_pt;
         return;
     }
@@ -681,7 +778,8 @@ void SpAccumulator::step_tracking(
     int64_t best_pt = forecast_center_pt_;
     double  best_signed_mf = -1e9;
     for (int64_t p = lo; p <= hi; ++p) {
-        const double v = static_cast<double>(cand_polarity_) * mf_hist_[static_cast<size_t>(p - hist_base_pt_)];
+        const size_t idx = static_cast<size_t>(p - hist_base_pt_);
+        const double v = cand_phase_cos_ * mf_i_hist_[idx] + cand_phase_sin_ * mf_q_hist_[idx];
         if (v > best_signed_mf) {
             best_signed_mf = v;
             best_pt = p;
@@ -691,8 +789,10 @@ void SpAccumulator::step_tracking(
     const double bg_rms = local_bg_rms(best_pt);
     const double z_val  = (bg_rms > 1e-12) ? (best_signed_mf / bg_rms) : 0.0;
     const size_t local_center = static_cast<size_t>(best_pt - hist_base_pt_);
-    const double cos_val = static_cast<double>(cand_polarity_) * sp_profile_signed_cosine(
-        corr_hist_.data() + local_center,
+    std::vector<double> rot_prof;
+    eval_rot_sub_profile(local_center, cand_phase_cos_, cand_phase_sin_, rot_prof);
+    const double cos_val = sp_profile_signed_cosine(
+        rot_prof.data() + hw_pts_,
         ref_sub_.data() + hw_pts_,
         hw_pts_
     );
@@ -704,10 +804,27 @@ void SpAccumulator::step_tracking(
         last_z_score_      = z_val;
         last_profile_cos_  = cos_val;
 
+        /* Cautious slow phase-drift update on strong confirmed SP observations */
+        const int32_t prev_pol = cand_polarity_;
+        if (z_val >= 3.5 && cos_val >= 0.70) {
+            const double obs_i = mf_i_hist_[local_center];
+            const double obs_q = mf_q_hist_[local_center];
+            if (std::hypot(obs_i, obs_q) > 1e-9) {
+                const double obs_phi = std::atan2(obs_q, obs_i);
+                const double dphi = wrap_phase_rad(obs_phi - cand_phase_rad_);
+                if (std::fabs(dphi) <= kTrackPhaseMaxStepRad) {
+                    set_candidate_phase(cand_phase_rad_ + kTrackPhaseBlend * dphi);
+                }
+            }
+        }
+
         /* Blend into accumulated profile & emit assisted lock if Fast branch isn't already decoding */
         std::array<double, kProfilePts53> p53{};
-        extract_profile_53_at(best_pt, p53);
+        extract_profile_53_at(best_pt, cand_phase_cos_, cand_phase_sin_, cand_polarity_, p53);
         if (has_accum_profile_) {
+            if (cand_polarity_ != prev_pol) {
+                for (double& v : accum_profile_53_) v = -v;
+            }
             for (size_t i = 0; i < kProfilePts53; ++i) {
                 accum_profile_53_[i] = 0.80 * accum_profile_53_[i] + 0.20 * p53[i];
             }
@@ -719,7 +836,7 @@ void SpAccumulator::step_tracking(
 
         if (!fast_branch_decoding) {
             active_branch_ = DSP_SP_BRANCH_ACCUM;
-            populate_assisted_lock(best_pt, cand_polarity_, last_mean_peak_);
+            populate_assisted_lock(best_pt, cand_polarity_, cand_phase_rad_, last_mean_peak_);
         }
 
         const double quality_w = std::clamp(cos_val, 0.25, 1.0);
@@ -765,7 +882,8 @@ void SpAccumulator::step_recovery(
             int64_t best_pt = forecast_center_pt_;
             double  best_signed_mf = -1e9;
             for (int64_t p = lo; p <= hi; ++p) {
-                const double v = static_cast<double>(cand_polarity_) * mf_hist_[static_cast<size_t>(p - hist_base_pt_)];
+                const size_t idx = static_cast<size_t>(p - hist_base_pt_);
+                const double v = cand_phase_cos_ * mf_i_hist_[idx] + cand_phase_sin_ * mf_q_hist_[idx];
                 if (v > best_signed_mf) {
                     best_signed_mf = v;
                     best_pt = p;
@@ -774,8 +892,10 @@ void SpAccumulator::step_recovery(
             const double bg_rms = local_bg_rms(best_pt);
             const double z_val  = (bg_rms > 1e-12) ? (best_signed_mf / bg_rms) : 0.0;
             const size_t local_center = static_cast<size_t>(best_pt - hist_base_pt_);
-            const double cos_val = static_cast<double>(cand_polarity_) * sp_profile_signed_cosine(
-                corr_hist_.data() + local_center,
+            std::vector<double> rot_prof;
+            eval_rot_sub_profile(local_center, cand_phase_cos_, cand_phase_sin_, rot_prof);
+            const double cos_val = sp_profile_signed_cosine(
+                rot_prof.data() + hw_pts_,
                 ref_sub_.data() + hw_pts_,
                 hw_pts_
             );
@@ -787,7 +907,11 @@ void SpAccumulator::step_recovery(
                 track_misses_       = 0;
                 recovery_frames_    = 0;
                 last_confirmed_pt_  = best_pt;
-                populate_assisted_lock(best_pt, cand_polarity_, std::fabs(corr_hist_[local_center]));
+                const double peak_abs = std::fabs(
+                    cand_phase_cos_ * corr_i_hist_[local_center] +
+                    cand_phase_sin_ * corr_q_hist_[local_center]
+                );
+                populate_assisted_lock(best_pt, cand_polarity_, cand_phase_rad_, peak_abs);
                 forecast_center_pt_ = best_pt + static_cast<int64_t>(std::llround(working_period_sec_ / dt_pt_sec_));
                 return;
             }
@@ -795,10 +919,13 @@ void SpAccumulator::step_recovery(
         ++recovery_frames_;
         forecast_center_pt_ += static_cast<int64_t>(std::llround(working_period_sec_ / dt_pt_sec_));
         if (recovery_frames_ >= kRecoveryMaxFrames) {
-            state_         = DSP_SP_SEARCH;
-            active_branch_ = DSP_SP_BRANCH_NONE;
-            period_frozen_ = false;
-            cand_polarity_ = 0;
+            state_          = DSP_SP_SEARCH;
+            active_branch_  = DSP_SP_BRANCH_NONE;
+            period_frozen_  = false;
+            cand_polarity_  = 0;
+            cand_phase_rad_ = 0.0;
+            cand_phase_cos_ = 1.0;
+            cand_phase_sin_ = 0.0;
             confirmed_obs_.clear();
             return;
         }
@@ -944,7 +1071,7 @@ void SpAccumulator::push_filtered(
 
     advance_correlation_history();
 
-    const int64_t n_pts = static_cast<int64_t>(mf_hist_.size());
+    const int64_t n_pts = static_cast<int64_t>(mf_i_hist_.size());
     if (n_pts <= 2 * hw_pts_ + 4) return;
     const int64_t latest_mf_pt = hist_base_pt_ + n_pts - 1 - hw_pts_;
 
@@ -968,6 +1095,7 @@ void SpAccumulator::push_filtered(
 void SpAccumulator::report_fast_lock(
     double sp_input_sample,
     int32_t polarity,
+    double phase_rad,
     int32_t reliability_pct,
     bool enable_step_track,
     PeriodAdjustment& out_period_adj
@@ -982,6 +1110,7 @@ void SpAccumulator::report_fast_lock(
     state_                 = DSP_SP_TRACKING;
     active_branch_         = DSP_SP_BRANCH_FAST;
     last_reject_reason_    = DSP_SP_REJECT_NONE;
+    set_candidate_phase(phase_rad);
     cand_polarity_         = (polarity >= 0) ? 1 : -1;
     period_frozen_         = false;
     track_misses_          = 0;
@@ -990,21 +1119,24 @@ void SpAccumulator::report_fast_lock(
     last_mean_peak_        = static_cast<double>(std::clamp(reliability_pct, 0, 100)) / 100.0;
     pending_assisted_lock_ = AssistedLockEvent{};
 
-    /* Extract profile if still in history for unified diagnostics */
+    /* Extract de-rotated profile if still in history for unified diagnostics */
     if (sp_pt >= hist_base_pt_ + hw_pts_ &&
-        sp_pt < hist_base_pt_ + static_cast<int64_t>(corr_hist_.size()) - hw_pts_) {
+        sp_pt < hist_base_pt_ + static_cast<int64_t>(corr_i_hist_.size()) - hw_pts_) {
         std::array<double, kProfilePts53> p53{};
-        extract_profile_53_at(sp_pt, p53);
+        extract_profile_53_at(sp_pt, cand_phase_cos_, cand_phase_sin_, cand_polarity_, p53);
         accum_profile_53_  = p53;
         has_accum_profile_ = true;
         const size_t local_c = static_cast<size_t>(sp_pt - hist_base_pt_);
-        last_profile_cos_ = std::fabs(sp_profile_signed_cosine(
-            corr_hist_.data() + local_c,
+        std::vector<double> rot_prof;
+        eval_rot_sub_profile(local_c, cand_phase_cos_, cand_phase_sin_, rot_prof);
+        last_profile_cos_ = std::max(0.0, sp_profile_signed_cosine(
+            rot_prof.data() + hw_pts_,
             ref_sub_.data() + hw_pts_,
             hw_pts_
         ));
         const double bg = local_bg_rms(sp_pt);
-        last_z_score_ = (bg > 1e-12) ? (std::fabs(mf_hist_[local_c]) / bg) : 0.0;
+        const double proj_mf = cand_phase_cos_ * mf_i_hist_[local_c] + cand_phase_sin_ * mf_q_hist_[local_c];
+        last_z_score_ = (bg > 1e-12) ? (std::fabs(proj_mf) / bg) : 0.0;
     }
 
     const double t_obs_sec = (sp_input_sample / nominal_step_h_) * dt_virt_nom_sec_;
@@ -1035,30 +1167,37 @@ bool SpAccumulator::is_forecast_imminent(double current_input_sample) const {
 void SpAccumulator::get_status(DspSpSearchStatus& out_status) const {
     std::memset(&out_status, 0, sizeof(out_status));
     const int32_t span = (frame_pts_nom_ > 0)
-        ? static_cast<int32_t>(corr_hist_.size() / static_cast<size_t>(frame_pts_nom_))
+        ? static_cast<int32_t>(corr_i_hist_.size() / static_cast<size_t>(frame_pts_nom_))
         : 0;
     const double est_T = (state_ == DSP_SP_VERIFYING || state_ == DSP_SP_CANDIDATE)
                              ? cand_period_sec_
                              : working_period_sec_;
 
-    out_status.state                = static_cast<int32_t>(state_);
-    out_status.active_branch        = static_cast<int32_t>(active_branch_);
-    out_status.usable_frames        = std::min<int32_t>(span, kMaxAccumFrames);
-    out_status.span_frames          = span;
-    out_status.polarity             = cand_polarity_;
-    out_status.verify_hits          = verify_hits_;
-    out_status.verify_misses        = verify_misses_;
-    out_status.period_frozen        = period_frozen_ ? 1 : 0;
-    out_status.nominal_period_sec   = spec_.t0_sec;
-    out_status.estimated_period_sec = est_T;
-    out_status.drift_ppm            = (spec_.t0_sec > 0.0) ? (1e6 * (est_T - spec_.t0_sec) / spec_.t0_sec) : 0.0;
-    out_status.delta_t_max_sec      = spec_.delta_t_max_sec;
-    out_status.profile_z_score      = last_z_score_;
-    out_status.profile_cosine       = last_profile_cos_;
-    out_status.competitor_ratio     = last_competitor_ratio_;
-    out_status.accum_mean_peak      = last_mean_peak_;
-    out_status.last_reject_reason   = static_cast<int32_t>(last_reject_reason_);
-    out_status.reserved             = 0;
+    int32_t phase_deg_x10 = 0;
+    if (state_ != DSP_SP_SEARCH && cand_polarity_ != 0) {
+        phase_deg_x10 = static_cast<int32_t>(std::llround(cand_phase_rad_ * (1800.0 / kPiSp)));
+        if (phase_deg_x10 <= -1800) phase_deg_x10 = 1800;
+        if (phase_deg_x10 >   1800) phase_deg_x10 = 1800;
+    }
+
+    out_status.state                 = static_cast<int32_t>(state_);
+    out_status.active_branch         = static_cast<int32_t>(active_branch_);
+    out_status.usable_frames         = std::min<int32_t>(span, kMaxAccumFrames);
+    out_status.span_frames           = span;
+    out_status.polarity              = cand_polarity_;
+    out_status.verify_hits           = verify_hits_;
+    out_status.verify_misses         = verify_misses_;
+    out_status.period_frozen         = period_frozen_ ? 1 : 0;
+    out_status.nominal_period_sec    = spec_.t0_sec;
+    out_status.estimated_period_sec  = est_T;
+    out_status.drift_ppm             = (spec_.t0_sec > 0.0) ? (1e6 * (est_T - spec_.t0_sec) / spec_.t0_sec) : 0.0;
+    out_status.delta_t_max_sec       = spec_.delta_t_max_sec;
+    out_status.profile_z_score       = last_z_score_;
+    out_status.profile_cosine        = last_profile_cos_;
+    out_status.competitor_ratio      = last_competitor_ratio_;
+    out_status.accum_mean_peak       = last_mean_peak_;
+    out_status.last_reject_reason    = static_cast<int32_t>(last_reject_reason_);
+    out_status.channel_phase_deg_x10 = phase_deg_x10;
 }
 
 int32_t SpAccumulator::get_accum_profile(double* out_profile, int32_t capacity) const {
