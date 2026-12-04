@@ -1219,6 +1219,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("Z: 8.1 • Форма: 0.98 • Отрыв: 2.4×", quality);
         Assert.DoesNotContain("вероятн", quality, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("Восстановление • Накопление • T фикс.", MainWindowViewModel.FormatSpHeaderBadge(recovery));
+        Assert.Equal("Потеря подтверждения СП", MainWindowViewModel.FormatSpRejectReason(DspSpRejectReason.SignalLost));
         Assert.NotEmpty(MainWindowViewModel.FormatSpRejectReason(DspSpRejectReason.ManualCancel));
     }
 
@@ -1251,7 +1252,7 @@ public sealed class MainWindowViewModelTests
                 0.98,
                 2.4,
                 0.25,
-                DspSpRejectReason.None)
+                DspSpRejectReason.SignalLost)
         };
 
         using var vm = new MainWindowViewModel(

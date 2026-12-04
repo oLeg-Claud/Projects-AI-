@@ -586,11 +586,12 @@ void SpAccumulator::step_verifying(
 
     if (confirmed_single || confirmed_multi) {
         /* CONFIRMED! Transition Verifying -> Tracking (branch = ACCUM) */
-        state_             = DSP_SP_TRACKING;
-        active_branch_     = DSP_SP_BRANCH_ACCUM;
-        period_frozen_     = false;
-        track_misses_      = 0;
-        last_confirmed_pt_ = best_pt;
+        state_              = DSP_SP_TRACKING;
+        active_branch_      = DSP_SP_BRANCH_ACCUM;
+        last_reject_reason_ = DSP_SP_REJECT_NONE;
+        period_frozen_      = false;
+        track_misses_       = 0;
+        last_confirmed_pt_  = best_pt;
 
         /* Blend newly verified SP into accumulated signed profile */
         std::array<double, kProfilePts53> p53{};
@@ -780,11 +781,12 @@ void SpAccumulator::step_recovery(
             );
             if (z_val >= kVerifySingleZThresh && cos_val >= kVerifySingleCos) {
                 /* Signal returned cleanly at frozen forecast -> resume Tracking! */
-                state_             = DSP_SP_TRACKING;
-                period_frozen_     = false;
-                track_misses_      = 0;
-                recovery_frames_   = 0;
-                last_confirmed_pt_ = best_pt;
+                state_              = DSP_SP_TRACKING;
+                last_reject_reason_ = DSP_SP_REJECT_NONE;
+                period_frozen_      = false;
+                track_misses_       = 0;
+                recovery_frames_    = 0;
+                last_confirmed_pt_  = best_pt;
                 populate_assisted_lock(best_pt, cand_polarity_, std::fabs(corr_hist_[local_center]));
                 forecast_center_pt_ = best_pt + static_cast<int64_t>(std::llround(working_period_sec_ / dt_pt_sec_));
                 return;
@@ -979,6 +981,7 @@ void SpAccumulator::report_fast_lock(
 
     state_                 = DSP_SP_TRACKING;
     active_branch_         = DSP_SP_BRANCH_FAST;
+    last_reject_reason_    = DSP_SP_REJECT_NONE;
     cand_polarity_         = (polarity >= 0) ? 1 : -1;
     period_frozen_         = false;
     track_misses_          = 0;

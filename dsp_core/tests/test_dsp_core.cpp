@@ -1327,6 +1327,7 @@ void test_sp_accum_weak_synthetic_drift_cancel_and_recovery() {
     }
     CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
     CHECK(st.state == DSP_SP_TRACKING);
+    CHECK(st.last_reject_reason == DSP_SP_REJECT_NONE);
 
     CHECK(dsp_cancel_sync(eng) == DSP_OK);
     CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);

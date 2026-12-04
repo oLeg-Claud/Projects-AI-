@@ -1702,7 +1702,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         DspSpRejectReason.VerifyFailed => "Проверка гипотезы не подтверждена",
         DspSpRejectReason.ManualCancel => "Отмена оператором (гипотеза исключена)",
         DspSpRejectReason.Outlier => "Отсеян одиночный выброс",
-        DspSpRejectReason.SignalLost => "Потеря подтверждения СП (период заморожен)",
+        DspSpRejectReason.SignalLost => "Потеря подтверждения СП",
         DspSpRejectReason.GapReset => "Сброс истории из-за разрыва потока",
         _ => string.Empty
     };
@@ -1802,7 +1802,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         SpHistorySummary = FormatSpHistorySummary(status);
         SpPeriodSummary = FormatSpPeriodSummary(status);
         SpQualitySummary = FormatSpQualitySummary(status);
-        string reject = FormatSpRejectReason(status.LastRejectReason);
+        string reject = status.State == DspSpSearchState.Tracking
+            ? string.Empty
+            : FormatSpRejectReason(status.LastRejectReason);
         SpRejectReasonLabel = reject;
         HasSpRejectReason = !string.IsNullOrEmpty(reject);
         IsSpPeriodFrozen = status.PeriodFrozen;
