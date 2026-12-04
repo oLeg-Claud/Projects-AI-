@@ -68,4 +68,14 @@ if(DSPCORE_BUILD_TESTS)
     add_executable(test_v2_receiver tests/test_v2_receiver.cpp)
     target_include_directories(test_v2_receiver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME V2ReceiverTests COMMAND test_v2_receiver)
+    add_executable(sp_experiment_bench
+        tests/sp_experiment_bench.cpp
+        src/correlator.cpp
+        src/fir_resampler.cpp
+    )
+    target_include_directories(sp_experiment_bench PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_definitions(sp_experiment_bench PRIVATE DSP_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
 endif()

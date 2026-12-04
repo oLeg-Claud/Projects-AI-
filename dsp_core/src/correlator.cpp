@@ -298,14 +298,21 @@ SyncSearchResult SoftCorrelator::search_sync_preamble(
     return res;
 }
 
-int32_t SoftCorrelator::correlate_sync_at(const double* seg) const {
-    if (!seg) return 0;
+double SoftCorrelator::correlate_sync_raw_at(const double* seg) const {
+    if (!seg) return 0.0;
     constexpr double inv_sync_n = 1.0 / static_cast<double>(DSP_SYNC_SAMPLES);
     const double mean = simd_sum_double(seg, DSP_SYNC_SAMPLES) * inv_sync_n;
     const double xkv  = simd_centered_energy_double(seg, DSP_SYNC_SAMPLES, mean);
-    if (xkv <= 1e-18) return 0;
+    if (xkv <= 1e-18) return 0.0;
     const double dot  = simd_dot_double(seg, sync_tpl_.data(), DSP_SYNC_SAMPLES) - mean * sync_tpl_sum_;
-    const double corr = dot / std::sqrt(sync_energy_ * xkv);
+    double corr = dot / std::sqrt(sync_energy_ * xkv);
+    if (corr > 1.0) corr = 1.0;
+    if (corr < -1.0) corr = -1.0;
+    return corr;
+}
+
+int32_t SoftCorrelator::correlate_sync_at(const double* seg) const {
+    const double corr = correlate_sync_raw_at(seg);
     int32_t pct = static_cast<int32_t>(std::lround(corr * 100.0));
     if (pct > 100) pct = 100;
     if (pct < -100) pct = -100;

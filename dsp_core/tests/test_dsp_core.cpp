@@ -5,6 +5,7 @@
 #include "../src/dsp_internal.hpp"
 #include "../src/uso_proto_v2.hpp"
 #include "../src/pc_frontend_filter.hpp"
+#include "../src/sp_timing_model.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -930,6 +931,48 @@ void test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection() {
     std::puts("[PASS] test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection (250/400/500 Hz under -34 dB 50Hz+DC -> 100% decode)");
 }
 
+/* Test 15: Exact SP timing model, Format #13 geometry, and legacy DELTA period tolerances (SP_SEARCH_SPEC §2 & §3) */
+void test_sp_timing_model_and_delta_bounds() {
+    const auto s16 = dsp::compute_sp_timing_spec(DSP_FMT_STD_RETR, 16.0);
+    CHECK(s16.frame_vectors_n == 37);
+    CHECK(s16.frame_virtual_samples == 17056);
+    CHECK(std::fabs(s16.t0_sec - 40.304640) < 1e-6);
+    CHECK(s16.legacy_delta_samples == 16);
+    CHECK(std::fabs(s16.delta_t_max_sec - 0.064) < 1e-9);
+
+    const auto s5 = dsp::compute_sp_timing_spec(DSP_FMT_STD_RETR, 5.0);
+    CHECK(s5.frame_vectors_n == 37);
+    CHECK(std::fabs(s5.t0_sec - 128.974848) < 1e-6);
+    CHECK(s5.legacy_delta_samples == 50);
+    CHECK(std::fabs(s5.delta_t_max_sec - 0.200) < 1e-9);
+
+    struct DeltaCase { double hz; int32_t delta; double sec; };
+    const DeltaCase table[] = {
+        { 16.0,  16, 0.064 },
+        { 10.0,  25, 0.100 },
+        {  7.0,  35, 0.140 },
+        {  5.0,  50, 0.200 },
+        {  3.6,  71, 0.284 },
+        {  2.5, 100, 0.400 },
+        {  1.8, 142, 0.568 }
+    };
+    for (const auto& tc : table) {
+        const auto s = dsp::compute_sp_timing_spec(DSP_FMT_STD_RETR, tc.hz);
+        CHECK(s.frame_vectors_n == 37);
+        CHECK(s.legacy_delta_samples == tc.delta);
+        CHECK(std::fabs(s.delta_t_max_sec - tc.sec) < 1e-9);
+        /* For Format #13, relative bound is ~1535..1588 ppm per SP_SEARCH_SPEC §3 */
+        CHECK(s.delta_t_max_ppm >= 1530.0 && s.delta_t_max_ppm <= 1595.0);
+    }
+
+    /* Period grid step formula check (§6.2): deltaT_grid = 2 * epsilon / (N - 1) */
+    CHECK(std::fabs(dsp::sp_period_grid_step_sec(0.005, 11) - 0.001) < 1e-12);
+    CHECK(dsp::sp_period_grid_count(0.064, 0.004) == 33);
+
+    ++g_tests_passed;
+    std::puts("[PASS] test_sp_timing_model_and_delta_bounds (Format #13 T0=40.304640s/128.974848s, DELTA 0.064..0.568s OK)");
+}
+
 } // namespace
 
 int main() {
@@ -948,6 +991,7 @@ int main() {
     test_manual_gain_only();
     test_pc_frontend_filter_all_rates_and_carriers();
     test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection();
+    test_sp_timing_model_and_delta_bounds();
     std::printf("=== ALL %d TESTS PASSED ===\n", g_tests_passed);
     return 0;
 }

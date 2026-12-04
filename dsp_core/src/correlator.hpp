@@ -63,6 +63,12 @@ public:
     ) const;
 
     /**
+     * Evaluate unrounded signed normalized Sync Preamble correlation (-1.0..+1.0) at a single lag.
+     * `seg` must point to at least `DSP_SYNC_SAMPLES` valid double samples (SP_SEARCH_SPEC.md §4).
+     */
+    double correlate_sync_raw_at(const double* seg) const;
+
+    /**
      * Evaluate signed normalized Sync Preamble correlation (-100..+100%) at a single lag.
      * `seg` must point to at least `DSP_SYNC_SAMPLES` valid double samples.
      */
