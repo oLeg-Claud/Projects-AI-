@@ -1570,12 +1570,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    internal static string FormatUsoV2Badge(string? firmwareVersion) =>
+    public static string FormatUsoV2Badge(string? firmwareVersion) =>
         string.IsNullOrWhiteSpace(firmwareVersion)
             ? "УСО32 V2"
             : $"УСО32 V2 ({firmwareVersion})";
 
-    internal static string FormatProtocolLabel(UsoRuntimeInfo? info, double sampleRateHz)
+    public static string FormatProtocolLabel(UsoRuntimeInfo? info, double sampleRateHz)
     {
         if (info?.IsV2 != true)
             return $"Legacy • {sampleRateHz:0.#} Гц";

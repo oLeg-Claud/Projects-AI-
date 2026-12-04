@@ -5,7 +5,7 @@ namespace ProvodkaNG.Core.Native;
 
 /// <summary>
 /// Cross-platform P/Invoke bindings to DspCore.dll (Windows) / libDspCore.so (Linux) / libDspCore.dylib (macOS).
-/// Registers a custom DllImportResolver to locate the native binary across standard build & deployment paths.
+/// Registers a custom DllImportResolver to locate the native binary across standard build and deployment paths.
 /// </summary>
 public static unsafe class DspNativeMethods
 {
