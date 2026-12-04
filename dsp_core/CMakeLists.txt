@@ -58,7 +58,11 @@ set_target_properties(DspCore PROPERTIES
 
 if(DSPCORE_BUILD_TESTS)
     enable_testing()
-    add_executable(test_dsp_core tests/test_dsp_core.cpp)
+    add_executable(test_dsp_core
+        tests/test_dsp_core.cpp
+        src/fir_resampler.cpp
+        src/correlator.cpp
+    )
     target_link_libraries(test_dsp_core PRIVATE DspCore)
     target_include_directories(test_dsp_core PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
