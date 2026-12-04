@@ -46,7 +46,7 @@ static uint32_t           v2_batch_start_ms;
 
 /* Note: contains "USO32_App_" for uso_bootloader.py and does NOT contain "400Hz"
  * so legacy dsp_core fallback automatically selects 250.0 Hz. */
-static const uint8_t info[] = "\xA1" __DATE__ " " __TIME__ " USO32_App_Old_v2.1.1_250Hz_ManualGainV2";
+static const uint8_t info[] = "\xA1" __DATE__ " " __TIME__ " USO32_App_Old_v2.1.4_500Hz_ManualGainV2";
 
 void app_receive(const uint8_t *b, uint32_t n)
 {
@@ -387,9 +387,19 @@ static void handle_v2(const uso_v2_frame_t *f)
                                           (running ? 2u : 0u) |
                                           (uso_stats.fault ? 4u : 0u) |
                                           (v2_mode ? 8u : 0u));
-        uint8_t buf[USO_V2_DIAG_RSP_WIRE_LEN];
+        /* GET_DIAG payload 01 requests the clock extension. Empty requests
+         * keep the original 44-byte response for installed V2 clients. */
+        uint8_t buf[USO_V2_DIAG_RSP_WIRE_LEN + 6u];
+        uint8_t len = USO_V2_DIAG_RSP_WIRE_LEN;
         uso_v2_pack_diag_rsp(&diag, buf);
-        send_v2_response(USO_V2_RSP_DIAG, f->seq, buf, sizeof(buf));
+        if (f->payload_len == 1u && f->payload[0] == 1u) {
+            const uint32_t reload = SysTick->LOAD;
+            buf[len++] = (uint8_t)SI32_CLKCTRL_0->CONTROL.AHBSEL;
+            buf[len++] = (uint8_t)SI32_PLL_0->CONTROL.LCKI;
+            for (unsigned shift = 0; shift < 32u; shift += 8u)
+                buf[len++] = (uint8_t)(reload >> shift);
+        }
+        send_v2_response(USO_V2_RSP_DIAG, f->seq, buf, len);
         break;
     }
 

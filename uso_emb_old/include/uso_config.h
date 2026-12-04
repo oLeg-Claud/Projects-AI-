@@ -12,7 +12,7 @@
 /* Firmware version reported in V2 RSP_HELLO */
 #define USO_FW_MAJOR 2u
 #define USO_FW_MINOR 1u
-#define USO_FW_PATCH 1u
+#define USO_FW_PATCH 4u
 
 /* External CMOS oscillator BQ1 (C3391) = 4.096 MHz feeding both SiM3U166 XTAL2 and ADS1282 CLK. */
 #ifndef USO_ADC_CLOCK_HZ

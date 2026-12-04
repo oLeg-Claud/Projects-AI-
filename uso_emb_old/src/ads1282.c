@@ -123,7 +123,7 @@ bool ads_init(void)
     if (verify[0] != cfg[0] || verify[1] != cfg[1]) return false;
 
     /* Run initial internal-short offset calibration across all 6 PGA gains (x1..x32) */
-    (void)ads_recalibrate(USO_V2_DR_400, USO_V2_FLT_SINC4, false, NULL);
+    if (!ads_recalibrate(USO_V2_DR_1200, USO_V2_FLT_FIR, false, NULL)) return false;
 
     /* Enter STANDBY until host starts acquisition */
     (void)ads_send_cmd(ADS1282_CMD_STANDBY);
@@ -148,13 +148,14 @@ bool ads_recalibrate(uint8_t v2_dr_code, uint8_t v2_filter, bool chop, int32_t o
         cfg[1] = ads1282_encode_config1(USO_V2_MUX_SHORT, chop, g);
         if (!ads_write_regs(ADS1282_REG_CONFIG0, cfg, 2u)) return false;
 
-        /* SYNC high + OFSCAL command */
+        /* TI SBAS418, Figure 60: wait for settled data, then wait for the
+         * calibration result. DRDY signals both events in RDATAC mode. */
         board_adc_sync(true);
-        board_delay_us(20u);
-        if (!ads_send_cmd(ADS1282_CMD_OFSCAL)) return false;
-
-        /* OFSCAL completes when /DRDY goes low (typically ~16..64 conversion periods) */
-        if (!ads_wait_drdy(500u)) {
+        if (!ads_send_cmd(ADS1282_CMD_SYNC) ||
+            !ads_send_cmd(ADS1282_CMD_RDATAC) || !ads_wait_drdy(500u) ||
+            !ads_sdatac() || !ads_send_cmd(ADS1282_CMD_OFSCAL) ||
+            !ads_send_cmd(ADS1282_CMD_RDATAC) || !ads_wait_drdy(500u) ||
+            !ads_sdatac()) {
             board_adc_sync(false);
             return false;
         }

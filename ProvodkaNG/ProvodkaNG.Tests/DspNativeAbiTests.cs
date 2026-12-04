@@ -66,6 +66,20 @@ public sealed class DspNativeAbiTests
         Assert.True(spec.PeakMagnitudeDb > spec.NoiseFloorDb + 15.0);
     }
 
+    [Theory]
+    [InlineData(500, 50.0)]
+    [InlineData(500, 49.8)]
+    [InlineData(500, 50.2)]
+    [InlineData(400, 50.0)]
+    [InlineData(250, 50.0)]
+    public void SignalAnalyzer_ResolvesMainsPeakBetweenBins(double rate, double frequency)
+    {
+        var samples = Enumerable.Range(0, 512)
+            .Select(i => Math.Sin(2 * Math.PI * frequency * i / rate)).ToArray();
+        var spectrum = SignalAnalyzer.ComputeSpectrum(samples, rate);
+        Assert.InRange(spectrum.PeakFrequencyHz, frequency - 0.025, frequency + 0.025);
+    }
+
     [Fact]
     public void DspSettings_RoundTripsStringsIntoFixedByteBuffers()
     {

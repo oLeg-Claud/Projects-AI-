@@ -32,33 +32,38 @@ static void spin_cycles(uint32_t loops)
 
 static bool init_clock_pll_40960khz(void)
 {
-    /* PB0.13 = XTAL2 (external 4.096 MHz CMOS oscillator BQ1): analog input, skipped in XBAR0 */
-    SI32_PBSTD_0->PBMDSEL_CLR  = (1u << 13);
+    /* PB0.13 = XTAL2 (external 4.096 MHz CMOS oscillator BQ1): digital CMOS input, skipped in XBAR0 */
+    SI32_PBSTD_0->PB_SET       = (1u << 13);
+    SI32_PBSTD_0->PBOUTMD_CLR  = (1u << 13);
+    SI32_PBSTD_0->PBMDSEL_SET  = (1u << 13);
     SI32_PBSTD_0->PBSKIPEN_SET = (1u << 13);
 
     /* Enable EXTOSC0 in CMOS external clock input mode (OSCMD = 2) */
     SI32_EXTOSC_0->CONTROL.U32 = SI32_EXTOSC_A_CONTROL_OSCMD_CMOS_U32;
     spin_cycles(2000u);
 
-    /* Configure PLL0:
-     *   Reference = EXTOSC0 (4.096 MHz)
-     *   M = 4 (div_m = 3) -> fPFD = 4.096 MHz / 4 = 1.024 MHz
-     *   N = 40 (div_n = 39, satisfies N >= 32) -> fPLL = 40.960 MHz
-     *   RANGE = RANGE1 (33..54 MHz) */
-    SI32_PLL_0->CONTROL.U32 = SI32_PLL_A_CONTROL_OUTMD_OFF_U32;
-    SI32_PLL_0->DIVIDER.M = 3u;
-    SI32_PLL_0->DIVIDER.N = 39u;
-    SI32_PLL_0->CALCONFIG.RANGE = SI32_PLL_A_CALCONFIG_RANGE_RANGE1_VALUE;
-    SI32_PLL_0->CONTROL.U32 = SI32_PLL_A_CONTROL_REFSEL_EXTOSC0_U32 |
-                              SI32_PLL_A_CONTROL_OUTMD_PLL_U32;
-
-    /* Wait up to ~20 ms (at 20 MHz LPOSC0) for PLL lock (LCKI == 1) */
+    /* 4.096 MHz * (399+1)/(39+1) = 40.960 MHz. Start with the
+     * documented nominal range. On low CAL saturation the reference
+     * manual calls for restarting the DCO in the next higher range. */
     bool locked = false;
-    for (uint32_t tries = 0; tries < 200000u; ++tries) {
-        if (SI32_PLL_0->CONTROL.LCKI == SI32_PLL_A_CONTROL_LCKI_SET_VALUE) {
-            locked = true;
-            break;
+    for (unsigned range = SI32_PLL_A_CALCONFIG_RANGE_RANGE1_VALUE;
+         range <= SI32_PLL_A_CALCONFIG_RANGE_RANGE2_VALUE; ++range) {
+        SI32_PLL_0->CONTROL.U32 = SI32_PLL_A_CONTROL_REFSEL_EXTOSC0_U32;
+        SI32_PLL_0->CALCONFIG.CAL = 0xFFFu;
+        SI32_PLL_0->CALCONFIG.RANGE = range;
+        SI32_PLL_0->DIVIDER.M = 39u;
+        SI32_PLL_0->DIVIDER.N = 399u;
+        SI32_PLL_0->CONTROL.U32 = SI32_PLL_A_CONTROL_REFSEL_EXTOSC0_U32 |
+                                  (1u << SI32_PLL_A_CONTROL_LOCKTH_SHIFT) |
+                                  SI32_PLL_A_CONTROL_DITHEN_MASK |
+                                  SI32_PLL_A_CONTROL_OUTMD_PLL_U32;
+        for (uint32_t tries = 0; tries < 200000u; ++tries) {
+            if (SI32_PLL_0->CONTROL.LCKI) {
+                locked = true;
+                break;
+            }
         }
+        if (locked || !SI32_PLL_0->CONTROL.LLMTF) break;
     }
     if (!locked) {
         /* Fallback safely to internal 20 MHz LPOSC0 (e.g. missing/damaged BQ1 in bootloader) */
@@ -90,7 +95,7 @@ static void init_gpio_and_xbar(void)
      *   PB0.1  = SPI0_MISO  (in,     XBAR0)
      *   PB0.2  = SPI0_MOSI  (out PP, XBAR0)
      *   PB0.6  = ADS_SYNC   (out PP, GPIO, initially LOW)
-     *   PB0.13 = XTAL2      (analog, skipped)
+     *   PB0.13 = XTAL2      (digital input, skipped)
      *   PB1.6  = ADS_/RESET (out PP, GPIO, initially LOW = reset held)
      *   PB1.8  = ADS_/PWDN  (out PP, GPIO, initially LOW = powered down)
      *   PB2.0  = ADS_/DRDY  (in,     GPIO + INT0.0 falling edge)
@@ -98,7 +103,7 @@ static void init_gpio_and_xbar(void)
      *   PB3.1  = USART1_RX  (in,     XBAR1 <- CP2102 TxD) */
 
     /* PB0 */
-    SI32_PBSTD_0->PBMDSEL.U32  = 0xFFFFu & ~(1u << 13);
+    SI32_PBSTD_0->PBMDSEL.U32  = 0xFFFFu; /* XTAL2 remains a digital input */
     SI32_PBSTD_0->PBOUTMD.U32  = (1u << 0) | (1u << 2) | (1u << 6);
     SI32_PBSTD_0->PB_SET       = (1u << 1);
     SI32_PBSTD_0->PB_CLR       = (1u << 6);

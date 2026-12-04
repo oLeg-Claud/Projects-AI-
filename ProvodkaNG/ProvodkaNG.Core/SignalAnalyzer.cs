@@ -60,7 +60,7 @@ public static class SignalAnalyzer
         double[] magsDb = new double[half];
 
         double peakMag = -120.0;
-        double peakFreq = 0.0;
+        int peakBin = 0;
         double sumDb = 0.0;
 
         // First compute linear magnitudes and normalize relative to full-scale peak or 1.0
@@ -84,8 +84,19 @@ public static class SignalAnalyzer
             if (k >= 1 && db > peakMag)
             {
                 peakMag = db;
-                peakFreq = freqs[k];
+                peakBin = k;
             }
+        }
+
+        double peakFreq = freqs[peakBin];
+        if (peakBin > 1 && peakBin + 1 < half)
+        {
+            // Fit the main lobe of an isolated Hann-windowed tone in log magnitude.
+            double left = magsDb[peakBin - 1];
+            double right = magsDb[peakBin + 1];
+            double curvature = left + right - 2.0 * peakMag;
+            if (curvature < 0.0)
+                peakFreq += 0.5 * (left - right) / curvature * sampleRateHz / fftSize;
         }
 
         double noiseFloorDb = half > 0 ? sumDb / half : -120.0;
