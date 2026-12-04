@@ -1602,6 +1602,84 @@ void test_recorded_ads1282_500hz_lowpwr_iq_lock() {
                 st.estimated_period_sec, phi_deg, st.profile_cosine, st.profile_z_score, std::fabs(acc_prof[26]), locks);
 }
 
+/* Test 21: Real ADS1282 500 Hz x1 weak phase-shifted recording (badph.i32):
+ * verifies coherent I/Q lock (+pol, phi ~ -40..-70 deg) and confidence-gated sdvig
+ * preventing low-SNR timing random walk so RM(1,4) codes & ZU stay coherent. */
+void test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig() {
+    std::ifstream in(DSP_TEST_FIXTURES "/ads1282_500hz_f13_16hz_badph.i32", std::ios::binary);
+    CHECK(in.good());
+    std::vector<double> raw;
+    int32_t s = 0;
+    while (in.read(reinterpret_cast<char*>(&s), sizeof(s))) {
+        raw.push_back(static_cast<double>(s));
+    }
+    CHECK(raw.size() > 80000);
+
+    std::vector<DspFrameData> frames;
+    DspCallbacks cb{};
+    cb.user_data = &frames;
+    cb.on_frame = [](const DspFrameData* f, void* u) {
+        static_cast<std::vector<DspFrameData>*>(u)->push_back(*f);
+    };
+
+    DspConfig cfg{};
+    dsp_config_default(&cfg);
+    cfg.format_id         = DSP_FMT_STD_RETR;
+    cfg.carrier_freq_hz   = 16.0;
+    cfg.sample_rate_hz    = 500.0;
+    cfg.ncod              = 0;
+    cfg.dcp_threshold     = 55;
+    cfg.corrector_enabled = 1;
+    cfg.enable_step_track = 1;
+
+    DspEngine* eng = dsp_create(&cfg, &cb);
+    CHECK(eng != nullptr);
+    CHECK(dsp_set_pc_filter_mode(eng, 1) == DSP_OK);
+
+    for (size_t i = 0; i < raw.size(); i += 250) {
+        CHECK(dsp_push_samples(
+                  eng,
+                  raw.data() + i,
+                  static_cast<int32_t>(std::min<size_t>(250, raw.size() - i)),
+                  0) == DSP_OK);
+    }
+
+    DspSpSearchStatus st{};
+    CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+    CHECK(st.state == DSP_SP_TRACKING);
+    CHECK(st.active_branch == DSP_SP_BRANCH_ACCUM);
+    CHECK(st.profile_cosine >= 0.90);
+    CHECK(std::fabs(st.estimated_period_sec - 40.3064) < 0.015);
+    const double phi_deg = static_cast<double>(st.channel_phase_deg_x10) / 10.0;
+    CHECK(phi_deg >= -85.0 && phi_deg <= -20.0);
+    CHECK(frames.size() >= 2);
+
+    /* Known static RM(1,4) vector slots from the same bench transmitter (ads1282_500hz_f13_16hz.i32) */
+    const std::pair<int, uint8_t> static_ref[] = {
+        {2,7},{3,31},{4,31},{5,31},{6,16},{8,31},{9,31},{10,8},{13,31},{14,0},{15,2},
+        {16,0},{18,31},{19,0},{20,0},{23,31},{24,0},{25,0},{26,15},{27,31},{28,0},
+        {29,0},{31,23},{32,31},{33,0},{34,0},{35,15},{36,31}
+    };
+    int best_matches = 0;
+    for (const auto& f : frames) {
+        int matches = 0;
+        for (const auto& kv : static_ref) {
+            if (kv.first < f.vector_count && f.vectors_5bit[kv.first] == kv.second) {
+                ++matches;
+            }
+        }
+        best_matches = std::max(best_matches, matches);
+        /* Without gated sdvig, random walk corrupted ZU to 18..37 deg instead of ~102.3 deg */
+        CHECK(std::fabs(f.zu_deg - 102.3) < 6.0);
+    }
+    CHECK(best_matches >= 18);
+
+    dsp_destroy(eng);
+    ++g_tests_passed;
+    std::printf("[PASS] test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig (T=%.4fs, phi=%.1f deg, frames=%zu, best_match=%d/28, zu=%.2f/%.2f)\n",
+                st.estimated_period_sec, phi_deg, frames.size(), best_matches, frames[0].zu_deg, frames[1].zu_deg);
+}
+
 } // namespace
 
 int main() {
@@ -1626,6 +1704,7 @@ int main() {
     test_sp_accum_weak_synthetic_drift_cancel_and_recovery();
     test_iq_correlator_arbitrary_phase_and_decoding();
     test_recorded_ads1282_500hz_lowpwr_iq_lock();
+    test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig();
     std::printf("=== ALL %d TESTS PASSED ===\n", g_tests_passed);
     return 0;
 }

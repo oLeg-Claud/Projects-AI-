@@ -248,7 +248,7 @@ struct DspEngine {
 
     void process_virtual_buffer_locked(PendingCallbacks& out_cb) {
         const int32_t ig = std::max<int32_t>(0, cfg.search_window_ig);
-        const int32_t edge_margin = std::max<int32_t>(ig, 16);
+        const int32_t edge_margin = std::max<int32_t>(ig, 20);
 
         bool progress = true;
         while (progress) {
@@ -358,16 +358,22 @@ struct DspEngine {
                 );
 
                 if (sync_res.found) {
-                    /* If peak sits right on the trailing edge of search_len, wait for `edge_margin`
-                     * more virtual samples so we lock onto the exact crest instead of its rising shoulder. */
+                    /* If peak sits right on the trailing edge of search_len, slide past the stale
+                     * prefix so we always inspect at least `edge_margin` samples beyond the crest
+                     * instead of locking onto the rising shoulder (even when forecast_extra > 0
+                     * or search_len is capped at search_cap). */
                     if (num_lags > static_cast<size_t>(edge_margin) &&
-                        sync_res.peak_index >= static_cast<int32_t>(num_lags) - edge_margin &&
-                        virtual_buf.size() < search_len + static_cast<size_t>(edge_margin)) {
+                        sync_res.peak_index >= static_cast<int32_t>(num_lags) - edge_margin) {
                         const size_t safe_drop = (sync_res.peak_index > edge_margin)
                                                      ? static_cast<size_t>(sync_res.peak_index - edge_margin)
                                                      : 0;
                         if (safe_drop > 0) {
                             discard_prefix(safe_drop);
+                            if (virtual_buf.size() >= min_search &&
+                                avail_for_search >= search_cap + static_cast<size_t>(edge_margin)) {
+                                progress = true;
+                                continue;
+                            }
                         }
                         break;
                     }
@@ -498,11 +504,16 @@ struct DspEngine {
                             }
                         );
 
-                        /* Track fine timing offset (sdvig) exactly like OnMyPost2.h line 89 */
+                        /* Track fine timing offset (sdvig) like OnMyPost2.h line 89, but only on
+                         * confident vectors so low-SNR noise outliers cannot random-walk the frame
+                         * off the SP-locked virtual grid. */
+                        const int32_t sdvig_min_rel = std::max<int32_t>(cfg.dcp_threshold, 50);
+                        const int32_t applied_sdvig =
+                            (vres.reliability_pct >= sdvig_min_rel) ? vres.peak_offset_ig : 0;
                         const int64_t next_pos_signed =
                             static_cast<int64_t>(next_vec_pos) +
                             static_cast<int64_t>(DSP_VEC_SAMPLES) +
-                            static_cast<int64_t>(vres.peak_offset_ig);
+                            static_cast<int64_t>(applied_sdvig);
                         next_vec_pos = (next_pos_signed > 0) ? static_cast<size_t>(next_pos_signed) : 0;
                     } else {
                         /* Repeater pause slot: skip exactly one vector duration */
