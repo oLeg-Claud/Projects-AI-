@@ -123,6 +123,9 @@ public:
     const SpTimingSpec& timing_spec() const { return spec_; }
     DspSpSearchState state() const { return state_; }
     DspSpBranch active_branch() const { return active_branch_; }
+    bool is_period_converged() const {
+        return period_converged_ && state_ == DSP_SP_TRACKING && !period_frozen_;
+    }
 
 private:
     struct ExclusionZone {
@@ -237,6 +240,7 @@ private:
     /* Working period & cautious robust linear fit (SP_SEARCH_SPEC §9) */
     double  working_period_sec_{0.0};
     bool    period_frozen_{false};
+    bool    period_converged_{false};
     std::vector<ConfirmedObs> confirmed_obs_;
 
     /* Diagnostics metrics & latest accumulated profile */

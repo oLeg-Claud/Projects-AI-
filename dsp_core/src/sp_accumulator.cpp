@@ -162,6 +162,7 @@ void SpAccumulator::clear_runtime_state(bool clear_exclusions, DspSpRejectReason
 
     working_period_sec_ = spec_.t0_sec;
     period_frozen_      = false;
+    period_converged_   = false;
     confirmed_obs_.clear();
 
     last_z_score_          = 0.0;
@@ -219,6 +220,7 @@ void SpAccumulator::cancel_sync() {
     track_misses_          = 0;
     recovery_frames_       = 0;
     period_frozen_         = false;
+    period_converged_      = false;
     confirmed_obs_.clear();
     pending_assisted_lock_ = AssistedLockEvent{};
     last_sweep_pt_         = latest_pt;
@@ -705,6 +707,7 @@ void SpAccumulator::step_verifying(
         /* Apply confirmed candidate period (clamped strictly inside DeltaT_max, §3 & §9) */
         const double max_dt = spec_.delta_t_max_sec * 0.999;
         working_period_sec_ = std::clamp(cand_period_sec_, spec_.t0_sec - max_dt, spec_.t0_sec + max_dt);
+        period_converged_   = true;
         confirmed_obs_.clear();
         confirmed_obs_.push_back({ 0, static_cast<double>(best_pt) * dt_pt_sec_, 1.0 });
 
@@ -854,6 +857,7 @@ void SpAccumulator::step_tracking(
             /* Confidence lost -> Recovery: freeze period adjustment (§7, §9) */
             state_              = DSP_SP_RECOVERY;
             period_frozen_      = true;
+            period_converged_   = false;
             recovery_frames_    = 0;
             last_reject_reason_ = DSP_SP_REJECT_SIGNAL_LOST;
             last_sweep_pt_      = latest_mf_pt;
@@ -961,6 +965,7 @@ void SpAccumulator::record_confirmed_sp_and_fit_period(
     /* Check skipped-frame ambiguity (§9): freeze period update if frame count is ambiguous */
     if (dk < 1 || dk > 6 || frac_err > 0.12) {
         period_frozen_ = true;
+        period_converged_ = false;
         confirmed_obs_.clear();
         confirmed_obs_.push_back({ 0, t_obs_sec, quality_weight });
         return;
@@ -1031,19 +1036,29 @@ void SpAccumulator::record_confirmed_sp_and_fit_period(
     if (inlier_rms > std::max(0.015, 2.5 * ref_.epsilon95_sec)) return;
 
     /* Enforce inherited DELTA period bound (§3): |T_est - T0| < DeltaT_max */
-    if (std::fabs(fit_T - spec_.t0_sec) >= spec_.delta_t_max_sec) return;
+    if (std::fabs(fit_T - spec_.t0_sec) >= spec_.delta_t_max_sec) {
+        period_converged_ = false;
+        return;
+    }
 
     const double err = fit_T - working_period_sec_;
-    if (std::fabs(err) < kPeriodDeadbandSec) return;
+    if (std::fabs(err) < kPeriodDeadbandSec) {
+        period_converged_ = true;
+        return;
+    }
 
     /* Damped cautious update with single-step clamp (§9) */
     const double max_step = std::max(0.002, kPeriodMaxStepFrac * spec_.delta_t_max_sec);
     const double step = std::clamp(kPeriodAlpha * err, -max_step, max_step);
     const double max_dt = spec_.delta_t_max_sec * 0.999;
     const double new_T = std::clamp(working_period_sec_ + step, spec_.t0_sec - max_dt, spec_.t0_sec + max_dt);
-    if (std::fabs(new_T - working_period_sec_) < 1e-6) return;
+    if (std::fabs(new_T - working_period_sec_) < 1e-6) {
+        period_converged_ = (std::fabs(fit_T - working_period_sec_) <= 2.0 * kPeriodDeadbandSec);
+        return;
+    }
 
     working_period_sec_ = new_T;
+    period_converged_   = (std::fabs(fit_T - working_period_sec_) <= 2.0 * kPeriodDeadbandSec);
     const double new_h = nominal_step_h_ * (working_period_sec_ / spec_.t0_sec);
     const int32_t drift_virt = static_cast<int32_t>(
         std::llround((working_period_sec_ - spec_.t0_sec) / dt_virt_nom_sec_)

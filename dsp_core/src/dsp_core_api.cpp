@@ -79,6 +79,7 @@ struct DspEngine {
     double   frame_phase_rad{0.0};
     double   frame_phase_cos{1.0};
     double   frame_phase_sin{0.0};
+    bool     frame_allow_sdvig{true};
     int32_t  phys_vec_cursor{0};
     int32_t  total_phys_vecs{39};
     size_t   next_vec_pos{0};
@@ -219,6 +220,7 @@ struct DspEngine {
         frame_phase_rad        = 0.0;
         frame_phase_cos        = 1.0;
         frame_phase_sin        = 0.0;
+        frame_allow_sdvig      = true;
         phys_vec_cursor        = 0;
         next_vec_pos           = 0;
         total_virtual_consumed = 0;
@@ -289,6 +291,9 @@ struct DspEngine {
                         frame_phase_rad           = assisted.phase_rad;
                         frame_phase_cos           = c_phi;
                         frame_phase_sin           = s_phi;
+                        /* Assisted/accumulated SP lock already tracks period T & step_h:
+                         * keep RM(1,4) vectors strictly on the SP-anchored virtual grid. */
+                        frame_allow_sdvig         = false;
                         phys_vec_cursor           = 0;
                         last_locked_sync_corr_pct = assisted.reliability_pct;
                         sync_lock_count++;
@@ -405,6 +410,10 @@ struct DspEngine {
                     frame_phase_rad  = sync_res.phase_rad;
                     frame_phase_cos  = std::cos(sync_res.phase_rad);
                     frame_phase_sin  = std::sin(sync_res.phase_rad);
+                    /* Use per-vector peak_offset_ig tracking ONLY on Fast SP before step_h has
+                     * converged to the tracked SP period (fast initial toolface delivery); once
+                     * step_h is converged, anchor RM(1,4) vectors directly to the SP grid. */
+                    frame_allow_sdvig = !(cfg.enable_step_track != 0 && sp_accum.is_period_converged());
 
                     pending_peak     = abs_sync;
                     peak_step        = resampler.step_h();
@@ -454,8 +463,9 @@ struct DspEngine {
             }
 
             if (state == State::DecodingVectors) {
+                const int32_t vec_ig = frame_allow_sdvig ? ig : 0;
                 while (phys_vec_cursor < total_phys_vecs) {
-                    const size_t required_end = next_vec_pos + static_cast<size_t>(DSP_VEC_SAMPLES + ig);
+                    const size_t required_end = next_vec_pos + static_cast<size_t>(DSP_VEC_SAMPLES + vec_ig);
                     if (virtual_buf.size() < required_end) {
                         break;
                     }
@@ -463,8 +473,8 @@ struct DspEngine {
                     const int32_t logical_kod = decoder.physical_to_logical_kod(phys_vec_cursor);
                     if (logical_kod >= 0) {
                         const auto t0 = std::chrono::steady_clock::now();
-                        const size_t win_start = (next_vec_pos >= static_cast<size_t>(ig))
-                                                     ? (next_vec_pos - static_cast<size_t>(ig))
+                        const size_t win_start = (next_vec_pos >= static_cast<size_t>(vec_ig))
+                                                     ? (next_vec_pos - static_cast<size_t>(vec_ig))
                                                      : 0;
                         const int32_t eff_ig = static_cast<int32_t>(next_vec_pos - win_start);
 
@@ -504,12 +514,16 @@ struct DspEngine {
                             }
                         );
 
-                        /* Track fine timing offset (sdvig) like OnMyPost2.h line 89, but only on
-                         * confident vectors so low-SNR noise outliers cannot random-walk the frame
-                         * off the SP-locked virtual grid. */
-                        const int32_t sdvig_min_rel = std::max<int32_t>(cfg.dcp_threshold, 50);
-                        const int32_t applied_sdvig =
-                            (vres.reliability_pct >= sdvig_min_rel) ? vres.peak_offset_ig : 0;
+                        /* Fine per-vector timing shift (sdvig) is only active on pre-convergence
+                         * Fast SP frames and requires high code quality (>= 70%) so noise can
+                         * never pull RM(1,4) decoding off the SP-anchored virtual grid. */
+                        int32_t applied_sdvig = 0;
+                        if (frame_allow_sdvig) {
+                            const int32_t sdvig_min_rel = std::max<int32_t>(cfg.dcp_threshold, 70);
+                            if (vres.reliability_pct >= sdvig_min_rel) {
+                                applied_sdvig = vres.peak_offset_ig;
+                            }
+                        }
                         const int64_t next_pos_signed =
                             static_cast<int64_t>(next_vec_pos) +
                             static_cast<int64_t>(DSP_VEC_SAMPLES) +

@@ -1615,11 +1615,18 @@ void test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig() {
     }
     CHECK(raw.size() > 80000);
 
-    std::vector<DspFrameData> frames;
+    struct Capture {
+        std::vector<DspFrameData> frames;
+        int32_t max_abs_ig{0};
+    } cap;
     DspCallbacks cb{};
-    cb.user_data = &frames;
+    cb.user_data = &cap;
     cb.on_frame = [](const DspFrameData* f, void* u) {
-        static_cast<std::vector<DspFrameData>*>(u)->push_back(*f);
+        static_cast<Capture*>(u)->frames.push_back(*f);
+    };
+    cb.on_vector = [](const DspVectorEvent* v, void* u) {
+        auto* c = static_cast<Capture*>(u);
+        c->max_abs_ig = std::max(c->max_abs_ig, std::abs(v->peak_offset_ig));
     };
 
     DspConfig cfg{};
@@ -1652,7 +1659,8 @@ void test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig() {
     CHECK(std::fabs(st.estimated_period_sec - 40.3064) < 0.015);
     const double phi_deg = static_cast<double>(st.channel_phase_deg_x10) / 10.0;
     CHECK(phi_deg >= -85.0 && phi_deg <= -20.0);
-    CHECK(frames.size() >= 2);
+    CHECK(cap.frames.size() >= 2);
+    CHECK(cap.max_abs_ig == 0); /* Assisted/accumulated frames stay strictly on SP-anchored grid */
 
     /* Known static RM(1,4) vector slots from the same bench transmitter (ads1282_500hz_f13_16hz.i32) */
     const std::pair<int, uint8_t> static_ref[] = {
@@ -1661,7 +1669,7 @@ void test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig() {
         {29,0},{31,23},{32,31},{33,0},{34,0},{35,15},{36,31}
     };
     int best_matches = 0;
-    for (const auto& f : frames) {
+    for (const auto& f : cap.frames) {
         int matches = 0;
         for (const auto& kv : static_ref) {
             if (kv.first < f.vector_count && f.vectors_5bit[kv.first] == kv.second) {
@@ -1669,15 +1677,15 @@ void test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig() {
             }
         }
         best_matches = std::max(best_matches, matches);
-        /* Without gated sdvig, random walk corrupted ZU to 18..37 deg instead of ~102.3 deg */
+        /* Without SP-anchored grid, noisy sdvig random-walk corrupted ZU to 18..37 deg instead of ~102.3 deg */
         CHECK(std::fabs(f.zu_deg - 102.3) < 6.0);
     }
-    CHECK(best_matches >= 18);
+    CHECK(best_matches >= 20);
 
     dsp_destroy(eng);
     ++g_tests_passed;
-    std::printf("[PASS] test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig (T=%.4fs, phi=%.1f deg, frames=%zu, best_match=%d/28, zu=%.2f/%.2f)\n",
-                st.estimated_period_sec, phi_deg, frames.size(), best_matches, frames[0].zu_deg, frames[1].zu_deg);
+    std::printf("[PASS] test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig (T=%.4fs, phi=%.1f deg, frames=%zu, best_match=%d/28, max|ig|=%d, zu=%.2f/%.2f)\n",
+                st.estimated_period_sec, phi_deg, cap.frames.size(), best_matches, cap.max_abs_ig, cap.frames[0].zu_deg, cap.frames[1].zu_deg);
 }
 
 } // namespace
