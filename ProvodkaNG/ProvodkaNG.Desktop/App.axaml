@@ -496,6 +496,7 @@
           <ctrl:ToolfaceDialControl Grid.Row="0"
                                     MinHeight="240"
                                     AngleDeg="{Binding Main.ToolfaceAngleDeg}"
+                                    IsAngleValid="{Binding Main.IsToolfaceAngleValid}"
                                     ReliabilityPct="{Binding Main.ToolfaceReliabilityPct}"
                                     LatencyMs="{Binding Main.ToolfaceLatencyMs}"
                                     Channel="{Binding Main.ToolfaceChannel}"
