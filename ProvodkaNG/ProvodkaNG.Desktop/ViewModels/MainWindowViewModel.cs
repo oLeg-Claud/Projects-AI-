@@ -59,7 +59,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private const int DefaultSignalWindowLength = 1024;
     private const int MaxSignalWindowLength = 4096;
-    private const int FftWindowLength = 512;
     private const int MaxToolfaceTrail = 6;
     private const int MaxSyncHistory = 40;
     private const int StreamWatchdogTimeoutMs = 3000;
@@ -70,6 +69,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly object _signalLock = new();
     private double[] _rawRing = new double[DefaultSignalWindowLength];
     private double[] _firRing = new double[DefaultSignalWindowLength];
+    private readonly double[] _specRawRing = new double[SpectrumSettingsHelper.MaxFftSize];
+    private readonly double[] _specFirRing = new double[SpectrumSettingsHelper.MaxFftSize];
+    private readonly List<SpectrogramSlice> _spectrogramSlices = new(SpectrumSettingsHelper.DefaultHistoryRows);
+    private double[]? _specPeakHoldBuf;
+    private double _specPeakHoldSampleRateHz;
     private readonly CancellationTokenSource _supervisorCts = new();
     private readonly SemaphoreSlim _wakeupSignal = new(0, 1);
     private readonly ProvodkaDockFactory _dockFactory;
@@ -77,7 +81,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private int _ringHead;
     private int _ringFilled;
+    private int _specRingHead;
+    private int _specRingFilled;
     private bool _signalDirty;
+    private bool _specDirty;
+    private bool _specNewSamplesArrived;
     private bool _latestOverflow;
     private long _totalSamples;
     private long _lastSampleTickMs;
@@ -466,6 +474,163 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [ObservableProperty] private SpectrumSnapshot? _latestSpectrum;
+    [ObservableProperty] private IReadOnlyList<SpectrogramSlice> _spectrogramHistory = Array.Empty<SpectrogramSlice>();
+    [ObservableProperty] private double[]? _spectrumPeakHoldDb;
+    [ObservableProperty] private SpectrumDisplayMode _specDisplayMode = SpectrumDisplayMode.Spectrum;
+    [ObservableProperty] private SpectrumSignalSource _specSignalSource = SpectrumSignalSource.Filtered;
+    [ObservableProperty] private SpectrogramPalette _specPalette = SpectrogramPalette.Inferno;
+    [ObservableProperty] private int _specFftSize = SpectrumSettingsHelper.DefaultFftSize;
+    [ObservableProperty] private double _specMaxFreqHz = SpectrumSettingsHelper.DefaultMaxFreqHz;
+    [ObservableProperty] private double _specFloorDb = SpectrumSettingsHelper.DefaultFloorDb;
+    [ObservableProperty] private int _specHistoryRows = SpectrumSettingsHelper.DefaultHistoryRows;
+    [ObservableProperty] private bool _specShowGrid = true;
+    [ObservableProperty] private bool _specPeakHold;
+    [ObservableProperty] private bool _specIsFrozen;
+
+    public bool IsSpecModeSpectrum
+    {
+        get => SpecDisplayMode == SpectrumDisplayMode.Spectrum;
+        set { if (value) SetSpecDisplayMode(SpectrumDisplayMode.Spectrum); }
+    }
+
+    public bool IsSpecModeSpectrogram
+    {
+        get => SpecDisplayMode == SpectrumDisplayMode.Spectrogram;
+        set { if (value) SetSpecDisplayMode(SpectrumDisplayMode.Spectrogram); }
+    }
+
+    public bool IsSpecModeCombined
+    {
+        get => SpecDisplayMode == SpectrumDisplayMode.Combined;
+        set { if (value) SetSpecDisplayMode(SpectrumDisplayMode.Combined); }
+    }
+
+    public bool IsSpecSourceFiltered
+    {
+        get => SpecSignalSource == SpectrumSignalSource.Filtered;
+        set { if (value) SetSpecSignalSource(SpectrumSignalSource.Filtered); }
+    }
+
+    public bool IsSpecSourceRaw
+    {
+        get => SpecSignalSource == SpectrumSignalSource.Raw;
+        set { if (value) SetSpecSignalSource(SpectrumSignalSource.Raw); }
+    }
+
+    public bool IsSpecPaletteInferno
+    {
+        get => SpecPalette == SpectrogramPalette.Inferno;
+        set { if (value) SetSpecPalette(SpectrogramPalette.Inferno); }
+    }
+
+    public bool IsSpecPaletteViridis
+    {
+        get => SpecPalette == SpectrogramPalette.Viridis;
+        set { if (value) SetSpecPalette(SpectrogramPalette.Viridis); }
+    }
+
+    public bool IsSpecPaletteTurbo
+    {
+        get => SpecPalette == SpectrogramPalette.Turbo;
+        set { if (value) SetSpecPalette(SpectrogramPalette.Turbo); }
+    }
+
+    public bool IsSpecPaletteGrayscale
+    {
+        get => SpecPalette == SpectrogramPalette.Grayscale;
+        set { if (value) SetSpecPalette(SpectrogramPalette.Grayscale); }
+    }
+
+    public bool IsSpecFft256
+    {
+        get => SpecFftSize == 256;
+        set { if (value) SetSpecFftSize(256); }
+    }
+
+    public bool IsSpecFft512
+    {
+        get => SpecFftSize == 512;
+        set { if (value) SetSpecFftSize(512); }
+    }
+
+    public bool IsSpecFft1024
+    {
+        get => SpecFftSize == 1024;
+        set { if (value) SetSpecFftSize(1024); }
+    }
+
+    public bool IsSpecFft2048
+    {
+        get => SpecFftSize == 2048;
+        set { if (value) SetSpecFftSize(2048); }
+    }
+
+    public bool IsSpecMaxFreq25
+    {
+        get => Math.Abs(SpecMaxFreqHz - 25.0) < 0.1;
+        set { if (value) SetSpecMaxFreqHz(25.0); }
+    }
+
+    public bool IsSpecMaxFreq65
+    {
+        get => Math.Abs(SpecMaxFreqHz - 65.0) < 0.1;
+        set { if (value) SetSpecMaxFreqHz(65.0); }
+    }
+
+    public bool IsSpecMaxFreq125
+    {
+        get => Math.Abs(SpecMaxFreqHz - 125.0) < 0.1;
+        set { if (value) SetSpecMaxFreqHz(125.0); }
+    }
+
+    public bool IsSpecMaxFreqFull
+    {
+        get => SpecMaxFreqHz <= 0.0;
+        set { if (value) SetSpecMaxFreqHz(0.0); }
+    }
+
+    public bool IsSpecFloor40
+    {
+        get => Math.Abs(SpecFloorDb - (-40.0)) < 0.1;
+        set { if (value) SetSpecFloorDb(-40.0); }
+    }
+
+    public bool IsSpecFloor60
+    {
+        get => Math.Abs(SpecFloorDb - (-60.0)) < 0.1;
+        set { if (value) SetSpecFloorDb(-60.0); }
+    }
+
+    public bool IsSpecFloor80
+    {
+        get => Math.Abs(SpecFloorDb - (-80.0)) < 0.1;
+        set { if (value) SetSpecFloorDb(-80.0); }
+    }
+
+    public bool IsSpecFloor100
+    {
+        get => Math.Abs(SpecFloorDb - (-100.0)) < 0.1;
+        set { if (value) SetSpecFloorDb(-100.0); }
+    }
+
+    public bool IsSpecHistory120
+    {
+        get => SpecHistoryRows == 120;
+        set { if (value) SetSpecHistoryRows(120); }
+    }
+
+    public bool IsSpecHistory240
+    {
+        get => SpecHistoryRows == 240;
+        set { if (value) SetSpecHistoryRows(240); }
+    }
+
+    public bool IsSpecHistory480
+    {
+        get => SpecHistoryRows == 480;
+        set { if (value) SetSpecHistoryRows(480); }
+    }
+
     [ObservableProperty] private int[]? _latestCodeScoresPct;
     [ObservableProperty] private int _latestWinningCode5Bit = -1;
     [ObservableProperty] private IReadOnlyList<int> _syncCorrHistory = Array.Empty<int>();
@@ -913,6 +1078,188 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         FlushPlotsToUi();
     }
 
+    partial void OnSpecShowGridChanged(bool value) => SaveSettingsIfReady();
+
+    partial void OnSpecPeakHoldChanged(bool value)
+    {
+        if (!value)
+        {
+            _specPeakHoldBuf = null;
+            _specPeakHoldSampleRateHz = 0.0;
+            SpectrumPeakHoldDb = null;
+        }
+        else if (LatestSpectrum is { MagnitudesDb.Length: > 0 } cur)
+        {
+            _specPeakHoldBuf = (double[])cur.MagnitudesDb.Clone();
+            _specPeakHoldSampleRateHz = cur.SampleRateHz;
+            SpectrumPeakHoldDb = (double[])_specPeakHoldBuf.Clone();
+        }
+        SaveSettingsIfReady();
+    }
+
+    partial void OnSpecIsFrozenChanged(bool value)
+    {
+        if (!value)
+        {
+            ForceRefreshSpectrumBuffer();
+        }
+    }
+
+    public void SetSpecDisplayMode(SpectrumDisplayMode mode)
+    {
+        if (SpecDisplayMode == mode)
+            return;
+
+        SpecDisplayMode = mode;
+        OnPropertyChanged(nameof(IsSpecModeSpectrum));
+        OnPropertyChanged(nameof(IsSpecModeSpectrogram));
+        OnPropertyChanged(nameof(IsSpecModeCombined));
+        SaveSettingsIfReady();
+    }
+
+    public void SetSpecSignalSource(SpectrumSignalSource source)
+    {
+        if (SpecSignalSource == source)
+            return;
+
+        SpecSignalSource = source;
+        _specPeakHoldBuf = null;
+        _specPeakHoldSampleRateHz = 0.0;
+        SpectrumPeakHoldDb = null;
+        OnPropertyChanged(nameof(IsSpecSourceFiltered));
+        OnPropertyChanged(nameof(IsSpecSourceRaw));
+        ForceRefreshSpectrumBuffer();
+        SaveSettingsIfReady();
+    }
+
+    public void SetSpecPalette(SpectrogramPalette palette)
+    {
+        if (SpecPalette == palette)
+            return;
+
+        SpecPalette = palette;
+        OnPropertyChanged(nameof(IsSpecPaletteInferno));
+        OnPropertyChanged(nameof(IsSpecPaletteViridis));
+        OnPropertyChanged(nameof(IsSpecPaletteTurbo));
+        OnPropertyChanged(nameof(IsSpecPaletteGrayscale));
+        SaveSettingsIfReady();
+    }
+
+    public void SetSpecFftSize(int fftSize)
+    {
+        int normalized = SpectrumSettingsHelper.NormalizeFftSize(fftSize);
+        if (SpecFftSize == normalized)
+            return;
+
+        SpecFftSize = normalized;
+        _specPeakHoldBuf = null;
+        _specPeakHoldSampleRateHz = 0.0;
+        SpectrumPeakHoldDb = null;
+        OnPropertyChanged(nameof(IsSpecFft256));
+        OnPropertyChanged(nameof(IsSpecFft512));
+        OnPropertyChanged(nameof(IsSpecFft1024));
+        OnPropertyChanged(nameof(IsSpecFft2048));
+        ForceRefreshSpectrumBuffer();
+        SaveSettingsIfReady();
+    }
+
+    public void SetSpecMaxFreqHz(double maxFreqHz)
+    {
+        double normalized = SpectrumSettingsHelper.NormalizeMaxFreqHz(maxFreqHz);
+        if (Math.Abs(SpecMaxFreqHz - normalized) < 1e-6)
+            return;
+
+        SpecMaxFreqHz = normalized;
+        OnPropertyChanged(nameof(IsSpecMaxFreq25));
+        OnPropertyChanged(nameof(IsSpecMaxFreq65));
+        OnPropertyChanged(nameof(IsSpecMaxFreq125));
+        OnPropertyChanged(nameof(IsSpecMaxFreqFull));
+        SaveSettingsIfReady();
+    }
+
+    public void SetSpecFloorDb(double floorDb)
+    {
+        double normalized = SpectrumSettingsHelper.NormalizeFloorDb(floorDb);
+        if (Math.Abs(SpecFloorDb - normalized) < 1e-6)
+            return;
+
+        SpecFloorDb = normalized;
+        OnPropertyChanged(nameof(IsSpecFloor40));
+        OnPropertyChanged(nameof(IsSpecFloor60));
+        OnPropertyChanged(nameof(IsSpecFloor80));
+        OnPropertyChanged(nameof(IsSpecFloor100));
+        SaveSettingsIfReady();
+    }
+
+    public void SetSpecHistoryRows(int rows)
+    {
+        int normalized = SpectrumSettingsHelper.NormalizeHistoryRows(rows);
+        if (SpecHistoryRows == normalized)
+            return;
+
+        SpecHistoryRows = normalized;
+        if (_spectrogramSlices.Count > normalized)
+        {
+            _spectrogramSlices.RemoveRange(0, _spectrogramSlices.Count - normalized);
+            SpectrogramHistory = _spectrogramSlices.ToArray();
+        }
+        OnPropertyChanged(nameof(IsSpecHistory120));
+        OnPropertyChanged(nameof(IsSpecHistory240));
+        OnPropertyChanged(nameof(IsSpecHistory480));
+        SaveSettingsIfReady();
+    }
+
+    [RelayCommand]
+    private void ClearSpectrum()
+    {
+        _dispatchToUi(() =>
+        {
+            _spectrogramSlices.Clear();
+            _specPeakHoldBuf = null;
+            _specPeakHoldSampleRateHz = 0.0;
+            SpectrogramHistory = Array.Empty<SpectrogramSlice>();
+            SpectrumPeakHoldDb = null;
+        });
+    }
+
+    private void ForceRefreshSpectrumBuffer()
+    {
+        lock (_signalLock)
+        {
+            if (_specRingFilled >= 64)
+                _specDirty = true;
+        }
+        FlushPlotsToUi();
+    }
+
+    private void NotifySpectrumSelectionFlags()
+    {
+        OnPropertyChanged(nameof(IsSpecModeSpectrum));
+        OnPropertyChanged(nameof(IsSpecModeSpectrogram));
+        OnPropertyChanged(nameof(IsSpecModeCombined));
+        OnPropertyChanged(nameof(IsSpecSourceFiltered));
+        OnPropertyChanged(nameof(IsSpecSourceRaw));
+        OnPropertyChanged(nameof(IsSpecPaletteInferno));
+        OnPropertyChanged(nameof(IsSpecPaletteViridis));
+        OnPropertyChanged(nameof(IsSpecPaletteTurbo));
+        OnPropertyChanged(nameof(IsSpecPaletteGrayscale));
+        OnPropertyChanged(nameof(IsSpecFft256));
+        OnPropertyChanged(nameof(IsSpecFft512));
+        OnPropertyChanged(nameof(IsSpecFft1024));
+        OnPropertyChanged(nameof(IsSpecFft2048));
+        OnPropertyChanged(nameof(IsSpecMaxFreq25));
+        OnPropertyChanged(nameof(IsSpecMaxFreq65));
+        OnPropertyChanged(nameof(IsSpecMaxFreq125));
+        OnPropertyChanged(nameof(IsSpecMaxFreqFull));
+        OnPropertyChanged(nameof(IsSpecFloor40));
+        OnPropertyChanged(nameof(IsSpecFloor60));
+        OnPropertyChanged(nameof(IsSpecFloor80));
+        OnPropertyChanged(nameof(IsSpecFloor100));
+        OnPropertyChanged(nameof(IsSpecHistory120));
+        OnPropertyChanged(nameof(IsSpecHistory240));
+        OnPropertyChanged(nameof(IsSpecHistory480));
+    }
+
     public UsoV2Options BuildUsoV2Options() => new()
     {
         AdaptiveRate = true,
@@ -1110,7 +1457,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 OscShowGrid = OscShowGrid,
                 OscDivideByPga = OscDivideByPga,
                 OscWindowLength = OscWindowLength,
-                OscManualRangeVolts = OscManualRangeVolts
+                OscManualRangeVolts = OscManualRangeVolts,
+                SpecDisplayMode = SpectrumSettingsHelper.ToStoredString(SpecDisplayMode),
+                SpecSignalSource = SpectrumSettingsHelper.ToStoredString(SpecSignalSource),
+                SpecPalette = SpectrumSettingsHelper.ToStoredString(SpecPalette),
+                SpecFftSize = SpecFftSize,
+                SpecMaxFreqHz = SpecMaxFreqHz,
+                SpecFloorDb = SpecFloorDb,
+                SpecHistoryRows = SpecHistoryRows,
+                SpecShowGrid = SpecShowGrid,
+                SpecPeakHold = SpecPeakHold
             },
             DockLayout = _dockFactory.CaptureLayout(Layout)
         };
@@ -1203,6 +1559,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsOscWindow1024));
         OnPropertyChanged(nameof(IsOscWindow2048));
         OnPropertyChanged(nameof(IsOscWindow4096));
+
+        SpecDisplayMode = SpectrumSettingsHelper.ParseDisplayMode(s.SpecDisplayMode);
+        SpecSignalSource = SpectrumSettingsHelper.ParseSignalSource(s.SpecSignalSource);
+        SpecPalette = SpectrumSettingsHelper.ParsePalette(s.SpecPalette);
+        SpecFftSize = SpectrumSettingsHelper.NormalizeFftSize(s.SpecFftSize > 0 ? s.SpecFftSize : SpectrumSettingsHelper.DefaultFftSize);
+        SpecMaxFreqHz = SpectrumSettingsHelper.NormalizeMaxFreqHz(s.SpecMaxFreqHz);
+        SpecFloorDb = SpectrumSettingsHelper.NormalizeFloorDb(s.SpecFloorDb < -1.0 ? s.SpecFloorDb : SpectrumSettingsHelper.DefaultFloorDb);
+        SpecHistoryRows = SpectrumSettingsHelper.NormalizeHistoryRows(s.SpecHistoryRows > 0 ? s.SpecHistoryRows : SpectrumSettingsHelper.DefaultHistoryRows);
+        SpecShowGrid = s.SpecShowGrid;
+        SpecPeakHold = s.SpecPeakHold;
+        NotifySpectrumSelectionFlags();
     }
 
     [RelayCommand]
@@ -1417,8 +1784,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         int validCount = 0;
         int writeIdx = 0;
         bool hasSignal = false;
+        bool hasSpecSignal = false;
+        bool appendSpectrogramSlice = false;
         bool isCyclic = OscSweepMode == OscilloscopeSweepMode.Cyclic;
         bool isFrozen = OscIsFrozen;
+        bool specFrozen = SpecIsFrozen;
+        int fftSize = SpectrumSettingsHelper.NormalizeFftSize(SpecFftSize);
+        bool useRawForSpec = SpecSignalSource == SpectrumSignalSource.Raw;
 
         lock (_signalLock)
         {
@@ -1432,19 +1804,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 writeIdx = _ringHead;
                 overflow = _latestOverflow;
                 totalSamples = _totalSamples;
-
-                // Always build chronological tail for FFT spectrum
-                int fftCount = Math.Min(validCount, FftWindowLength);
-                if (fftCount >= 64)
-                {
-                    fftLinearSnap = new double[fftCount];
-                    int start = (_ringHead - fftCount + ringLen) % ringLen;
-                    int firstPart = Math.Min(fftCount, ringLen - start);
-                    Array.Copy(_firRing, start, fftLinearSnap, 0, firstPart);
-                    int secondPart = fftCount - firstPart;
-                    if (secondPart > 0)
-                        Array.Copy(_firRing, 0, fftLinearSnap, firstPart, secondPart);
-                }
 
                 if (!isFrozen)
                 {
@@ -1466,6 +1825,29 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                         Array.Copy(_firRing, _ringHead, firSnap, 0, tailLen);
                         Array.Copy(_firRing, 0, firSnap, tailLen, _ringHead);
                     }
+                }
+            }
+
+            if (_specDirty && !specFrozen)
+            {
+                _specDirty = false;
+                appendSpectrogramSlice = _specNewSamplesArrived;
+                _specNewSamplesArrived = false;
+                hasSpecSignal = true;
+                totalSamples = _totalSamples;
+
+                int specLen = _specFirRing.Length;
+                int fftCount = Math.Min(_specRingFilled, fftSize);
+                if (fftCount >= 64)
+                {
+                    double[] srcRing = useRawForSpec ? _specRawRing : _specFirRing;
+                    fftLinearSnap = new double[fftCount];
+                    int start = (_specRingHead - fftCount + specLen) % specLen;
+                    int firstPart = Math.Min(fftCount, specLen - start);
+                    Array.Copy(srcRing, start, fftLinearSnap, 0, firstPart);
+                    int secondPart = fftCount - firstPart;
+                    if (secondPart > 0)
+                        Array.Copy(srcRing, 0, fftLinearSnap, firstPart, secondPart);
                 }
             }
         }
@@ -1493,14 +1875,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (!hasSignal && spTrace is null && spStatus is null)
+        if (!hasSignal && !hasSpecSignal && spTrace is null && spStatus is null)
             return;
 
         SpectrumSnapshot? spec = null;
+        SpectrogramSlice? nextSlice = null;
         if (fftLinearSnap is { Length: >= 64 })
         {
             double fsForFft = ActiveSampleRateHz > 1.0 ? ActiveSampleRateHz : 250.0;
-            spec = SignalAnalyzer.ComputeSpectrum(fftLinearSnap, fsForFft, FftWindowLength);
+            spec = SignalAnalyzer.ComputeSpectrum(fftLinearSnap, fsForFft, fftSize);
+            if (appendSpectrogramSlice)
+            {
+                float[] rowDb = new float[spec.MagnitudesDb.Length];
+                for (int i = 0; i < rowDb.Length; i++)
+                    rowDb[i] = (float)spec.MagnitudesDb[i];
+                nextSlice = new SpectrogramSlice(spec.SampleRateHz, rowDb, totalSamples / fsForFft);
+            }
         }
 
         int spPeak = 0;
@@ -1526,8 +1916,42 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 }
                 AdcOverflowFlag = overflow;
                 TotalSamplesReceived = totalSamples;
-                if (spec is not null)
-                    LatestSpectrum = spec;
+            }
+
+            if (spec is not null && !SpecIsFrozen)
+            {
+                LatestSpectrum = spec;
+
+                if (SpecPeakHold)
+                {
+                    if (_specPeakHoldBuf is null ||
+                        _specPeakHoldBuf.Length != spec.MagnitudesDb.Length ||
+                        Math.Abs(_specPeakHoldSampleRateHz - spec.SampleRateHz) > 0.1)
+                    {
+                        _specPeakHoldBuf = (double[])spec.MagnitudesDb.Clone();
+                        _specPeakHoldSampleRateHz = spec.SampleRateHz;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < _specPeakHoldBuf.Length; i++)
+                        {
+                            if (spec.MagnitudesDb[i] > _specPeakHoldBuf[i])
+                                _specPeakHoldBuf[i] = spec.MagnitudesDb[i];
+                        }
+                    }
+                    SpectrumPeakHoldDb = (double[])_specPeakHoldBuf.Clone();
+                }
+
+                if (nextSlice is not null)
+                {
+                    _spectrogramSlices.Add(nextSlice);
+                    int maxRows = SpectrumSettingsHelper.NormalizeHistoryRows(SpecHistoryRows);
+                    if (_spectrogramSlices.Count > maxRows)
+                    {
+                        _spectrogramSlices.RemoveRange(0, _spectrogramSlices.Count - maxRows);
+                    }
+                    SpectrogramHistory = _spectrogramSlices.ToArray();
+                }
             }
 
             if (spTrace is not null)
@@ -2024,15 +2448,27 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             Array.Clear(_rawRing);
             Array.Clear(_firRing);
+            Array.Clear(_specRawRing);
+            Array.Clear(_specFirRing);
             _ringHead = 0;
             _ringFilled = 0;
+            _specRingHead = 0;
+            _specRingFilled = 0;
             _totalSamples = 0;
             _latestOverflow = false;
             _signalDirty = false;
+            _specDirty = false;
+            _specNewSamplesArrived = false;
         }
         _lastSpLockCount = 0;
         _dispatchToUi(() =>
         {
+            _spectrogramSlices.Clear();
+            _specPeakHoldBuf = null;
+            _specPeakHoldSampleRateHz = 0.0;
+            LatestSpectrum = null;
+            SpectrogramHistory = Array.Empty<SpectrogramSlice>();
+            SpectrumPeakHoldDb = null;
             LockedProfile = null;
             LiveSyncCorrTrace = null;
             LiveSyncCorrSignedPct = 0;
@@ -2448,18 +2884,28 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         lock (_signalLock)
         {
             int ringLen = _rawRing.Length;
+            int specLen = _specRawRing.Length;
             int n = Math.Min(block.RawSamples.Length, block.FilteredSamples.Length);
             bool wasEmpty = _totalSamples == 0;
             for (int i = 0; i < n; i++)
             {
-                _rawRing[_ringHead] = block.RawSamples[i];
-                _firRing[_ringHead] = block.FilteredSamples[i];
+                double raw = block.RawSamples[i];
+                double fir = block.FilteredSamples[i];
+                _rawRing[_ringHead] = raw;
+                _firRing[_ringHead] = fir;
                 _ringHead = (_ringHead + 1) % ringLen;
+
+                _specRawRing[_specRingHead] = raw;
+                _specFirRing[_specRingHead] = fir;
+                _specRingHead = (_specRingHead + 1) % specLen;
             }
             _ringFilled = Math.Min(ringLen, _ringFilled + n);
+            _specRingFilled = Math.Min(specLen, _specRingFilled + n);
             _totalSamples += n;
             _latestOverflow = block.OverflowDetected;
             _signalDirty = true;
+            _specDirty = true;
+            _specNewSamplesArrived = true;
 
             // If running without UI timer (headless tests) or first chunk arrives, flush right away
             shouldFlushImmediately = wasEmpty || _uiPlotTimer is null;

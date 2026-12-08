@@ -338,11 +338,22 @@
       </Border>
     </DataTemplate>
 
-    <!-- 3. Окно: Спектр (БПФ) -->
+    <!-- 3. Окно: Спектр / Спектрограмма (БПФ) -->
     <DataTemplate x:DataType="dp:SpectrumDocument">
       <Border Background="{DynamicResource BgPanelBrush}" Padding="6">
         <ctrl:SpectrumControl Spectrum="{Binding Main.LatestSpectrum}"
+                              SpectrogramHistory="{Binding Main.SpectrogramHistory}"
+                              PeakHoldDb="{Binding Main.SpectrumPeakHoldDb}"
                               CarrierFreqHz="{Binding Main.CarrierFreqHz}"
+                              DisplayMode="{Binding Main.SpecDisplayMode}"
+                              SignalSource="{Binding Main.SpecSignalSource}"
+                              Palette="{Binding Main.SpecPalette}"
+                              MaxFreqHz="{Binding Main.SpecMaxFreqHz}"
+                              FloorDb="{Binding Main.SpecFloorDb}"
+                              HistoryRows="{Binding Main.SpecHistoryRows}"
+                              ShowGrid="{Binding Main.SpecShowGrid}"
+                              ShowPeakHold="{Binding Main.SpecPeakHold}"
+                              IsFrozen="{Binding Main.SpecIsFrozen}"
                               IsDarkTheme="{Binding Main.IsDarkTheme}" />
       </Border>
     </DataTemplate>

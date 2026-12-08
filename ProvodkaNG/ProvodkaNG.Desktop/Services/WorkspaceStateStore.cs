@@ -50,6 +50,17 @@ public sealed class AppSettingsDto
     public bool OscDivideByPga { get; set; } = true;
     public int OscWindowLength { get; set; } = 1024;
     public double OscManualRangeVolts { get; set; } = 0.0;
+
+    // Spectrum & Spectrogram display preferences
+    public string? SpecDisplayMode { get; set; }
+    public string? SpecSignalSource { get; set; }
+    public string? SpecPalette { get; set; }
+    public int SpecFftSize { get; set; } = 512;
+    public double SpecMaxFreqHz { get; set; } = 65.0;
+    public double SpecFloorDb { get; set; } = -80.0;
+    public int SpecHistoryRows { get; set; } = 240;
+    public bool SpecShowGrid { get; set; } = true;
+    public bool SpecPeakHold { get; set; } = false;
 }
 
 public sealed class DockNodeDto

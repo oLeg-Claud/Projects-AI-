@@ -1338,4 +1338,125 @@ public sealed class MainWindowViewModelTests
         Assert.False(vm.HasSpRejectReason);
         Assert.Empty(vm.SyncCorrHistory);
     }
+
+    [Fact]
+    public void SpectrumAndSpectrogramSettings_PersistAcrossSessions()
+    {
+        string tempPath = Path.Combine(Path.GetTempPath(), $"provodka_spec_{Guid.NewGuid():N}.json");
+        try
+        {
+            using (var vm1 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath))
+            {
+                // Defaults match classic Spectrum analyzer
+                Assert.Equal(SpectrumDisplayMode.Spectrum, vm1.SpecDisplayMode);
+                Assert.True(vm1.IsSpecModeSpectrum);
+                Assert.Equal(SpectrumSignalSource.Filtered, vm1.SpecSignalSource);
+                Assert.Equal(SpectrogramPalette.Inferno, vm1.SpecPalette);
+                Assert.Equal(512, vm1.SpecFftSize);
+                Assert.Equal(65.0, vm1.SpecMaxFreqHz, precision: 3);
+                Assert.Equal(-80.0, vm1.SpecFloorDb, precision: 3);
+                Assert.Equal(240, vm1.SpecHistoryRows);
+                Assert.True(vm1.SpecShowGrid);
+                Assert.False(vm1.SpecPeakHold);
+
+                // Configure Spectrogram & custom settings
+                vm1.SetSpecDisplayMode(SpectrumDisplayMode.Spectrogram);
+                vm1.SetSpecSignalSource(SpectrumSignalSource.Raw);
+                vm1.SetSpecPalette(SpectrogramPalette.Viridis);
+                vm1.SetSpecFftSize(1024);
+                vm1.SetSpecMaxFreqHz(25.0);
+                vm1.SetSpecFloorDb(-60.0);
+                vm1.SetSpecHistoryRows(120);
+                vm1.SpecShowGrid = false;
+                vm1.SpecPeakHold = true;
+            }
+
+            using var vm2 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath);
+
+            Assert.Equal(SpectrumDisplayMode.Spectrogram, vm2.SpecDisplayMode);
+            Assert.True(vm2.IsSpecModeSpectrogram);
+            Assert.Equal(SpectrumSignalSource.Raw, vm2.SpecSignalSource);
+            Assert.True(vm2.IsSpecSourceRaw);
+            Assert.Equal(SpectrogramPalette.Viridis, vm2.SpecPalette);
+            Assert.True(vm2.IsSpecPaletteViridis);
+            Assert.Equal(1024, vm2.SpecFftSize);
+            Assert.True(vm2.IsSpecFft1024);
+            Assert.Equal(25.0, vm2.SpecMaxFreqHz, precision: 3);
+            Assert.True(vm2.IsSpecMaxFreq25);
+            Assert.Equal(-60.0, vm2.SpecFloorDb, precision: 3);
+            Assert.True(vm2.IsSpecFloor60);
+            Assert.Equal(120, vm2.SpecHistoryRows);
+            Assert.True(vm2.IsSpecHistory120);
+            Assert.False(vm2.SpecShowGrid);
+            Assert.True(vm2.SpecPeakHold);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    [Fact]
+    public async Task SpectrogramHistory_AccumulatesSlices_SwitchesSource_AndRespectsFreezeAndClear()
+    {
+        var fake = new FakeDspEngine();
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => fake,
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM4", true, 206, DspStatusCode.Ok),
+            autoStart: true);
+
+        for (int i = 0; i < 40 && !vm.IsConnected; i++)
+            await Task.Delay(25);
+
+        Assert.True(vm.IsConnected);
+        vm.SetSpecDisplayMode(SpectrumDisplayMode.Combined);
+        vm.SpecPeakHold = true;
+
+        const double fs = 250.0;
+        double[] raw50Hz = new double[256];
+        double[] fir5Hz = new double[256];
+        for (int i = 0; i < 256; i++)
+        {
+            raw50Hz[i] = Math.Sin(2.0 * Math.PI * 50.0 * i / fs);
+            fir5Hz[i] = Math.Sin(2.0 * Math.PI * 5.0 * i / fs);
+        }
+
+        // Push two blocks (Filtered source -> ~5 Hz peak)
+        fake.EmitSignal(new SignalSnapshot(raw50Hz, fir5Hz, OverflowDetected: false));
+        fake.EmitSignal(new SignalSnapshot(raw50Hz, fir5Hz, OverflowDetected: false));
+
+        Assert.NotNull(vm.LatestSpectrum);
+        Assert.InRange(vm.LatestSpectrum!.PeakFrequencyHz, 4.0, 6.0);
+        Assert.Equal(2, vm.SpectrogramHistory.Count);
+        Assert.NotNull(vm.SpectrumPeakHoldDb);
+        Assert.Equal(vm.LatestSpectrum.MagnitudesDb.Length, vm.SpectrumPeakHoldDb!.Length);
+
+        // Switch signal source to RAW -> immediately recomputes ~50 Hz peak without pushing phantom waterfall row
+        vm.SetSpecSignalSource(SpectrumSignalSource.Raw);
+        Assert.NotNull(vm.LatestSpectrum);
+        Assert.InRange(vm.LatestSpectrum!.PeakFrequencyHz, 48.0, 52.0);
+        Assert.Equal(2, vm.SpectrogramHistory.Count);
+
+        // Freeze pauses further spectrogram slices
+        vm.SpecIsFrozen = true;
+        fake.EmitSignal(new SignalSnapshot(raw50Hz, fir5Hz, OverflowDetected: false));
+        Assert.Equal(2, vm.SpectrogramHistory.Count);
+
+        // Unfreeze & clear
+        vm.SpecIsFrozen = false;
+        vm.ClearSpectrumCommand.Execute(null);
+        Assert.Empty(vm.SpectrogramHistory);
+        Assert.Null(vm.SpectrumPeakHoldDb);
+    }
 }
