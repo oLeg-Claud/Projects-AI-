@@ -80,11 +80,28 @@ struct DspEngine {
     double   frame_phase_cos{1.0};
     double   frame_phase_sin{0.0};
     bool     frame_allow_sdvig{true};
+    int32_t  frame_lock_rel_pct{0};
+    bool     frame_lock_was_fast{false};
+    int32_t  frame_rm_count{0};
+    double   frame_rm_best_sum{0.0};
+    double   frame_rm_second_sum{0.0};
+    double   frame_rm_margin_sum{0.0};
+    double   frame_rm_ratio_sum{0.0};
     int32_t  phys_vec_cursor{0};
     int32_t  total_phys_vecs{39};
     size_t   next_vec_pos{0};
     int64_t  total_virtual_consumed{0};
     int64_t  last_sync_abs_pos{-1};
+
+    void reset_frame_rm_stats_locked(int32_t lock_rel_pct = 0, bool was_fast = false) {
+        frame_lock_rel_pct  = lock_rel_pct;
+        frame_lock_was_fast = was_fast;
+        frame_rm_count      = 0;
+        frame_rm_best_sum   = 0.0;
+        frame_rm_second_sum = 0.0;
+        frame_rm_margin_sum = 0.0;
+        frame_rm_ratio_sum  = 0.0;
+    }
 
     /* Continuous live Sync Preamble (СП) correlation trace (-100..+100%):
      * 1024 buckets x 32 virtual samples = 32,768 virtual samples (~1.83 full frames visible on screen).
@@ -221,6 +238,7 @@ struct DspEngine {
         frame_phase_cos        = 1.0;
         frame_phase_sin        = 0.0;
         frame_allow_sdvig      = true;
+        reset_frame_rm_stats_locked();
         phys_vec_cursor        = 0;
         next_vec_pos           = 0;
         total_virtual_consumed = 0;
@@ -284,35 +302,116 @@ struct DspEngine {
                             }
                         }
 
+                        /* Also inspect raw phase-invariant |IQ| crest in +/- 18 virtual samples
+                         * (> +/- 1 chip = 13): if a strong direct signal arrived with a jumped
+                         * phase or on a neighboring main lobe, snap immediately to argmax |IQ|
+                         * so we NEVER decode a strong signal on a stale-phase flank or sidelobe. */
+                        const int64_t iq_lo = std::max<int64_t>(0, approx_idx - 18);
+                        const int64_t iq_hi = std::min<int64_t>(max_idx, approx_idx + 18);
+                        int64_t best_iq_idx = best_idx;
+                        double  best_iq_mag = -1.0;
+                        double  best_iq_i   = 0.0;
+                        double  best_iq_q   = 0.0;
+                        for (int64_t idx = iq_lo; idx <= iq_hi; ++idx) {
+                            const dsp::SyncIqResult iq = correlator.correlate_sync_iq_at(
+                                virtual_buf.data() + idx
+                            );
+                            const double mag = std::hypot(iq.i, iq.q);
+                            if (mag > best_iq_mag) {
+                                best_iq_mag = mag;
+                                best_iq_i   = iq.i;
+                                best_iq_q   = iq.q;
+                                best_iq_idx = idx;
+                            }
+                        }
+
+                        int32_t lock_pol     = assisted.polarity;
+                        double  lock_phi     = assisted.phase_rad;
+                        double  lock_cos     = c_phi;
+                        double  lock_sin     = s_phi;
+                        int32_t lock_rel_pct = assisted.reliability_pct;
+                        bool    upgraded_to_iq_crest = false;
+
+                        const int32_t best_iq_pct = std::clamp<int32_t>(
+                            static_cast<int32_t>(std::lround(std::min(1.0, best_iq_mag) * 100.0)),
+                            0,
+                            100
+                        );
+                        if (best_iq_pct >= cfg.dcp_threshold && best_iq_mag > 1e-9) {
+                            constexpr double kPiLocal = 3.14159265358979323846;
+                            const double iq_phi = std::atan2(best_iq_q, best_iq_i);
+                            double dphi = iq_phi - assisted.phase_rad;
+                            while (dphi <= -kPiLocal) dphi += 2.0 * kPiLocal;
+                            while (dphi >   kPiLocal) dphi -= 2.0 * kPiLocal;
+                            const bool stronger_or_shifted =
+                                (best_iq_mag > best_signed_c * 1.04) ||
+                                (std::llabs(best_iq_idx - best_idx) >= 2) ||
+                                (std::fabs(dphi) > 15.0 * (kPiLocal / 180.0));
+                            if (stronger_or_shifted) {
+                                upgraded_to_iq_crest = true;
+                                best_idx     = best_iq_idx;
+                                lock_phi     = iq_phi;
+                                lock_cos     = std::cos(iq_phi);
+                                lock_sin     = std::sin(iq_phi);
+                                lock_pol     = (best_iq_i >= -1e-9) ? 1 : -1;
+                                lock_rel_pct = best_iq_pct;
+
+                                const double sp_in_sample =
+                                    last_in -
+                                    static_cast<double>(static_cast<int64_t>(virtual_buf.size() - 1) - best_idx) *
+                                    resampler.step_h();
+                                dsp::SpAccumulator::PeriodAdjustment fast_adj{};
+                                sp_accum.report_fast_lock(
+                                    sp_in_sample,
+                                    lock_pol,
+                                    lock_phi,
+                                    lock_rel_pct,
+                                    cfg.enable_step_track != 0,
+                                    fast_adj
+                                );
+                                if (fast_adj.should_apply && cfg.enable_step_track != 0) {
+                                    resampler.apply_cautious_step_h(
+                                        fast_adj.new_step_h,
+                                        fast_adj.max_rel_delta,
+                                        fast_adj.drift_virt_id
+                                    );
+                                }
+                            }
+                        }
+
                         const int64_t abs_sync = total_virtual_consumed + best_idx;
                         last_sync_abs_pos = abs_sync;
                         frame_number++;
-                        frame_phase               = assisted.polarity;
-                        frame_phase_rad           = assisted.phase_rad;
-                        frame_phase_cos           = c_phi;
-                        frame_phase_sin           = s_phi;
-                        /* Assisted/accumulated SP lock already tracks period T & step_h:
-                         * keep RM(1,4) vectors strictly on the SP-anchored virtual grid. */
-                        frame_allow_sdvig         = false;
+                        frame_phase               = lock_pol;
+                        frame_phase_rad           = lock_phi;
+                        frame_phase_cos           = lock_cos;
+                        frame_phase_sin           = lock_sin;
+                        /* Assisted/accumulated SP lock already tracks period T & step_h;
+                         * if upgraded to a strong |IQ| crest before period convergence,
+                         * behave identically to Fast SP so large clock drift stays tracked. */
+                        frame_allow_sdvig         = upgraded_to_iq_crest
+                            ? !(cfg.enable_step_track != 0 && sp_accum.is_period_converged())
+                            : false;
+                        reset_frame_rm_stats_locked(lock_rel_pct, upgraded_to_iq_crest);
                         phys_vec_cursor           = 0;
-                        last_locked_sync_corr_pct = assisted.reliability_pct;
+                        last_locked_sync_corr_pct = lock_rel_pct;
                         sync_lock_count++;
 
-                        if (assisted.has_profile) {
+                        if (assisted.has_profile && !upgraded_to_iq_crest) {
                             locked_profile.assign(assisted.profile_pct.begin(), assisted.profile_pct.end());
                             pending_peak = -1;
                         } else {
                             pending_peak     = abs_sync;
                             peak_step        = resampler.step_h();
-                            pending_peak_cos = c_phi;
-                            pending_peak_sin = s_phi;
-                            pending_peak_pol = assisted.polarity;
+                            pending_peak_cos = lock_cos;
+                            pending_peak_sin = lock_sin;
+                            pending_peak_pol = lock_pol;
                         }
 
                         {
                             const int32_t signed_lock = (frame_phase >= 0)
-                                ? assisted.reliability_pct
-                                : -assisted.reliability_pct;
+                                ? lock_rel_pct
+                                : -lock_rel_pct;
                             if (std::abs(signed_lock) > std::abs(sync_bucket_peak)) {
                                 sync_bucket_peak = signed_lock;
                             }
@@ -321,7 +420,7 @@ struct DspEngine {
                         decoder.begin_frame(
                             frame_number,
                             frame_phase,
-                            assisted.reliability_pct,
+                            lock_rel_pct,
                             resampler.step_h(),
                             resampler.last_drift_id()
                         );
@@ -414,6 +513,7 @@ struct DspEngine {
                      * converged to the tracked SP period (fast initial toolface delivery); once
                      * step_h is converged, anchor RM(1,4) vectors directly to the SP grid. */
                     frame_allow_sdvig = !(cfg.enable_step_track != 0 && sp_accum.is_period_converged());
+                    reset_frame_rm_stats_locked(sync_res.reliability_pct, true);
 
                     pending_peak     = abs_sync;
                     peak_step        = resampler.step_h();
@@ -488,6 +588,29 @@ struct DspEngine {
                             std::chrono::steady_clock::now() - t0
                         ).count();
 
+                        /* Accumulate per-frame RM(1,4) code quality (best vs 2nd-best separation)
+                         * to verify the active SP hypothesis against sidelobes / wrong phase. */
+                        {
+                            int32_t b1 = 0;
+                            int32_t b2 = 0;
+                            for (int32_t m = 0; m < DSP_RM14_CODES; ++m) {
+                                const int32_t sc = std::abs(vres.code_scores_pct[m]);
+                                if (sc > b1) {
+                                    b2 = b1;
+                                    b1 = sc;
+                                } else if (sc > b2) {
+                                    b2 = sc;
+                                }
+                            }
+                            frame_rm_count++;
+                            frame_rm_best_sum   += static_cast<double>(b1);
+                            frame_rm_second_sum += static_cast<double>(b2);
+                            frame_rm_margin_sum += static_cast<double>(b1 - b2);
+                            frame_rm_ratio_sum  += (b2 > 0)
+                                ? (static_cast<double>(b1) / static_cast<double>(b2))
+                                : 10.0;
+                        }
+
                         if (callbacks.on_vector) {
                             DspVectorEvent vevt{};
                             vevt.frame_number    = frame_number;
@@ -546,6 +669,19 @@ struct DspEngine {
 
                 if (phys_vec_cursor >= total_phys_vecs) {
                     decoder.finish_frame();
+                    if (frame_rm_count > 0) {
+                        const double inv_n = 1.0 / static_cast<double>(frame_rm_count);
+                        dsp::SpAccumulator::FrameRmQuality rm_q{};
+                        rm_q.vector_count       = frame_rm_count;
+                        rm_q.sp_reliability_pct = frame_lock_rel_pct;
+                        rm_q.mean_best_pct      = frame_rm_best_sum * inv_n;
+                        rm_q.mean_second_pct    = frame_rm_second_sum * inv_n;
+                        rm_q.mean_margin_pct    = frame_rm_margin_sum * inv_n;
+                        rm_q.mean_ratio         = frame_rm_ratio_sum * inv_n;
+                        rm_q.was_fast_branch    = frame_lock_was_fast;
+                        sp_accum.report_frame_rm_quality(rm_q);
+                    }
+                    reset_frame_rm_stats_locked();
                     if (callbacks.on_frame) {
                         out_cb.frames.push_back(decoder.current_frame());
                     }

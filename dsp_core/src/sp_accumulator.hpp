@@ -52,6 +52,16 @@ public:
         int32_t drift_virt_id{0};
     };
 
+    struct FrameRmQuality {
+        int32_t vector_count{0};
+        int32_t sp_reliability_pct{0};
+        double  mean_best_pct{0.0};
+        double  mean_second_pct{0.0};
+        double  mean_margin_pct{0.0};
+        double  mean_ratio{1.0};
+        bool    was_fast_branch{false};
+    };
+
     SpAccumulator();
 
     /**
@@ -103,6 +113,15 @@ public:
         bool enable_step_track,
         PeriodAdjustment& out_period_adj
     );
+
+    /**
+     * Validate active SP hypothesis against decoded RM(1,4) vector quality for the
+     * just-completed frame. Detects sidelobe / off-center / wrong-phase or pure-noise
+     * false locks, re-centering onto a nearby true main-lobe crest when available or
+     * rejecting & excluding the bad hypothesis cleanly.
+     * Returns true if the hypothesis was re-centered or rejected.
+     */
+    bool report_frame_rm_quality(const FrameRmQuality& quality);
 
     /** Returns true if a confirmed assisted weak-SP lock is ready to hand off to DspEngine. */
     bool take_assisted_lock(AssistedLockEvent& out_evt);
@@ -236,6 +255,7 @@ private:
 
     int32_t track_misses_{0};
     int32_t recovery_frames_{0};
+    int32_t rm_bad_streak_{0};
 
     /* Working period & cautious robust linear fit (SP_SEARCH_SPEC §9) */
     double  working_period_sec_{0.0};

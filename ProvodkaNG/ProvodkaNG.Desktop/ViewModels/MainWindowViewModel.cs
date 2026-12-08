@@ -243,6 +243,54 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 SetThemeMode(AppThemeMode.System);
         }
     }
+
+    public bool IsPlaybackSpeed1Selected
+    {
+        get => SelectedSpeed?.Multiplier == 1;
+        set { if (value) SelectPlaybackSpeedMultiplier(1); }
+    }
+
+    public bool IsPlaybackSpeed2Selected
+    {
+        get => SelectedSpeed?.Multiplier == 2;
+        set { if (value) SelectPlaybackSpeedMultiplier(2); }
+    }
+
+    public bool IsPlaybackSpeed4Selected
+    {
+        get => SelectedSpeed?.Multiplier == 4;
+        set { if (value) SelectPlaybackSpeedMultiplier(4); }
+    }
+
+    public bool IsPlaybackSpeed8Selected
+    {
+        get => SelectedSpeed?.Multiplier == 8;
+        set { if (value) SelectPlaybackSpeedMultiplier(8); }
+    }
+
+    public bool IsPlaybackSpeedMaxSelected
+    {
+        get => SelectedSpeed?.Multiplier == 0;
+        set { if (value) SelectPlaybackSpeedMultiplier(0); }
+    }
+
+    private void SelectPlaybackSpeedMultiplier(int multiplier)
+    {
+        SpeedOption? match = SpeedOptions.FirstOrDefault(o => o.Multiplier == multiplier);
+        if (match is not null && !ReferenceEquals(SelectedSpeed, match))
+        {
+            SelectedSpeed = match;
+        }
+    }
+
+    private void NotifyPlaybackSpeedSelectionFlags()
+    {
+        OnPropertyChanged(nameof(IsPlaybackSpeed1Selected));
+        OnPropertyChanged(nameof(IsPlaybackSpeed2Selected));
+        OnPropertyChanged(nameof(IsPlaybackSpeed4Selected));
+        OnPropertyChanged(nameof(IsPlaybackSpeed8Selected));
+        OnPropertyChanged(nameof(IsPlaybackSpeedMaxSelected));
+    }
     [ObservableProperty] private bool _isConnected;
     [ObservableProperty] private bool _isSmpPlayerActive;
     [ObservableProperty] private string _activeSmpFileName = string.Empty;
@@ -579,6 +627,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     partial void OnSelectedSpeedChanged(SpeedOption value)
     {
         if (value is null) return;
+        NotifyPlaybackSpeedSelectionFlags();
         SaveSettingsIfReady();
         if (_isSmpMode && !string.IsNullOrEmpty(_pendingSmpPath))
         {

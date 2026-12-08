@@ -29,6 +29,28 @@
             <MenuItem Header="Закрыть .smp и вернуться к УСО32"
                       Command="{Binding CloseSmpAndReturnToUsoCommand}"
                       IsEnabled="{Binding IsSmpPlayerActive}" />
+            <MenuItem Header="Скорость воспроизведения">
+              <MenuItem Header="×1 (реал. время)"
+                        ToggleType="Radio"
+                        GroupName="SmpPlaybackSpeed"
+                        IsChecked="{Binding IsPlaybackSpeed1Selected, Mode=TwoWay}" />
+              <MenuItem Header="×2"
+                        ToggleType="Radio"
+                        GroupName="SmpPlaybackSpeed"
+                        IsChecked="{Binding IsPlaybackSpeed2Selected, Mode=TwoWay}" />
+              <MenuItem Header="×4"
+                        ToggleType="Radio"
+                        GroupName="SmpPlaybackSpeed"
+                        IsChecked="{Binding IsPlaybackSpeed4Selected, Mode=TwoWay}" />
+              <MenuItem Header="×8"
+                        ToggleType="Radio"
+                        GroupName="SmpPlaybackSpeed"
+                        IsChecked="{Binding IsPlaybackSpeed8Selected, Mode=TwoWay}" />
+              <MenuItem Header="MAX"
+                        ToggleType="Radio"
+                        GroupName="SmpPlaybackSpeed"
+                        IsChecked="{Binding IsPlaybackSpeedMaxSelected, Mode=TwoWay}" />
+            </MenuItem>
             <Separator />
             <MenuItem Header="Выход" Command="{Binding ExitApplicationCommand}" />
           </MenuItem>
@@ -57,6 +79,10 @@
               <MenuItem Header="Кодировка №1" Command="{Binding SetCodebookCommand}" CommandParameter="0" />
               <MenuItem Header="Кодировка №2" Command="{Binding SetCodebookCommand}" CommandParameter="1" />
             </MenuItem>
+            <Separator />
+            <MenuItem Header="Корректор УСО32"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding CorrectorEnabled, Mode=TwoWay}" />
             <Separator />
             <MenuItem Header="Отменить синхронизацию СП" Command="{Binding CancelSyncCommand}" />
             <MenuItem Header="Сбросить историю поиска СП" Command="{Binding ResetSpHistoryCommand}" />

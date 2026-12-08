@@ -98,31 +98,6 @@
           </Expander>
 
           <Separator Background="{DynamicResource BorderSubtleBrush}" Margin="0,2" />
-          <TextBlock Text="ПЛЕЕР ЗАПИСЕЙ (.SMP)" Classes="section-title" />
-
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-            <Button Grid.Column="0"
-                    Content="Открыть .smp..."
-                    Command="{Binding Main.OpenSmpFileCommand}"
-                    HorizontalAlignment="Stretch" />
-            <ComboBox Grid.Column="1"
-                      ItemsSource="{Binding Main.SpeedOptions}"
-                      SelectedItem="{Binding Main.SelectedSpeed}"
-                      MinWidth="88">
-              <ComboBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:SpeedOption">
-                  <TextBlock Text="{Binding DisplayName}" />
-                </DataTemplate>
-              </ComboBox.ItemTemplate>
-            </ComboBox>
-          </Grid>
-
-          <Button Content="Закрыть .smp → Вернуться к УСО32"
-                  Command="{Binding Main.CloseSmpAndReturnToUsoCommand}"
-                  IsVisible="{Binding Main.IsSmpPlayerActive}"
-                  HorizontalAlignment="Stretch" />
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Margin="0,2" />
           <TextBlock Text="ПАРАМЕТРЫ ЦОС" Classes="section-title" />
 
           <StackPanel Spacing="3">
@@ -167,7 +142,6 @@
             <Slider Minimum="20" Maximum="95" Value="{Binding Main.DcpThreshold}" />
           </StackPanel>
 
-          <CheckBox Content="Корректор УСО32" IsChecked="{Binding Main.CorrectorEnabled}" />
           <CheckBox Content="Автоподстройка шага" IsChecked="{Binding Main.EnableStepTrack}" />
 
           <Separator Background="{DynamicResource BorderSubtleBrush}" Margin="0,2" />

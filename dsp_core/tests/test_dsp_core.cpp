@@ -6,6 +6,7 @@
 #include "../src/uso_proto_v2.hpp"
 #include "../src/pc_frontend_filter.hpp"
 #include "../src/sp_timing_model.hpp"
+#include "../src/sp_accumulator.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -1688,6 +1689,319 @@ void test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig() {
                 st.estimated_period_sec, phi_deg, cap.frames.size(), best_matches, cap.max_abs_ig, cap.frames[0].zu_deg, cap.frames[1].zu_deg);
 }
 
+/* Test 22: Air-coupled weak phase-shifted lock (phi ~ -85 deg) -> direct wired strong signal
+ * (phi ~ +12 deg, +pol) WITHOUT resetting SP history.
+ * Reproduces the exact stale-phase flank/sidelobe trap (-79 deg -> -46 deg, RM 70-77%):
+ * verifies immediate re-centering to the true main-lobe crest (+12 deg) with >= 90% RM quality. */
+void test_phase_jump_air_to_direct_recenter_without_reset() {
+    auto load_i32_vec = [](const char* path) {
+        std::ifstream in(path, std::ios::binary);
+        CHECK(in.good());
+        std::vector<double> out;
+        int32_t s = 0;
+        while (in.read(reinterpret_cast<char*>(&s), sizeof(s))) {
+            out.push_back(static_cast<double>(s));
+        }
+        return out;
+    };
+
+    const auto lowpwr = load_i32_vec(DSP_TEST_FIXTURES "/ads1282_500hz_f13_16hz_lowpwr.i32");
+    const auto normal = load_i32_vec(DSP_TEST_FIXTURES "/ads1282_500hz_f13_16hz.i32");
+    CHECK(lowpwr.size() > 90000);
+    CHECK(normal.size() > 60000);
+
+    /* Find exact SP start sample in `normal` and `lowpwr` (500 Hz, f=16 Hz, fmt=13) so we can
+     * splice the strong direct-wired frames right onto the predicted forecast instant of `lowpwr`
+     * with a ~97 deg phase jump (-85 deg -> +12 deg, inverting `normal` from -168 deg to +12 deg). */
+    const double nom_h = dsp::compute_nominal_step_h(500.0, 16.0, DSP_SRC_LEGACY_SERIAL);
+    const auto spec = dsp::compute_sp_timing_spec(DSP_FMT_STD_RETR, 16.0);
+    const int64_t frame_in_samples = static_cast<int64_t>(std::llround(spec.t0_sec * 500.0)); /* ~20153 */
+
+    struct Capture {
+        std::vector<DspFrameData> frames;
+        std::vector<double> frame_mean_rm_pct;
+        double cur_rm_sum{0.0};
+        int32_t cur_rm_cnt{0};
+    } cap;
+    DspCallbacks cb{};
+    cb.user_data = &cap;
+    cb.on_vector = [](const DspVectorEvent* v, void* u) {
+        auto* c = static_cast<Capture*>(u);
+        c->cur_rm_sum += static_cast<double>(v->reliability_pct);
+        c->cur_rm_cnt += 1;
+    };
+    cb.on_frame = [](const DspFrameData* f, void* u) {
+        auto* c = static_cast<Capture*>(u);
+        c->frames.push_back(*f);
+        const double avg = (c->cur_rm_cnt > 0) ? (c->cur_rm_sum / static_cast<double>(c->cur_rm_cnt)) : 0.0;
+        c->frame_mean_rm_pct.push_back(avg);
+        c->cur_rm_sum = 0.0;
+        c->cur_rm_cnt = 0;
+    };
+
+    DspConfig cfg{};
+    dsp_config_default(&cfg);
+    cfg.format_id         = DSP_FMT_STD_RETR;
+    cfg.carrier_freq_hz   = 16.0;
+    cfg.sample_rate_hz    = 500.0;
+    cfg.ncod              = 0;
+    cfg.dcp_threshold     = 55;
+    cfg.corrector_enabled = 1;
+    cfg.enable_step_track = 1;
+
+    DspEngine* eng = dsp_create(&cfg, &cb);
+    CHECK(eng != nullptr);
+    CHECK(dsp_set_pc_filter_mode(eng, 1) == DSP_OK);
+
+    /* Phase 1: Stream full weak air-coupled recording until SpAccumulator locks at phi ~ -85 deg */
+    for (size_t i = 0; i < lowpwr.size(); i += 250) {
+        CHECK(dsp_push_samples(
+                  eng,
+                  lowpwr.data() + i,
+                  static_cast<int32_t>(std::min<size_t>(250, lowpwr.size() - i)),
+                  0) == DSP_OK);
+    }
+    DspSpSearchStatus st_weak{};
+    CHECK(dsp_get_sp_search_status(eng, &st_weak) == DSP_OK);
+    CHECK(st_weak.state == DSP_SP_TRACKING);
+    const double phi_weak_deg = static_cast<double>(st_weak.channel_phase_deg_x10) / 10.0;
+    CHECK(phi_weak_deg >= -105.0 && phi_weak_deg <= -70.0);
+    /* If a weak frame was already mid-decode when lowpwr ended, the first direct-wired SP
+     * produces the frame right after that in-progress boundary frame completes. */
+    const size_t first_direct_idx = cap.frames.size() + ((cap.cur_rm_cnt > 0) ? 1u : 0u);
+
+    /* Locate first SP sample in `normal` and last SP modulo in `lowpwr` so the spliced strong
+     * SP lands directly inside `SpAccumulator::step_tracking`'s forecast window (worst-case trap). */
+    dsp::SoftCorrelator corr;
+    corr.set_codebook(0);
+    auto find_first_sp_input = [&](const std::vector<double>& sig, size_t max_n, int n_stack) -> int64_t {
+        dsp::PcFrontendFilter flt;
+        flt.configure(500.0, 16.0, true, true);
+        const size_t n = std::min(sig.size(), max_n);
+        std::vector<double> fbuf(n);
+        flt.process_block(sig.data(), fbuf.data(), n);
+        dsp::VirtualGridResampler res;
+        res.reset(nom_h, spec.frame_virtual_samples);
+        std::vector<double> vbuf;
+        res.push_filtered(fbuf.data(), fbuf.size(), vbuf);
+        int64_t best_v = 200;
+        double best_m = 0.0;
+        const int64_t fv = spec.frame_virtual_samples;
+        for (int64_t v = 200; v < fv; v += 2) {
+            if (static_cast<size_t>(v + (n_stack - 1) * fv + DSP_SYNC_SAMPLES) >= vbuf.size()) break;
+            double si = 0.0, sq = 0.0;
+            for (int f = 0; f < n_stack; ++f) {
+                const auto iq = corr.correlate_sync_iq_at(vbuf.data() + v + f * fv);
+                si += iq.i;
+                sq += iq.q;
+            }
+            const double m = std::hypot(si, sq) / static_cast<double>(n_stack);
+            if (m > best_m) {
+                best_m = m;
+                best_v = v;
+            }
+        }
+        return static_cast<int64_t>(std::llround(static_cast<double>(best_v) * nom_h));
+    };
+
+    const int64_t lowpwr_sp0 = find_first_sp_input(lowpwr, 90000, 3);
+    const int64_t normal_sp0 = find_first_sp_input(normal, 45000, 1);
+    const int64_t next_forecast_in =
+        lowpwr_sp0 + ((static_cast<int64_t>(lowpwr.size()) - lowpwr_sp0) / frame_in_samples + 1) * frame_in_samples;
+    const int64_t wait_to_forecast = next_forecast_in - static_cast<int64_t>(lowpwr.size());
+    /* Choose start index in `normal` so `normal_sp0` (or `normal_sp0 + frame_in_samples`) lands right at `next_forecast_in` */
+    int64_t normal_start = normal_sp0 - wait_to_forecast;
+    while (normal_start < 0) normal_start += frame_in_samples;
+
+    /* Negate `normal` so its wired phase is +11.8 deg (pol = +1), matching the user's -79 deg -> +5 deg jump */
+    std::vector<double> direct_wired;
+    const size_t splice_len = std::min<size_t>(55000, normal.size() - static_cast<size_t>(normal_start));
+    direct_wired.reserve(splice_len);
+    for (size_t i = 0; i < splice_len; ++i) {
+        direct_wired.push_back(-normal[static_cast<size_t>(normal_start) + i]);
+    }
+
+    /* Phase 2: Stream direct wired signal WITHOUT calling dsp_reset_sp_history() */
+    for (size_t i = 0; i < direct_wired.size(); i += 250) {
+        CHECK(dsp_push_samples(
+                  eng,
+                  direct_wired.data() + i,
+                  static_cast<int32_t>(std::min<size_t>(250, direct_wired.size() - i)),
+                  0) == DSP_OK);
+    }
+
+    DspSpSearchStatus st_direct{};
+    CHECK(dsp_get_sp_search_status(eng, &st_direct) == DSP_OK);
+    CHECK(st_direct.state == DSP_SP_TRACKING);
+    const double phi_direct_deg = static_cast<double>(st_direct.channel_phase_deg_x10) / 10.0;
+    /* Must immediately re-center to true wired main lobe (+11.8 deg), NOT stay trapped at -46..-79 deg */
+    CHECK(phi_direct_deg >= 0.0 && phi_direct_deg <= 25.0);
+    CHECK(st_direct.polarity == 1);
+
+    CHECK(cap.frames.size() >= first_direct_idx + 2);
+    const double first_direct_rm_avg = cap.frame_mean_rm_pct[first_direct_idx];
+    const double last_direct_rm_avg  = cap.frame_mean_rm_pct.back();
+    CHECK(cap.frames[first_direct_idx].sync_corr_pct >= 90);
+    CHECK(first_direct_rm_avg >= 90.0);
+    CHECK(last_direct_rm_avg >= 92.0);
+    CHECK(std::fabs(cap.frames.back().zu_deg - 102.30) < 0.5);
+
+    dsp_destroy(eng);
+    ++g_tests_passed;
+    std::printf("[PASS] test_phase_jump_air_to_direct_recenter_without_reset (phi: %.1f -> %.1f deg, direct RM=%.1f%%/%.1f%%, ZU=%.2f)\n",
+                phi_weak_deg, phi_direct_deg, first_direct_rm_avg, last_direct_rm_avg, cap.frames.back().zu_deg);
+}
+
+/* Test 23: RM(1,4) code-quality verification of SP hypotheses:
+ * 1) Strong SP locked on +13 sidelobe with poor RM quality snaps back to true main lobe in history;
+ * 2) False strong SP on noise with poor RM quality is immediately rejected (DSP_SP_REJECT_VERIFY_FAILED);
+ * 3) Genuine weak signal (-12.8 dB RM margin ~8.5%) is never falsely rejected;
+ * 4) Weak false lock with 3 consecutive pure-noise RM frames is cleanly rejected. */
+void test_rm_quality_verifies_sp_hypothesis_and_rejects_sidelobe() {
+    auto load_i32_vec = [](const char* path, size_t max_n) {
+        std::ifstream in(path, std::ios::binary);
+        CHECK(in.good());
+        std::vector<double> out;
+        int32_t s = 0;
+        while (out.size() < max_n && in.read(reinterpret_cast<char*>(&s), sizeof(s))) {
+            out.push_back(static_cast<double>(s));
+        }
+        return out;
+    };
+
+    const double nom_h = dsp::compute_nominal_step_h(500.0, 16.0, DSP_SRC_LEGACY_SERIAL);
+    const auto spec = dsp::compute_sp_timing_spec(DSP_FMT_STD_RETR, 16.0);
+
+    /* Case 1: Strong signal in history, erroneously locked on +13 sidelobe -> RM check snaps to main lobe */
+    {
+        const auto normal = load_i32_vec(DSP_TEST_FIXTURES "/ads1282_500hz_f13_16hz.i32", 30000);
+        dsp::PcFrontendFilter flt;
+        flt.configure(500.0, 16.0, true, true);
+        std::vector<double> fbuf(normal.size());
+        flt.process_block(normal.data(), fbuf.data(), normal.size());
+
+        /* Find exact main-lobe SP coordinate */
+        dsp::VirtualGridResampler res;
+        res.reset(nom_h, spec.frame_virtual_samples);
+        std::vector<double> vbuf;
+        res.push_filtered(fbuf.data(), fbuf.size(), vbuf);
+        dsp::SoftCorrelator corr;
+        corr.set_codebook(0);
+        int64_t best_v = 200;
+        double best_m = 0.0;
+        double true_phi_deg = 0.0;
+        for (int64_t v = 200; v < spec.frame_virtual_samples; ++v) {
+            if (static_cast<size_t>(v + DSP_SYNC_SAMPLES) > vbuf.size()) break;
+            const auto iq = corr.correlate_sync_iq_at(vbuf.data() + v);
+            const double m = std::hypot(iq.i, iq.q);
+            if (m > best_m) {
+                best_m = m;
+                best_v = v;
+                true_phi_deg = std::atan2(iq.q, iq.i) * (180.0 / 3.14159265358979323846);
+            }
+        }
+        const auto sl_iq = corr.correlate_sync_iq_at(vbuf.data() + best_v + 13);
+        const double sl_phi = std::atan2(sl_iq.q, sl_iq.i);
+
+        dsp::SpAccumulator accum;
+        accum.configure(500.0, 16.0, DSP_FMT_STD_RETR, 0, DSP_SRC_LEGACY_SERIAL, true, true);
+        dsp::SpAccumulator::PeriodAdjustment adj{};
+        for (size_t i = 0; i < fbuf.size(); i += 250) {
+            accum.push_filtered(fbuf.data() + i, std::min<size_t>(250, fbuf.size() - i), true, true, adj);
+        }
+
+        /* Simulate erroneous lock on +13 chip sidelobe (57%, wrong phase ~ -33 deg) */
+        const double sl_in = static_cast<double>(best_v + 13) * nom_h;
+        accum.report_fast_lock(sl_in, (sl_iq.i >= 0.0) ? 1 : -1, sl_phi, 57, true, adj);
+
+        /* Report measured +13 sidelobe RM(1,4) quality -> must re-center onto true main lobe */
+        dsp::SpAccumulator::FrameRmQuality bad_sl{};
+        bad_sl.vector_count       = 33;
+        bad_sl.sp_reliability_pct = 57;
+        bad_sl.mean_best_pct      = 46.0;
+        bad_sl.mean_second_pct    = 41.9;
+        bad_sl.mean_margin_pct    = 4.1;
+        bad_sl.mean_ratio         = 1.10;
+        bad_sl.was_fast_branch    = true;
+        CHECK(accum.report_frame_rm_quality(bad_sl) == true);
+
+        DspSpSearchStatus st{};
+        accum.get_status(st);
+        CHECK(st.state == DSP_SP_TRACKING);
+        const double snapped_phi_deg = static_cast<double>(st.channel_phase_deg_x10) / 10.0;
+        double dphi = std::fabs(snapped_phi_deg - true_phi_deg);
+        if (dphi > 180.0) dphi = 360.0 - dphi;
+        CHECK(dphi < 15.0);
+        CHECK(st.accum_mean_peak >= 0.85);
+    }
+
+    /* Case 2, 3, 4: Pure noise in history -> false strong SP rejected immediately; weak real RM accepted;
+     * 3 consecutive pure-noise weak frames rejected. */
+    {
+        const auto noise = load_i32_vec(DSP_TEST_FIXTURES "/ads1282_500hz_noise.i32", 25000);
+        dsp::PcFrontendFilter flt;
+        flt.configure(500.0, 16.0, true, true);
+        std::vector<double> fbuf(noise.size());
+        flt.process_block(noise.data(), fbuf.data(), noise.size());
+
+        dsp::SpAccumulator accum;
+        accum.configure(500.0, 16.0, DSP_FMT_STD_RETR, 0, DSP_SRC_LEGACY_SERIAL, true, true);
+        dsp::SpAccumulator::PeriodAdjustment adj{};
+        for (size_t i = 0; i < fbuf.size(); i += 250) {
+            accum.push_filtered(fbuf.data() + i, std::min<size_t>(250, fbuf.size() - i), true, true, adj);
+        }
+
+        /* Case 2: False strong SP (58%) with sidelobe/noise RM quality -> immediate rejection */
+        accum.report_fast_lock(5000.0, 1, 0.2, 58, true, adj);
+        dsp::SpAccumulator::FrameRmQuality false_strong{};
+        false_strong.vector_count       = 33;
+        false_strong.sp_reliability_pct = 58;
+        false_strong.mean_best_pct      = 45.0;
+        false_strong.mean_second_pct    = 40.5;
+        false_strong.mean_margin_pct    = 4.5;
+        false_strong.mean_ratio         = 1.11;
+        false_strong.was_fast_branch    = true;
+        CHECK(accum.report_frame_rm_quality(false_strong) == true);
+        DspSpSearchStatus st{};
+        accum.get_status(st);
+        CHECK(st.state == DSP_SP_SEARCH);
+        CHECK(st.last_reject_reason == DSP_SP_REJECT_VERIFY_FAILED);
+
+        /* Case 3: Genuine weak -12.8 dB RM quality (margin 8.5%, ratio 1.38) -> NEVER rejected */
+        accum.report_fast_lock(5000.0, 1, -1.1, 33, true, adj);
+        dsp::SpAccumulator::FrameRmQuality true_weak{};
+        true_weak.vector_count       = 33;
+        true_weak.sp_reliability_pct = 33;
+        true_weak.mean_best_pct      = 33.0;
+        true_weak.mean_second_pct    = 24.5;
+        true_weak.mean_margin_pct    = 8.5;
+        true_weak.mean_ratio         = 1.38;
+        for (int f = 0; f < 5; ++f) {
+            CHECK(accum.report_frame_rm_quality(true_weak) == false);
+        }
+        accum.get_status(st);
+        CHECK(st.state == DSP_SP_TRACKING);
+
+        /* Case 4: Weak false lock with 3 consecutive pure-noise RM frames -> rejected on 3rd frame */
+        dsp::SpAccumulator::FrameRmQuality weak_noise{};
+        weak_noise.vector_count       = 33;
+        weak_noise.sp_reliability_pct = 28;
+        weak_noise.mean_best_pct      = 19.3;
+        weak_noise.mean_second_pct    = 15.6;
+        weak_noise.mean_margin_pct    = 3.7;
+        weak_noise.mean_ratio         = 1.24;
+        CHECK(accum.report_frame_rm_quality(weak_noise) == false);
+        CHECK(accum.report_frame_rm_quality(weak_noise) == false);
+        CHECK(accum.report_frame_rm_quality(weak_noise) == true);
+        accum.get_status(st);
+        CHECK(st.state == DSP_SP_SEARCH);
+        CHECK(st.last_reject_reason == DSP_SP_REJECT_VERIFY_FAILED);
+    }
+
+    ++g_tests_passed;
+    std::printf("[PASS] test_rm_quality_verifies_sp_hypothesis_and_rejects_sidelobe\n");
+}
+
 } // namespace
 
 int main() {
@@ -1713,6 +2027,8 @@ int main() {
     test_iq_correlator_arbitrary_phase_and_decoding();
     test_recorded_ads1282_500hz_lowpwr_iq_lock();
     test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig();
+    test_phase_jump_air_to_direct_recenter_without_reset();
+    test_rm_quality_verifies_sp_hypothesis_and_rejects_sidelobe();
     std::printf("=== ALL %d TESTS PASSED ===\n", g_tests_passed);
     return 0;
 }

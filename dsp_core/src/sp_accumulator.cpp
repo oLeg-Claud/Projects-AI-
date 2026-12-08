@@ -37,6 +37,13 @@ constexpr double  kPeriodMaxStepFrac    = 0.10;   /* <= 10% of DeltaT_max per si
 constexpr double  kTrackPhaseBlend      = 0.15;
 constexpr double  kTrackPhaseMaxStepRad = 25.0 * (kPiSp / 180.0);
 
+/* High-SNR I/Q crest re-centering thresholds (breaks stale-phase flank/sidelobe lock-in) */
+constexpr double  kRecenterMinZ         = 5.5;
+constexpr double  kRecenterMinCos       = 0.80;
+constexpr double  kRecenterGainRatio    = 1.06;
+constexpr double  kRecenterStrongPeak   = 0.45;
+constexpr double  kRecenterPhaseDiffRad = 18.0 * (kPiSp / 180.0);
+
 double wrap_phase_rad(double phi) {
     while (phi <= -kPiSp) phi += 2.0 * kPiSp;
     while (phi >   kPiSp) phi -= 2.0 * kPiSp;
@@ -159,6 +166,7 @@ void SpAccumulator::clear_runtime_state(bool clear_exclusions, DspSpRejectReason
 
     track_misses_       = 0;
     recovery_frames_    = 0;
+    rm_bad_streak_      = 0;
 
     working_period_sec_ = spec_.t0_sec;
     period_frozen_      = false;
@@ -219,6 +227,7 @@ void SpAccumulator::cancel_sync() {
     verify_mf_sum_         = 0.0;
     track_misses_          = 0;
     recovery_frames_       = 0;
+    rm_bad_streak_         = 0;
     period_frozen_         = false;
     period_converged_      = false;
     confirmed_obs_.clear();
@@ -687,6 +696,7 @@ void SpAccumulator::step_verifying(
         last_reject_reason_ = DSP_SP_REJECT_NONE;
         period_frozen_      = false;
         track_misses_       = 0;
+        rm_bad_streak_      = 0;
         last_confirmed_pt_  = best_pt;
 
         /* Blend newly verified SP into accumulated signed de-rotated profile */
@@ -763,10 +773,14 @@ void SpAccumulator::step_tracking(
         6,
         static_cast<int32_t>(std::ceil(2.5 * ref_.epsilon95_virt / static_cast<double>(kEvalStep)))
     );
-    if (latest_mf_pt < forecast_center_pt_ + tol_pts) return;
+    /* Wide envelope centering window (+/- 24 virtual samples = +/- 1.85 chips) so a
+     * sudden phase jump (e.g. air-coupled -> direct wired) or +/-13 sidelobe lock always
+     * sees the true central I/Q crest on the very first frame. */
+    const int32_t env_tol_pts = std::max<int32_t>(tol_pts, 12);
+    if (latest_mf_pt < forecast_center_pt_ + env_tol_pts) return;
 
     /* If Fast SP already locked onto this exact SP recently, advance forecast without duplicating lock */
-    if (last_confirmed_pt_ >= 0 && std::llabs(last_confirmed_pt_ - forecast_center_pt_) <= tol_pts * 2) {
+    if (last_confirmed_pt_ >= 0 && std::llabs(last_confirmed_pt_ - forecast_center_pt_) <= env_tol_pts * 2) {
         forecast_center_pt_ = last_confirmed_pt_ + static_cast<int64_t>(std::llround(working_period_sec_ / dt_pt_sec_));
         return;
     }
@@ -789,16 +803,75 @@ void SpAccumulator::step_tracking(
         }
     }
 
-    const double bg_rms = local_bg_rms(best_pt);
-    const double z_val  = (bg_rms > 1e-12) ? (best_signed_mf / bg_rms) : 0.0;
-    const size_t local_center = static_cast<size_t>(best_pt - hist_base_pt_);
+    double bg_rms = local_bg_rms(best_pt);
+    double z_val  = (bg_rms > 1e-12) ? (best_signed_mf / bg_rms) : 0.0;
+    size_t local_center = static_cast<size_t>(best_pt - hist_base_pt_);
     std::vector<double> rot_prof;
     eval_rot_sub_profile(local_center, cand_phase_cos_, cand_phase_sin_, rot_prof);
-    const double cos_val = sp_profile_signed_cosine(
+    double cos_val = sp_profile_signed_cosine(
         rot_prof.data() + hw_pts_,
         ref_sub_.data() + hw_pts_,
         hw_pts_
     );
+
+    /* Phase-invariant I/Q envelope crest check: prevents stale-phase off-center lock-in
+     * when channel phase jumps (e.g. -79 deg -> +5 deg) without disturbing weak-signal
+     * coherent tracking (gated by env_z >= 5.5 && env_cos >= 0.80). */
+    bool recentered_crest = false;
+    int64_t lag_shift_pts = 0;
+    const int64_t env_lo = std::max<int64_t>(hist_base_pt_ + hw_pts_, forecast_center_pt_ - env_tol_pts);
+    const int64_t env_hi = std::min<int64_t>(latest_mf_pt, forecast_center_pt_ + env_tol_pts);
+    if (env_lo <= env_hi) {
+        int64_t env_pt = best_pt;
+        double  env_mf = -1.0;
+        for (int64_t p = env_lo; p <= env_hi; ++p) {
+            const size_t idx = static_cast<size_t>(p - hist_base_pt_);
+            const double m = std::hypot(mf_i_hist_[idx], mf_q_hist_[idx]);
+            if (m > env_mf) {
+                env_mf = m;
+                env_pt = p;
+            }
+        }
+        if (env_mf > 1e-9) {
+            const size_t env_local = static_cast<size_t>(env_pt - hist_base_pt_);
+            const double env_phi = std::atan2(mf_q_hist_[env_local], mf_i_hist_[env_local]);
+            const double env_c = std::cos(env_phi);
+            const double env_s = std::sin(env_phi);
+            const double env_bg = local_bg_rms(env_pt);
+            const double env_z = (env_bg > 1e-12) ? (env_mf / env_bg) : 0.0;
+            std::vector<double> env_prof;
+            eval_rot_sub_profile(env_local, env_c, env_s, env_prof);
+            const double env_cos = sp_profile_signed_cosine(
+                env_prof.data() + hw_pts_,
+                ref_sub_.data() + hw_pts_,
+                hw_pts_
+            );
+            const double env_peak_abs = std::hypot(corr_i_hist_[env_local], corr_q_hist_[env_local]);
+            const double dphi_env = std::fabs(wrap_phase_rad(env_phi - cand_phase_rad_));
+            const int64_t shift_pts = std::llabs(env_pt - best_pt);
+
+            const bool clearly_stronger_crest =
+                (best_signed_mf <= 0.0) || (env_mf >= best_signed_mf * kRecenterGainRatio);
+            const bool strong_phase_or_lag_jump =
+                (env_peak_abs >= kRecenterStrongPeak) &&
+                (dphi_env >= kRecenterPhaseDiffRad ||
+                 (shift_pts >= 2 && env_mf >= best_signed_mf * 1.02));
+
+            if (env_pt > env_lo && env_pt < env_hi &&
+                env_z >= kRecenterMinZ && env_cos >= kRecenterMinCos &&
+                (clearly_stronger_crest || strong_phase_or_lag_jump)) {
+                recentered_crest = true;
+                lag_shift_pts    = shift_pts;
+                best_pt          = env_pt;
+                best_signed_mf   = env_mf;
+                bg_rms           = env_bg;
+                z_val            = env_z;
+                cos_val          = env_cos;
+                local_center     = env_local;
+                set_candidate_phase(env_phi);
+            }
+        }
+    }
 
     if (z_val >= kTrackSupportZ && cos_val >= kTrackSupportCos) {
         if (z_val >= 3.5) track_misses_ = 0;
@@ -809,7 +882,7 @@ void SpAccumulator::step_tracking(
 
         /* Cautious slow phase-drift update on strong confirmed SP observations */
         const int32_t prev_pol = cand_polarity_;
-        if (z_val >= 3.5 && cos_val >= 0.70) {
+        if (!recentered_crest && z_val >= 3.5 && cos_val >= 0.70) {
             const double obs_i = mf_i_hist_[local_center];
             const double obs_q = mf_q_hist_[local_center];
             if (std::hypot(obs_i, obs_q) > 1e-9) {
@@ -824,7 +897,7 @@ void SpAccumulator::step_tracking(
         /* Blend into accumulated profile & emit assisted lock if Fast branch isn't already decoding */
         std::array<double, kProfilePts53> p53{};
         extract_profile_53_at(best_pt, cand_phase_cos_, cand_phase_sin_, cand_polarity_, p53);
-        if (has_accum_profile_) {
+        if (has_accum_profile_ && !recentered_crest) {
             if (cand_polarity_ != prev_pol) {
                 for (double& v : accum_profile_53_) v = -v;
             }
@@ -840,6 +913,11 @@ void SpAccumulator::step_tracking(
         if (!fast_branch_decoding) {
             active_branch_ = DSP_SP_BRANCH_ACCUM;
             populate_assisted_lock(best_pt, cand_polarity_, cand_phase_rad_, last_mean_peak_);
+        }
+
+        if (recentered_crest && lag_shift_pts >= 2) {
+            /* A sudden sensor/phase re-centering shifts lag once; re-anchor period fit cleanly */
+            confirmed_obs_.clear();
         }
 
         const double quality_w = std::clamp(cos_val, 0.25, 1.0);
@@ -893,16 +971,55 @@ void SpAccumulator::step_recovery(
                     best_pt = p;
                 }
             }
-            const double bg_rms = local_bg_rms(best_pt);
-            const double z_val  = (bg_rms > 1e-12) ? (best_signed_mf / bg_rms) : 0.0;
-            const size_t local_center = static_cast<size_t>(best_pt - hist_base_pt_);
+            double bg_rms = local_bg_rms(best_pt);
+            double z_val  = (bg_rms > 1e-12) ? (best_signed_mf / bg_rms) : 0.0;
+            size_t local_center = static_cast<size_t>(best_pt - hist_base_pt_);
             std::vector<double> rot_prof;
             eval_rot_sub_profile(local_center, cand_phase_cos_, cand_phase_sin_, rot_prof);
-            const double cos_val = sp_profile_signed_cosine(
+            double cos_val = sp_profile_signed_cosine(
                 rot_prof.data() + hw_pts_,
                 ref_sub_.data() + hw_pts_,
                 hw_pts_
             );
+
+            /* Also allow strong high-SNR return with a changed channel phase (cable reconnect) */
+            bool recentered_rec = false;
+            {
+                int64_t env_pt = best_pt;
+                double  env_mf = -1.0;
+                for (int64_t p = lo; p <= hi; ++p) {
+                    const size_t idx = static_cast<size_t>(p - hist_base_pt_);
+                    const double m = std::hypot(mf_i_hist_[idx], mf_q_hist_[idx]);
+                    if (m > env_mf) {
+                        env_mf = m;
+                        env_pt = p;
+                    }
+                }
+                if (env_mf > 1e-9) {
+                    const size_t env_local = static_cast<size_t>(env_pt - hist_base_pt_);
+                    const double env_phi = std::atan2(mf_q_hist_[env_local], mf_i_hist_[env_local]);
+                    const double env_bg = local_bg_rms(env_pt);
+                    const double env_z = (env_bg > 1e-12) ? (env_mf / env_bg) : 0.0;
+                    std::vector<double> env_prof;
+                    eval_rot_sub_profile(env_local, std::cos(env_phi), std::sin(env_phi), env_prof);
+                    const double env_cos = sp_profile_signed_cosine(
+                        env_prof.data() + hw_pts_,
+                        ref_sub_.data() + hw_pts_,
+                        hw_pts_
+                    );
+                    const double env_peak_abs = std::hypot(corr_i_hist_[env_local], corr_q_hist_[env_local]);
+                    if (env_z >= kRecenterMinZ && env_cos >= kRecenterMinCos &&
+                        (env_peak_abs >= kRecenterStrongPeak || env_mf >= best_signed_mf * kRecenterGainRatio)) {
+                        recentered_rec = true;
+                        best_pt = env_pt;
+                        local_center = env_local;
+                        z_val = env_z;
+                        cos_val = env_cos;
+                        set_candidate_phase(env_phi);
+                    }
+                }
+            }
+
             if (z_val >= kVerifySingleZThresh && cos_val >= kVerifySingleCos) {
                 /* Signal returned cleanly at frozen forecast -> resume Tracking! */
                 state_              = DSP_SP_TRACKING;
@@ -910,7 +1027,15 @@ void SpAccumulator::step_recovery(
                 period_frozen_      = false;
                 track_misses_       = 0;
                 recovery_frames_    = 0;
+                rm_bad_streak_      = 0;
                 last_confirmed_pt_  = best_pt;
+                if (recentered_rec) {
+                    std::array<double, kProfilePts53> p53{};
+                    extract_profile_53_at(best_pt, cand_phase_cos_, cand_phase_sin_, cand_polarity_, p53);
+                    accum_profile_53_  = p53;
+                    has_accum_profile_ = true;
+                    confirmed_obs_.clear();
+                }
                 const double peak_abs = std::fabs(
                     cand_phase_cos_ * corr_i_hist_[local_center] +
                     cand_phase_sin_ * corr_q_hist_[local_center]
@@ -1122,6 +1247,7 @@ void SpAccumulator::report_fast_lock(
         std::llround(sp_input_sample / (nominal_step_h_ * static_cast<double>(kEvalStep)))
     );
 
+    const bool was_tracking = (state_ == DSP_SP_TRACKING);
     state_                 = DSP_SP_TRACKING;
     active_branch_         = DSP_SP_BRANCH_FAST;
     last_reject_reason_    = DSP_SP_REJECT_NONE;
@@ -1130,6 +1256,7 @@ void SpAccumulator::report_fast_lock(
     period_frozen_         = false;
     track_misses_          = 0;
     recovery_frames_       = 0;
+    if (!was_tracking) rm_bad_streak_ = 0;
     last_confirmed_pt_     = sp_pt;
     last_mean_peak_        = static_cast<double>(std::clamp(reliability_pct, 0, 100)) / 100.0;
     pending_assisted_lock_ = AssistedLockEvent{};
@@ -1157,6 +1284,146 @@ void SpAccumulator::report_fast_lock(
     const double t_obs_sec = (sp_input_sample / nominal_step_h_) * dt_virt_nom_sec_;
     record_confirmed_sp_and_fit_period(t_obs_sec, 1.0, enable_step_track, out_period_adj);
     forecast_center_pt_ = sp_pt + static_cast<int64_t>(std::llround(working_period_sec_ / dt_pt_sec_));
+}
+
+bool SpAccumulator::report_frame_rm_quality(const FrameRmQuality& q) {
+    if (q.vector_count < 12 || state_ != DSP_SP_TRACKING) {
+        return false;
+    }
+
+    /* Empirical RM(1,4) separation rules (verified on real ADS1282 & noise records):
+     * - Strong centered signal (du=0):   SP~93%, RM1~95%, RM2~4%,  mrg~90%, rat~23.6
+     * - Off-center stale phase (du=-6):  SP~80%, RM1~71%, RM2~39%, mrg~32%, rat~1.85
+     * - Sidelobe lock (du=+/-13):        SP~58%, RM1~48%, RM2~41%, mrg~4-11%, rat~1.10-1.28
+     * - Weak true signal (-12.8 dB):     SP~33%, RM1~33%, RM2~24%, mrg~7.4-9.5%, rat~1.34-1.43
+     * - Pure noise / false lag:          SP<10%, RM1~19%, RM2~16%, mrg~3.3-5.3%, rat~1.22-1.28
+     */
+    const bool strong_sp = (q.sp_reliability_pct >= 50);
+    const bool severe_sidelobe =
+        strong_sp && (q.mean_margin_pct < 16.0 || q.mean_ratio < 1.50);
+    const bool strong_offcenter =
+        (q.sp_reliability_pct >= 75) &&
+        (q.mean_margin_pct < 45.0 ||
+         q.mean_ratio < 2.20 ||
+         q.mean_best_pct < static_cast<double>(q.sp_reliability_pct) - 14.0);
+    const bool weak_noise_like =
+        (!strong_sp) && (q.mean_margin_pct < 5.5 && q.mean_ratio < 1.28);
+
+    if (!severe_sidelobe && !strong_offcenter && !weak_noise_like) {
+        if (strong_sp || q.mean_margin_pct >= 6.0 || q.mean_ratio >= 1.32) {
+            rm_bad_streak_ = 0;
+        }
+        return false;
+    }
+
+    /* Protect working period fit from being polluted by a bad/sidelobe frame */
+    if ((severe_sidelobe || strong_offcenter) && !confirmed_obs_.empty()) {
+        confirmed_obs_.pop_back();
+    }
+
+    /* 1. Try immediate main-lobe re-centering in +/- 28 virtual samples (+/- 2.15 chips)
+     * around the just-decoded SP if it is still inside rolling correlation history. */
+    const int64_t n_pts = static_cast<int64_t>(mf_i_hist_.size());
+    const int64_t max_valid_pt = hist_base_pt_ + n_pts - 1 - hw_pts_;
+    if ((severe_sidelobe || strong_offcenter) &&
+        last_confirmed_pt_ >= hist_base_pt_ + hw_pts_ &&
+        last_confirmed_pt_ <= max_valid_pt) {
+        const int64_t search_half_pts = 14; /* +/- 28 virtual samples (> +/- 1 chip = 13) */
+        const int64_t lo = std::max<int64_t>(hist_base_pt_ + hw_pts_, last_confirmed_pt_ - search_half_pts);
+        const int64_t hi = std::min<int64_t>(max_valid_pt, last_confirmed_pt_ + search_half_pts);
+        const size_t lock_idx = static_cast<size_t>(last_confirmed_pt_ - hist_base_pt_);
+        const double lock_proj = std::max(
+            0.0,
+            cand_phase_cos_ * mf_i_hist_[lock_idx] + cand_phase_sin_ * mf_q_hist_[lock_idx]
+        );
+
+        int64_t env_pt = last_confirmed_pt_;
+        double  env_mf = -1.0;
+        for (int64_t p = lo; p <= hi; ++p) {
+            const size_t idx = static_cast<size_t>(p - hist_base_pt_);
+            const double m = std::hypot(mf_i_hist_[idx], mf_q_hist_[idx]);
+            if (m > env_mf) {
+                env_mf = m;
+                env_pt = p;
+            }
+        }
+
+        if (env_mf > 1e-9 && std::llabs(env_pt - last_confirmed_pt_) >= 2 &&
+            env_mf > lock_proj * 1.05) {
+            const size_t env_local = static_cast<size_t>(env_pt - hist_base_pt_);
+            const double env_phi = std::atan2(mf_q_hist_[env_local], mf_i_hist_[env_local]);
+            const double env_bg = local_bg_rms(env_pt);
+            const double env_z = (env_bg > 1e-12) ? (env_mf / env_bg) : 0.0;
+            std::vector<double> env_prof;
+            eval_rot_sub_profile(env_local, std::cos(env_phi), std::sin(env_phi), env_prof);
+            const double env_cos = sp_profile_signed_cosine(
+                env_prof.data() + hw_pts_,
+                ref_sub_.data() + hw_pts_,
+                hw_pts_
+            );
+            if (env_z >= 4.5 && env_cos >= 0.78) {
+                set_candidate_phase(env_phi);
+                last_confirmed_pt_ = env_pt;
+                last_z_score_      = env_z;
+                last_profile_cos_  = env_cos;
+                std::array<double, kProfilePts53> p53{};
+                extract_profile_53_at(env_pt, cand_phase_cos_, cand_phase_sin_, cand_polarity_, p53);
+                accum_profile_53_  = p53;
+                has_accum_profile_ = true;
+                last_mean_peak_    = std::fabs(accum_profile_53_[kProfileHalfVirt]);
+                confirmed_obs_.clear();
+                confirmed_obs_.push_back({ 0, static_cast<double>(env_pt) * dt_pt_sec_, 1.0 });
+                forecast_center_pt_ = env_pt + static_cast<int64_t>(std::llround(working_period_sec_ / dt_pt_sec_));
+                rm_bad_streak_ = 0;
+                return true;
+            }
+        }
+    }
+
+    /* 2. No valid main lobe nearby -> count bad RM frames and reject false SP hypothesis */
+    ++rm_bad_streak_;
+    const bool immediate_false_strong =
+        severe_sidelobe && q.mean_margin_pct < 12.0 && q.mean_ratio < 1.38;
+    const bool reject_strong = (severe_sidelobe || strong_offcenter) && (rm_bad_streak_ >= 2 || immediate_false_strong);
+    const bool reject_weak   = weak_noise_like && (rm_bad_streak_ >= 3);
+
+    if (reject_strong || reject_weak) {
+        const int64_t latest_pt = hist_base_pt_ + static_cast<int64_t>(corr_i_hist_.size());
+        if (last_confirmed_pt_ >= 0) {
+            const double T_pts = std::max(1.0, working_period_sec_ / dt_pt_sec_);
+            double tau_mod = std::fmod(static_cast<double>(last_confirmed_pt_), T_pts);
+            if (tau_mod < 0.0) tau_mod += T_pts;
+            ExclusionZone ez{};
+            ez.tau_mod_pt   = tau_mod;
+            ez.period_sec   = working_period_sec_;
+            ez.expire_at_pt = latest_pt + 2LL * static_cast<int64_t>(frame_pts_nom_);
+            exclusions_.push_back(ez);
+            if (exclusions_.size() > 8) {
+                exclusions_.erase(exclusions_.begin());
+            }
+        }
+
+        state_                 = DSP_SP_SEARCH;
+        active_branch_         = DSP_SP_BRANCH_NONE;
+        last_reject_reason_    = DSP_SP_REJECT_VERIFY_FAILED;
+        cand_polarity_         = 0;
+        cand_phase_rad_        = 0.0;
+        cand_phase_cos_        = 1.0;
+        cand_phase_sin_        = 0.0;
+        track_misses_          = 0;
+        recovery_frames_       = 0;
+        rm_bad_streak_         = 0;
+        period_frozen_         = false;
+        period_converged_      = false;
+        confirmed_obs_.clear();
+        has_accum_profile_     = false;
+        accum_profile_53_.fill(0.0);
+        pending_assisted_lock_ = AssistedLockEvent{};
+        last_sweep_pt_         = latest_pt;
+        return true;
+    }
+
+    return false;
 }
 
 bool SpAccumulator::take_assisted_lock(AssistedLockEvent& out_evt) {
