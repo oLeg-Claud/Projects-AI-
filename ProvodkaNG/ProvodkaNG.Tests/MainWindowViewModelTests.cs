@@ -26,6 +26,12 @@ public sealed class MainWindowViewModelTests
         public UsoRuntimeInfo? UsoInfo { get; set; }
         public SpSearchStatusSnapshot? NextSpStatus { get; set; }
         public double[]? NextAccumProfile { get; set; }
+        public bool FrameMaxMode { get; private set; }
+        public DspStatusCode SetFrameMaxMode(bool enabled)
+        {
+            FrameMaxMode = enabled;
+            return DspStatusCode.Ok;
+        }
         public int CancelSyncCalls { get; private set; }
         public int ResetSpHistoryCalls { get; private set; }
 
@@ -205,6 +211,29 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task SavedFrameMaxMode_IsAppliedAtEngineStart()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"provodka_sp_{Guid.NewGuid():N}.json");
+        try
+        {
+            using (var saved = new MainWindowViewModel(autoStart: false, stateFilePath: path))
+            {
+                Assert.True(saved.AutomaticSpSearch);
+                saved.SelectSpSearchCommand.Execute("FrameMax");
+            }
+            var fake = new FakeDspEngine();
+            using var vm = new MainWindowViewModel(
+                engineFactory: _ => fake, uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult("COM4", true, 206, DspStatusCode.Ok),
+                autoStart: true, stateFilePath: path);
+            for (int i = 0; i < 80 && !vm.IsConnected; ++i) await Task.Delay(25);
+            Assert.True(vm.IsConnected);
+            Assert.True(fake.FrameMaxMode);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void WorkspaceState_SavesAndRestoresSettingsWindowAndLayout()
     {
         string tempPath = Path.Combine(Path.GetTempPath(), $"provodka_state_{Guid.NewGuid():N}.json");
@@ -221,6 +250,7 @@ public sealed class MainWindowViewModelTests
                 vm1.CarrierFreqHz = 16.0;
                 vm1.GainIndex = 4;
                 vm1.Ncod = 1;
+                vm1.SelectSpSearchCommand.Execute("FrameMax");
                 vm1.DcpThreshold = 68;
                 vm1.CorrectorEnabled = false;
                 vm1.SelectedFormat = vm1.FormatOptions[5]; // Geomash #30
@@ -249,6 +279,7 @@ public sealed class MainWindowViewModelTests
             Assert.Equal(16.0, vm2.CarrierFreqHz);
             Assert.Equal(4, vm2.GainIndex);
             Assert.Equal(1, vm2.Ncod);
+            Assert.True(vm2.FrameMaxSearch);
             Assert.Equal(68, vm2.DcpThreshold);
             Assert.False(vm2.CorrectorEnabled);
             Assert.Equal(DspFrameFormat.Geomash, vm2.SelectedFormat.Format);
@@ -1282,6 +1313,13 @@ public sealed class MainWindowViewModelTests
         Assert.NotNull(vm.LockedProfile);
         Assert.Equal(53, vm.LockedProfile!.Length);
         Assert.Equal(25, vm.LockedProfile![26]);
+
+        vm.SelectSpSearchCommand.Execute("FrameMax");
+        Assert.True(fake.FrameMaxMode);
+        Assert.False(vm.AutomaticSpSearch);
+        vm.SelectSpSearchCommand.Execute("Auto");
+        Assert.False(fake.FrameMaxMode);
+        Assert.True(vm.AutomaticSpSearch);
 
         // 1. Explicit manual sync cancel: excludes current hypothesis without wiping accumulated frame history
         vm.CancelSyncCommand.Execute(null);

@@ -399,7 +399,8 @@ typedef enum DspSpBranch {
     DSP_SP_BRANCH_NONE  = 0,
     DSP_SP_BRANCH_FAST  = 1,
     DSP_SP_BRANCH_ACCUM = 2,
-    DSP_SP_BRANCH_PAIR = 3
+    DSP_SP_BRANCH_PAIR = 3,
+    DSP_SP_BRANCH_FRAME_MAX = 4
 } DspSpBranch;
 
 typedef enum DspSpRejectReason {
@@ -408,7 +409,8 @@ typedef enum DspSpRejectReason {
     DSP_SP_REJECT_MANUAL_CANCEL = 2,
     DSP_SP_REJECT_OUTLIER       = 3,
     DSP_SP_REJECT_SIGNAL_LOST   = 4,
-    DSP_SP_REJECT_GAP_RESET     = 5
+    DSP_SP_REJECT_GAP_RESET     = 5,
+    DSP_SP_REJECT_BAD_CODES     = 6
 } DspSpRejectReason;
 
 /**
@@ -455,6 +457,12 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_get_accum_profile(
  * Manual sync cancel (SP_SEARCH_SPEC §12): releases active lock, rejects current candidate,
  * and adds its (tau, T) to temporary exclusion so old history does not immediately re-lock.
  */
+/* Select full-frame maximum (enabled=1) or automatic acquisition (0).
+ * A bad RM code has separation from its runner-up below quality_pct (0..100).
+ * bad_limit=-1 uses half the logical frame length; legacy defaults are 50, -1. */
+DSPCORE_API int32_t DSPCORE_CALL dsp_set_frame_max_mode(
+    DspEngine* engine, int32_t enabled, int32_t quality_pct, int32_t bad_limit);
+
 DSPCORE_API int32_t DSPCORE_CALL dsp_cancel_sync(DspEngine* engine);
 
 /**

@@ -338,7 +338,8 @@ public enum DspSpBranch : int
     None = 0,
     Fast = 1,
     Accum = 2,
-    Pair = 3
+    Pair = 3,
+    FrameMax = 4
 }
 
 public enum DspSpRejectReason : int
@@ -348,7 +349,8 @@ public enum DspSpRejectReason : int
     ManualCancel = 2,
     Outlier = 3,
     SignalLost = 4,
-    GapReset = 5
+    GapReset = 5,
+    BadCodes = 6
 }
 
 /// <summary>

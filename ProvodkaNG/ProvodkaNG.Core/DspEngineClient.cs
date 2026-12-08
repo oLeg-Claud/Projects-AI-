@@ -35,6 +35,7 @@ public interface IDspEngineClient : IDisposable
     SyncCorrTraceSnapshot? GetSyncCorrTrace(int maxCount = 1024) => null;
     SpSearchStatusSnapshot? GetSpSearchStatus() => null;
     double[]? GetAccumProfile() => null;
+    DspStatusCode SetFrameMaxMode(bool enabled);
     DspStatusCode CancelSync() => DspStatusCode.Ok;
     DspStatusCode ResetSpHistory() => DspStatusCode.Ok;
 }
@@ -428,6 +429,25 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
         catch (EntryPointNotFoundException)
         {
             return null;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public DspStatusCode SetFrameMaxMode(bool enabled)
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            return DspNativeMethods.SetFrameMaxMode(_handle, enabled ? 1 : 0, 50, -1);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Older libraries only support automatic search.
+            return enabled ? DspStatusCode.NotFound : DspStatusCode.Ok;
         }
         finally
         {

@@ -84,6 +84,14 @@
                       ToggleType="CheckBox"
                       IsChecked="{Binding CorrectorEnabled, Mode=TwoWay}" />
             <Separator />
+            <MenuItem Header="Режим поиска СП">
+              <MenuItem Header="Автоматический поиск" ToggleType="Radio" GroupName="SpSearchMode"
+                        IsChecked="{Binding AutomaticSpSearch, Mode=OneWay}"
+                        Command="{Binding SelectSpSearchCommand}" CommandParameter="Auto" />
+              <MenuItem Header="Максимум за кадр" ToggleType="Radio" GroupName="SpSearchMode"
+                        IsChecked="{Binding FrameMaxSearch, Mode=OneWay}"
+                        Command="{Binding SelectSpSearchCommand}" CommandParameter="FrameMax" />
+            </MenuItem>
             <MenuItem Header="Отменить синхронизацию СП" Command="{Binding CancelSyncCommand}" />
             <MenuItem Header="Сбросить историю поиска СП" Command="{Binding ResetSpHistoryCommand}" />
           </MenuItem>

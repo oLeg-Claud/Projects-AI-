@@ -13,6 +13,14 @@ namespace ProvodkaNG.Tests;
 public sealed class DspNativeAbiTests
 {
     [Fact]
+    public void FrameMaxMode_SwitchesThroughNativeLibrary()
+    {
+        using var engine = new DspEngineClient();
+        Assert.Equal(DspStatusCode.Ok, engine.SetFrameMaxMode(true));
+        Assert.Equal(DspStatusCode.Ok, engine.SetFrameMaxMode(false));
+    }
+
+    [Fact]
     public unsafe void NativeStructs_MatchExactCAbiSizesAndOffsets()
     {
         // Verified against g++ 12 / MSVC x64 natural alignment of dsp_core_api.h

@@ -183,6 +183,9 @@ public static unsafe class DspNativeMethods
     [DllImport(LibraryName, EntryPoint = "dsp_get_accum_profile", CallingConvention = CallingConvention.StdCall)]
     public static extern int GetAccumProfile(nint engine, double* outProfile, int capacity);
 
+    [DllImport(LibraryName, EntryPoint = "dsp_set_frame_max_mode", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode SetFrameMaxMode(nint engine, int enabled, int qualityPct, int badLimit);
+
     [DllImport(LibraryName, EntryPoint = "dsp_cancel_sync", CallingConvention = CallingConvention.StdCall)]
     public static extern DspStatusCode CancelSync(nint engine);
 

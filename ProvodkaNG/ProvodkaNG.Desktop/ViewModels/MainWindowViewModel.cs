@@ -320,6 +320,44 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] private bool _correctorEnabled = true;
     [ObservableProperty] private int _ncod = 0;
+    private readonly object _spModeLock = new();
+    private bool _frameMaxSearch;
+    public bool FrameMaxSearch => _frameMaxSearch;
+    public bool AutomaticSpSearch => !_frameMaxSearch;
+
+    [RelayCommand]
+    private void SelectSpSearch(string mode)
+    {
+        bool enabled = mode == "FrameMax";
+        lock (_spModeLock)
+        {
+            if (enabled == _frameMaxSearch) return;
+            DspStatusCode status;
+            try
+            {
+                status = _engine?.SetFrameMaxMode(enabled) ?? DspStatusCode.Ok;
+            }
+            catch (ObjectDisposedException)
+            {
+                // A reconnect has retired this engine. Its successor reads the saved mode.
+                status = DspStatusCode.Ok;
+            }
+            if (status != DspStatusCode.Ok)
+            {
+                StatusBanner = $"Не удалось переключить режим поиска СП ({status}).";
+                OnPropertyChanged(nameof(FrameMaxSearch));
+                OnPropertyChanged(nameof(AutomaticSpSearch));
+                return;
+            }
+            _frameMaxSearch = enabled;
+        }
+        OnPropertyChanged(nameof(FrameMaxSearch));
+        OnPropertyChanged(nameof(AutomaticSpSearch));
+        LockedProfile = null;
+        ApplySpSearchStatus(null);
+        SaveSettingsIfReady();
+    }
+
     [ObservableProperty] private int _dcpThreshold = 55;
     [ObservableProperty] private bool _enableStepTrack = true;
 
@@ -1055,6 +1093,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 GainIndex = GainIndex,
                 CarrierFreqHz = CarrierFreqHz,
                 Ncod = Ncod,
+                FrameMaxSearch = FrameMaxSearch,
                 DcpThreshold = DcpThreshold,
                 CorrectorEnabled = CorrectorEnabled,
                 EnableStepTrack = EnableStepTrack,
@@ -1110,6 +1149,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             CarrierFreqHz = freq;
 
         Ncod = s.Ncod == 1 ? 1 : 0;
+        _frameMaxSearch = s.FrameMaxSearch;
         DcpThreshold = Math.Clamp(s.DcpThreshold, 20, 95);
         CorrectorEnabled = s.CorrectorEnabled;
         EnableStepTrack = true;
@@ -1787,12 +1827,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         DspSpBranch.Fast => "Быстрая",
         DspSpBranch.Accum => "Накопление",
+        DspSpBranch.FrameMax => "Максимум за кадр",
         DspSpBranch.Pair => "Две СП",
         _ => "—"
     };
 
     public static string FormatSpRejectReason(DspSpRejectReason reason) => reason switch
     {
+        DspSpRejectReason.BadCodes => "Превышен лимит плохих кодов",
         DspSpRejectReason.VerifyFailed => "Проверка гипотезы не подтверждена",
         DspSpRejectReason.ManualCancel => "Отмена оператором (гипотеза исключена)",
         DspSpRejectReason.Outlier => "Отсеян одиночный выброс",
@@ -1951,6 +1993,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         status = _engine.SetUsoV2Options(BuildUsoV2Options());
         if (status != DspStatusCode.Ok) return false;
+
+        lock (_spModeLock)
+        {
+            status = _engine.SetFrameMaxMode(_frameMaxSearch);
+        }
+        if (status != DspStatusCode.Ok)
+        {
+            DisposeEngine();
+            return false;
+        }
 
         _engine.ToolfaceReceived += OnToolfaceReceived;
         _engine.VectorDecoded += OnVectorDecoded;

@@ -264,6 +264,89 @@ void test_two_sp_historical_frame() {
     std::puts("[PASS] two SP: historical first payload, second payload, interval and sidelobe rejection");
 }
 
+void test_frame_max_history_and_cancellation() {
+    DspConfig cfg{};
+    dsp_config_default(&cfg);
+    cfg.source_type = DSP_SRC_NEW_ADC32;
+    cfg.format_id = DSP_FMT_STD_GK;
+    cfg.dcp_threshold = 55;
+    const double step = dsp::compute_nominal_step_h(cfg.sample_rate_hz, cfg.carrier_freq_hz, cfg.source_type);
+    const int frame = DSP_SYNC_SAMPLES + 39 * DSP_VEC_SAMPLES;
+    std::vector<uint8_t> weak(39, 2), data(39);
+    for (int k = 0; k < 39; ++k) data[k] = k % 32;
+    enum Scenario { Best, Manual, Bad, Last };
+    for (auto scenario : {Best, Manual, Bad, Last}) {
+        auto prefix = synthesize_frames(cfg.ncod, 1, {weak}, step, 1.0, 0.65, 421);
+        // The early SP exceeds the Fast threshold. A stronger, inverted SP
+        // arrives later in the very same window and carries a different payload.
+        dsp::VirtualGridResampler grid;
+        grid.reset(step, frame);
+        std::vector<double> early_sp;
+        grid.push_filtered(prefix.data(), static_cast<size_t>(step * (DSP_SYNC_SAMPLES + 200)), early_sp);
+        dsp::SoftCorrelator corr;
+        corr.set_codebook(cfg.ncod);
+        const auto early = corr.search_sync_preamble(early_sp.data(), early_sp.size(), cfg.dcp_threshold);
+        CHECK(early.found && early.phase_polarity == 1);
+        prefix.resize(static_cast<size_t>(step * frame * 0.65));
+        auto payload = synthesize_frames(cfg.ncod, -1, {data, data}, step, 1.0, 0.02, 215);
+        if (scenario == Bad || scenario == Last) {
+            // Inject ambiguous vectors, interleaved with clean vectors.
+            auto other = data;
+            const std::vector<int> invalid = scenario == Bad ? std::vector<int>{1,4,7} : std::vector<int>{1,4,38};
+            for (int k : invalid) other[k] ^= 7;
+            auto competing = synthesize_frames(cfg.ncod, -1, {other, data}, step, 1.0, 0.02, 215);
+            for (size_t n = 0; n < payload.size(); ++n) payload[n] += competing[n];
+        }
+        prefix.insert(prefix.end(), payload.begin(), payload.end());
+        struct Capture { int vectors{}; std::vector<DspFrameData> frames; } cap;
+        DspCallbacks cb{};
+        cb.user_data = &cap;
+        cb.on_frame = [](const DspFrameData* f, void* p) { static_cast<Capture*>(p)->frames.push_back(*f); };
+        cb.on_vector = [](const DspVectorEvent*, void* p) { ++static_cast<Capture*>(p)->vectors; };
+        auto* eng = dsp_create(&cfg, &cb);
+        CHECK(eng && dsp_set_frame_max_mode(eng, 1, 50, 2) == DSP_OK);
+        size_t offset = 0;
+        auto push_to = [&](size_t end) {
+            while (offset < end) {
+                const auto count = std::min<size_t>(137, end - offset);
+                CHECK(dsp_push_samples(eng, prefix.data() + offset, static_cast<int>(count), 0) == DSP_OK);
+                offset += count;
+            }
+        };
+        push_to(static_cast<size_t>((frame + DSP_SYNC_SAMPLES - 4) * step));
+        CHECK(cap.vectors == 0 && cap.frames.empty());
+        push_to(offset + 20);
+        DspSpSearchStatus st{};
+        CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+        if (scenario == Bad) {
+            CHECK(cap.vectors == 8 && cap.frames.empty());
+            CHECK(st.state == DSP_SP_SEARCH && st.last_reject_reason == DSP_SP_REJECT_BAD_CODES);
+        } else {
+            CHECK(st.active_branch == DSP_SP_BRANCH_FRAME_MAX && cap.vectors > 0);
+            if (scenario == Manual) {
+                CHECK(dsp_cancel_sync(eng) == DSP_OK);
+                const int old = cap.vectors;
+                push_to(offset + 300);
+                CHECK(cap.vectors == old && cap.frames.empty());
+                CHECK(dsp_get_sp_search_status(eng, &st) == DSP_OK);
+                CHECK(st.state == DSP_SP_SEARCH && st.last_reject_reason == DSP_SP_REJECT_MANUAL_CANCEL);
+            } else {
+                push_to(prefix.size());
+                CHECK(cap.frames.size() == 2 && cap.vectors == 78);
+                CHECK(cap.frames[0].phase_polarity == -1);
+                CHECK(cap.frames[0].sync_corr_pct > early.reliability_pct);
+                for (int k = 0; k < 39; ++k) {
+                    if (scenario == Best) CHECK(cap.frames[0].vectors_5bit[k] == data[k]);
+                    CHECK(cap.frames[1].vectors_5bit[k] == data[k]);
+                }
+            }
+        }
+        dsp_destroy(eng);
+    }
+    ++g_tests_passed;
+    std::puts("[PASS] frame maximum: delayed winner, historical payload, manual cancel and cumulative bad codes");
+}
+
 /* Test 3: Zero-Latency OnToolfaceCallback fires BEFORE end of frame (TZ §3.4) */
 void test_zero_latency_toolface_callback() {
     DspConfig cfg{};
@@ -2161,6 +2244,7 @@ int main() {
     test_legacy_packet_parser();
     test_double_precision_32bit_adc_correlation();
     test_two_sp_historical_frame();
+    test_frame_max_history_and_cancellation();
     test_zero_latency_toolface_callback();
     test_real_legacy_kih_fir_file();
     test_pik5_dynamic_step_h_tracking();

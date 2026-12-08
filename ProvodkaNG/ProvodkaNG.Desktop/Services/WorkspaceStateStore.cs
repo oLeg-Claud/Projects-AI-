@@ -30,6 +30,7 @@ public sealed class AppSettingsDto
     public int GainIndex { get; set; } = 0;
     public double CarrierFreqHz { get; set; } = 5.0;
     public int Ncod { get; set; } = 0;
+    public bool FrameMaxSearch { get; set; }
     public int DcpThreshold { get; set; } = 55;
     public bool CorrectorEnabled { get; set; } = true;
     public bool EnableStepTrack { get; set; } = true;
