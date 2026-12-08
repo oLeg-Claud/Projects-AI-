@@ -1238,7 +1238,8 @@ void SpAccumulator::report_fast_lock(
     double phase_rad,
     int32_t reliability_pct,
     bool enable_step_track,
-    PeriodAdjustment& out_period_adj
+    PeriodAdjustment& out_period_adj,
+    DspSpBranch branch
 ) {
     out_period_adj = PeriodAdjustment{};
     ensure_reference_profile();
@@ -1249,7 +1250,7 @@ void SpAccumulator::report_fast_lock(
 
     const bool was_tracking = (state_ == DSP_SP_TRACKING);
     state_                 = DSP_SP_TRACKING;
-    active_branch_         = DSP_SP_BRANCH_FAST;
+    active_branch_         = branch;
     last_reject_reason_    = DSP_SP_REJECT_NONE;
     set_candidate_phase(phase_rad);
     cand_polarity_         = (polarity >= 0) ? 1 : -1;

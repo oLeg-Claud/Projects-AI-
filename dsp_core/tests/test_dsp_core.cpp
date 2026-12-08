@@ -180,6 +180,90 @@ void test_double_precision_32bit_adc_correlation() {
                 dsp_get_simd_isa(), cap.last.sync_corr_pct);
 }
 
+// Two moderate preambles with deliberately different payloads. A third SP
+// is never supplied. Chunking exercises history retention and replay.
+void test_two_sp_historical_frame() {
+    DspConfig cfg{};
+    dsp_config_default(&cfg);
+    cfg.source_type = DSP_SRC_NEW_ADC32;
+    cfg.format_id = DSP_FMT_STD_GK;
+    cfg.carrier_freq_hz = 5.0;
+    cfg.dcp_threshold = 90;
+    const auto timing = dsp::compute_sp_timing_spec(cfg.format_id, cfg.carrier_freq_hz);
+    const double step = dsp::compute_nominal_step_h(cfg.sample_rate_hz, cfg.carrier_freq_hz, cfg.source_type);
+    const int outside = static_cast<int>(std::ceil(timing.delta_t_max_virt)) + 4;
+    // At outside, the +/-13-sample sidelobe fits the gate, the main peak does not.
+    for (int separation : {0, outside, outside + 100, 40}) {
+        std::vector<uint8_t> first(39), second(39);
+        for (int k = 0; k < 39; ++k) {
+            first[k] = static_cast<uint8_t>(k % 32);
+            second[k] = static_cast<uint8_t>(31 - k % 32);
+        }
+        const bool echo = separation == 40;
+        cfg.dcp_threshold = echo ? 99 : 90;
+        auto signal = synthesize_frames(cfg.ncod, 1, {first, second}, step, 1.0, echo ? 0.35 : 0.95, 91, separation);
+        if (echo) {
+            // Place a weaker copy of SP at exactly T0; the true main crest
+            // is 40 virtual samples later, outside the period tolerance.
+            const auto clean = synthesize_frames(cfg.ncod, 1, {first, second}, step, 1.0, 0.0, 91, separation);
+            const int start = static_cast<int>((160 + timing.frame_virtual_samples) * step);
+            const int shift = static_cast<int>(std::lround(separation * step));
+            for (int k = start; k < start + static_cast<int>(DSP_SYNC_SAMPLES * step); ++k)
+                signal[k] += 0.82 * clean[k + shift];
+            dsp::VirtualGridResampler grid;
+            grid.reset(step, timing.frame_virtual_samples);
+            std::vector<double> v;
+            grid.push_filtered(signal.data(), signal.size(), v);
+            dsp::SoftCorrelator corr;
+            corr.set_codebook(cfg.ncod);
+            const int expected = 160 + timing.frame_virtual_samples;
+            const auto lobe = corr.search_sync_preamble(v.data()+expected-5, DSP_SYNC_SAMPLES+10, 45);
+            const auto main = corr.search_sync_preamble(v.data()+expected+separation-5, DSP_SYNC_SAMPLES+10, 45);
+            CHECK(lobe.found && lobe.peak_index > 0 && lobe.peak_index < 10);
+            CHECK(main.reliability_pct > lobe.reliability_pct);
+            CHECK(main.reliability_pct < cfg.dcp_threshold);
+            CHECK(separation - 5 > timing.delta_t_max_virt);
+        }
+        struct Capture {
+            std::vector<DspFrameData> frames;
+            int vectors{};
+        } capture;
+        auto& frames = capture.frames;
+        DspCallbacks cb{};
+        cb.user_data = &capture;
+        cb.on_vector = [](const DspVectorEvent*, void* ctx) { ++static_cast<Capture*>(ctx)->vectors; };
+        cb.on_frame = [](const DspFrameData* f, void* ctx) {
+            static_cast<Capture*>(ctx)->frames.push_back(*f);
+        };
+        auto* eng = dsp_create(&cfg, &cb);
+        CHECK(eng);
+        for (size_t n = 0; n < signal.size();) {
+            const int count = static_cast<int>(std::min<size_t>(173, signal.size() - n));
+            CHECK(dsp_push_samples(eng, signal.data()+n, count, 0) == DSP_OK);
+            n += count;
+            if (n < (160 + timing.frame_virtual_samples + DSP_SYNC_SAMPLES) * step)
+                CHECK(capture.vectors == 0 && frames.empty());
+        }
+        if (separation == 0) {
+            CHECK(frames.size() == 2 && capture.vectors == 78);
+            for (int k = 0; k < 39; ++k) {
+                CHECK(frames[0].vectors_5bit[k] == first[k]);
+                CHECK(frames[1].vectors_5bit[k] == second[k]);
+            }
+            CHECK(frames[0].sync_corr_pct < cfg.dcp_threshold);
+            CHECK(frames[1].sync_corr_pct < cfg.dcp_threshold);
+            DspSpSearchStatus status{};
+            CHECK(dsp_get_sp_search_status(eng, &status) == DSP_OK);
+            CHECK(status.active_branch == DSP_SP_BRANCH_PAIR);
+        } else {
+            CHECK(capture.vectors == 0 && frames.empty());
+        }
+        dsp_destroy(eng);
+    }
+    ++g_tests_passed;
+    std::puts("[PASS] two SP: historical first payload, second payload, interval and sidelobe rejection");
+}
+
 /* Test 3: Zero-Latency OnToolfaceCallback fires BEFORE end of frame (TZ §3.4) */
 void test_zero_latency_toolface_callback() {
     DspConfig cfg{};
@@ -2076,6 +2160,7 @@ int main() {
     test_format13_single_vector_pauses();
     test_legacy_packet_parser();
     test_double_precision_32bit_adc_correlation();
+    test_two_sp_historical_frame();
     test_zero_latency_toolface_callback();
     test_real_legacy_kih_fir_file();
     test_pik5_dynamic_step_h_tracking();

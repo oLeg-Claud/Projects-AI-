@@ -14,6 +14,8 @@
 #include <condition_variable>
 #include <cstring>
 #include <memory>
+#include <deque>
+#include <optional>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -144,6 +146,85 @@ struct DspEngine {
     int32_t pending_peak_pol{1};
     std::vector<int32_t> locked_profile;
 
+    struct PairPeak {
+        int64_t pos;
+        dsp::SyncSearchResult sync;
+        std::array<double, 9> shape;
+    };
+    std::deque<PairPeak> pair_candidates;
+    std::optional<PairPeak> pair_second;
+    int64_t pair_cursor{0};
+    double pair_period{0.0}, pair_tolerance{0.0};
+
+    void reset_pair_search() {
+        pair_candidates.clear();
+        pair_second.reset();
+        pair_cursor = total_virtual_consumed;
+    }
+
+    // Scan once per lag, with both flanks present. Refine the coarse crest
+    // before comparing intervals: a sidelobe one chip away must never stand
+    // in for the main crest just because it satisfies the timing constraint.
+    std::optional<PairPeak> find_pair(int64_t through) {
+        constexpr int flank = 52;
+        constexpr int stride = 4;
+        pair_cursor = std::max(pair_cursor, trace_base);
+        const auto iq_at = [&](int64_t pos) {
+            return correlator.correlate_sync_iq_at(trace_input.data() + (pos - trace_base));
+        };
+        for (; pair_cursor + flank + stride <= through; pair_cursor += stride) {
+            while (!pair_candidates.empty() &&
+                   pair_cursor - pair_candidates.front().pos > pair_period + pair_tolerance + stride)
+                pair_candidates.pop_front();
+            const auto coarse = iq_at(pair_cursor);
+            if (std::hypot(coarse.i, coarse.q) < 0.43) continue;
+            const int64_t left = std::max(trace_base, pair_cursor - stride);
+            const auto peak = correlator.search_sync_preamble(
+                trace_input.data() + (left - trace_base),
+                DSP_SYNC_SAMPLES + static_cast<size_t>(pair_cursor + stride - left), 45);
+            if (!peak.found || (peak.peak_index == 0 && left > trace_base) || left + peak.peak_index == pair_cursor + stride ||
+                peak.reliability_pct >= cfg.dcp_threshold) continue;
+            const int64_t pos = left + peak.peak_index;
+            if (!pair_candidates.empty() && pos <= pair_candidates.back().pos + stride) continue;
+            const double amplitude = std::abs(peak.peak_corr);
+            const double c = std::cos(peak.phase_rad), q = std::sin(peak.phase_rad);
+            PairPeak current{pos, peak, {}};
+            bool dominant = true;
+            double background_power = 0.0;
+            int background_count = 0;
+            for (int d = -flank; d <= flank; d += 2) {
+                if (pos + d < trace_base) continue;
+                const auto iq = iq_at(pos + d);
+                const double mag = std::hypot(iq.i, iq.q);
+                if (std::abs(d) >= 6 && mag > amplitude) dominant = false;
+                if (std::abs(d) >= 32) {
+                    background_power += mag * mag;
+                    ++background_count;
+                }
+                if (d >= -24 && d <= 24 && d % 6 == 0)
+                    current.shape[(d + 24) / 6] = c * iq.i + q * iq.q;
+            }
+            if (!dominant || amplitude * amplitude < 4.0 * background_power / background_count) continue;
+            for (const auto& first : pair_candidates) {
+                if (std::abs(static_cast<double>(pos - first.pos) - pair_period) >= pair_tolerance) continue;
+                if (std::cos(first.sync.phase_rad - peak.phase_rad) < 0.75) continue;
+                double dot = 0, aa = 0, bb = 0;
+                for (size_t k = 0; k < current.shape.size(); ++k) {
+                    dot += first.shape[k] * current.shape[k];
+                    aa += first.shape[k] * first.shape[k];
+                    bb += current.shape[k] * current.shape[k];
+                }
+                if (dot < 0.90 * std::sqrt(aa * bb)) continue;
+                PairPeak result = first;
+                pair_second = current;
+                pair_candidates.clear();
+                return result;
+            }
+            pair_candidates.push_back(current);
+        }
+        return {};
+    }
+
     void update_sync_trace_locked() {
         const auto max_valid_abs = trace_base + static_cast<int64_t>(trace_input.size()) - DSP_SYNC_SAMPLES;
         if (pending_peak >= 0 && pending_peak + std::llround(26 / peak_step) <= max_valid_abs) {
@@ -226,6 +307,9 @@ struct DspEngine {
             cfg.carrier_freq_hz,
             cfg.source_type
         );
+        const auto timing = dsp::compute_sp_timing_spec(cfg.format_id, cfg.carrier_freq_hz);
+        pair_period = frame_virt;
+        pair_tolerance = timing.delta_t_max_virt;
         resampler.reset(nom_h, frame_virt);
         fir.reset();
         sync_pc_filter_locked();
@@ -243,6 +327,7 @@ struct DspEngine {
         next_vec_pos           = 0;
         total_virtual_consumed = 0;
         total_input_samples    = 0;
+        reset_pair_search();
         last_sync_abs_pos      = -1;
         trace_input.clear(); locked_profile.clear(); trace_base = 0; pending_peak = -1;
         pending_peak_cos       = 1.0;
@@ -277,7 +362,7 @@ struct DspEngine {
             if (state == State::SearchingSync) {
                 /* 1. Check if Accumulative Signed-Profile branch confirmed a weak SP ready inside virtual_buf */
                 dsp::SpAccumulator::AssistedLockEvent assisted{};
-                if (sp_accum.take_assisted_lock(assisted) && virtual_buf.size() >= static_cast<size_t>(DSP_SYNC_SAMPLES)) {
+                if (!pair_second && sp_accum.take_assisted_lock(assisted) && virtual_buf.size() >= static_cast<size_t>(DSP_SYNC_SAMPLES)) {
                     const double last_in = virtual_buf_end_input_pos_locked();
                     const int64_t approx_idx =
                         static_cast<int64_t>(virtual_buf.size() - 1) -
@@ -379,6 +464,7 @@ struct DspEngine {
                             }
                         }
 
+                        reset_pair_search();
                         const int64_t abs_sync = total_virtual_consumed + best_idx;
                         last_sync_abs_pos = abs_sync;
                         frame_number++;
@@ -455,18 +541,33 @@ struct DspEngine {
                 if (search_len < static_cast<size_t>(DSP_SYNC_SAMPLES)) break;
                 const size_t num_lags = search_len - static_cast<size_t>(DSP_SYNC_SAMPLES) + 1;
 
-                const auto sync_res = correlator.search_sync_preamble(
+                auto sync_res = correlator.search_sync_preamble(
                     virtual_buf.data(),
                     search_len,
                     cfg.dcp_threshold
                 );
+
+                std::optional<PairPeak> historical;
+                if (pair_second) {
+                    historical = pair_second;
+                    pair_second.reset();
+                } else if (!sync_res.found) {
+                    historical = find_pair(total_virtual_consumed + static_cast<int64_t>(num_lags) - 1);
+                }
+                if (historical) {
+                    // Both anchors use the original virtual samples and their own I/Q phases.
+                    virtual_buf.assign(trace_input.begin() + (historical->pos - trace_base), trace_input.end());
+                    total_virtual_consumed = historical->pos;
+                    sync_res = historical->sync;
+                    sync_res.peak_index = 0;
+                }
 
                 if (sync_res.found) {
                     /* If peak sits right on the trailing edge of search_len, slide past the stale
                      * prefix so we always inspect at least `edge_margin` samples beyond the crest
                      * instead of locking onto the rising shoulder (even when forecast_extra > 0
                      * or search_len is capped at search_cap). */
-                    if (num_lags > static_cast<size_t>(edge_margin) &&
+                    if (!historical && num_lags > static_cast<size_t>(edge_margin) &&
                         sync_res.peak_index >= static_cast<int32_t>(num_lags) - edge_margin) {
                         const size_t safe_drop = (sync_res.peak_index > edge_margin)
                                                      ? static_cast<size_t>(sync_res.peak_index - edge_margin)
@@ -488,6 +589,8 @@ struct DspEngine {
                         static_cast<double>(static_cast<int64_t>(virtual_buf.size() - 1) - sync_res.peak_index) *
                         resampler.step_h();
 
+                    pair_candidates.clear();
+                    pair_cursor = abs_sync + DSP_SYNC_SAMPLES + total_phys_vecs * DSP_VEC_SAMPLES - static_cast<int64_t>(std::ceil(pair_tolerance));
                     dsp::SpAccumulator::PeriodAdjustment fast_adj{};
                     sp_accum.report_fast_lock(
                         sp_in_sample,
@@ -495,7 +598,7 @@ struct DspEngine {
                         sync_res.phase_rad,
                         sync_res.reliability_pct,
                         cfg.enable_step_track != 0,
-                        fast_adj
+                        fast_adj, historical ? DSP_SP_BRANCH_PAIR : DSP_SP_BRANCH_FAST
                     );
                     if (fast_adj.should_apply && cfg.enable_step_track != 0) {
                         resampler.apply_cautious_step_h(
@@ -512,8 +615,8 @@ struct DspEngine {
                     /* Use per-vector peak_offset_ig tracking ONLY on Fast SP before step_h has
                      * converged to the tracked SP period (fast initial toolface delivery); once
                      * step_h is converged, anchor RM(1,4) vectors directly to the SP grid. */
-                    frame_allow_sdvig = !(cfg.enable_step_track != 0 && sp_accum.is_period_converged());
-                    reset_frame_rm_stats_locked(sync_res.reliability_pct, true);
+                    frame_allow_sdvig = !historical && !(cfg.enable_step_track != 0 && sp_accum.is_period_converged());
+                    reset_frame_rm_stats_locked(sync_res.reliability_pct, !historical);
 
                     pending_peak     = abs_sync;
                     peak_step        = resampler.step_h();
@@ -691,6 +794,7 @@ struct DspEngine {
                         discard_prefix(drop);
                     }
                     next_vec_pos = 0;
+                    pair_cursor = std::max(pair_cursor, total_virtual_consumed);
                     state        = State::SearchingSync;
                     progress     = (virtual_buf.size() >= static_cast<size_t>(DSP_SYNC_SAMPLES));
                 }
@@ -754,7 +858,8 @@ struct DspEngine {
         process_virtual_buffer_locked(out_cb);
         update_sync_trace_locked();
         const int64_t keep = std::max<int64_t>(0, std::min(total_virtual_consumed, sync_trace_next_abs)
-            - std::llround(26 / resampler.step_h()) - DSP_VEC_SAMPLES);
+            - std::llround(26 / resampler.step_h()) - DSP_VEC_SAMPLES
+            - static_cast<int64_t>(std::ceil(pair_period + pair_tolerance)) - 128);
         if (keep - trace_base >= 1024) {
             trace_input.erase(trace_input.begin(), trace_input.begin() + (keep - trace_base));
             trace_base = keep;
@@ -1411,6 +1516,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_get_accum_profile(
 DSPCORE_API int32_t DSPCORE_CALL dsp_cancel_sync(DspEngine* engine) {
     if (!engine) return DSP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(engine->mutex);
+    engine->reset_pair_search();
     engine->sp_accum.cancel_sync();
     engine->state           = DspEngine::State::SearchingSync;
     engine->phys_vec_cursor = 0;
@@ -1422,6 +1528,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_cancel_sync(DspEngine* engine) {
 DSPCORE_API int32_t DSPCORE_CALL dsp_reset_sp_history(DspEngine* engine) {
     if (!engine) return DSP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(engine->mutex);
+    engine->reset_pair_search();
     engine->sp_accum.reset_history(DSP_SP_REJECT_NONE);
     engine->state           = DspEngine::State::SearchingSync;
     engine->phys_vec_cursor = 0;

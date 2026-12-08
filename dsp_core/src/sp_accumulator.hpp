@@ -111,7 +111,8 @@ public:
         double phase_rad,
         int32_t reliability_pct,
         bool enable_step_track,
-        PeriodAdjustment& out_period_adj
+        PeriodAdjustment& out_period_adj,
+        DspSpBranch branch = DSP_SP_BRANCH_FAST
     );
 
     /**

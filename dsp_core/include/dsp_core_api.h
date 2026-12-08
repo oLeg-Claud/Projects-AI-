@@ -398,7 +398,8 @@ typedef enum DspSpSearchState {
 typedef enum DspSpBranch {
     DSP_SP_BRANCH_NONE  = 0,
     DSP_SP_BRANCH_FAST  = 1,
-    DSP_SP_BRANCH_ACCUM = 2
+    DSP_SP_BRANCH_ACCUM = 2,
+    DSP_SP_BRANCH_PAIR = 3
 } DspSpBranch;
 
 typedef enum DspSpRejectReason {

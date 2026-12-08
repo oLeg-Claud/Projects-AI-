@@ -337,7 +337,8 @@ public enum DspSpBranch : int
 {
     None = 0,
     Fast = 1,
-    Accum = 2
+    Accum = 2,
+    Pair = 3
 }
 
 public enum DspSpRejectReason : int

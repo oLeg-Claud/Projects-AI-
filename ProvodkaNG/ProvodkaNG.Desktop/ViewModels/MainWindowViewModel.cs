@@ -1787,6 +1787,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         DspSpBranch.Fast => "Быстрая",
         DspSpBranch.Accum => "Накопление",
+        DspSpBranch.Pair => "Две СП",
         _ => "—"
     };
 
