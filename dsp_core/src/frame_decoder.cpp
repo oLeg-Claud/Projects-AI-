@@ -211,17 +211,19 @@ void FrameDecoder::emit_toolface(
     double latency_ms,
     const ToolfaceSink& sink
 ) {
-    if (angle_deg < 0.0 || angle_deg > 360.0) return;
-    if (ch == DSP_TF_GRAV)      frame_.otk_grav_deg = angle_deg;
-    else if (ch == DSP_TF_MAG)  frame_.otk_mag_deg  = angle_deg;
-    else if (ch == DSP_TF_STAT) frame_.otk_stat_deg = angle_deg;
+    const bool valid = (angle_deg >= 0.0 && angle_deg <= 360.0);
+    if (valid) {
+        if (ch == DSP_TF_GRAV)      frame_.otk_grav_deg = angle_deg;
+        else if (ch == DSP_TF_MAG)  frame_.otk_mag_deg  = angle_deg;
+        else if (ch == DSP_TF_STAT) frame_.otk_stat_deg = angle_deg;
+    }
 
     if (sink) {
         DspToolfaceEvent evt{};
         evt.timestamp_us    = now_us();
         evt.channel         = static_cast<int32_t>(ch);
         evt.vector_index    = vec_idx;
-        evt.angle_deg       = angle_deg;
+        evt.angle_deg       = valid ? angle_deg : -1.0;
         evt.reliability_pct = rel_pct;
         evt.latency_ms      = latency_ms;
         sink(evt);

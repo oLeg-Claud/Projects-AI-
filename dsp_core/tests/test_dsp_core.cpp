@@ -2044,6 +2044,26 @@ void test_toolface_reports_min_pair_reliability() {
     CHECK(run_pair(DSP_FMT_NDM_GK_RETR, 8, 9, 91, 47).reliability_pct == 47);
     CHECK(run_pair(DSP_FMT_NDM_GK_RETR, 15, 16, 33, 85).reliability_pct == 33);
 
+    // ZTS sentinel codes (raw8=255 -> 361.4 deg, OTKu=1000 -> 400.0 deg) emit angle_deg = -1.0 (N/A)
+    {
+        dsp::FrameDecoder dec;
+        DspConfig cfg{};
+        dsp_config_default(&cfg);
+        cfg.format_id = DSP_FMT_STD_RETR;
+        dec.configure(cfg);
+        dec.begin_frame(1, 1, 95, 1.923, 0);
+
+        std::vector<DspToolfaceEvent> evts;
+        auto sink = [&](const DspToolfaceEvent& e) { evts.push_back(e); };
+        dec.process_logical_vector(2, 7u, 94, 0.1, sink);
+        dec.process_logical_vector(3, 31u, 42, 0.1, sink);   // OTK1 = 255 -> sentinel
+        dec.process_logical_vector(9, 31u, 96, 0.1, sink);
+        dec.process_logical_vector(10, 8u, 95, 0.1, sink);   // OTKu = 1000 -> sentinel
+        CHECK(evts.size() == 2);
+        CHECK(evts[0].angle_deg < 0.0 && evts[0].reliability_pct == 42);
+        CHECK(evts[1].angle_deg < 0.0 && evts[1].reliability_pct == 95);
+    }
+
     ++g_tests_passed;
     std::printf("[PASS] test_toolface_reports_min_pair_reliability\n");
 }

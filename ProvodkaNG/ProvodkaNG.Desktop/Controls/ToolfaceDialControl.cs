@@ -34,6 +34,9 @@ public sealed class ToolfaceDialControl : Control
     public static readonly StyledProperty<bool> IsLowReliabilityProperty =
         AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(IsLowReliability), false);
 
+    public static readonly StyledProperty<bool> IsAngleValidProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(IsAngleValid), true);
+
     static ToolfaceDialControl()
     {
         AffectsRender<ToolfaceDialControl>(
@@ -43,7 +46,8 @@ public sealed class ToolfaceDialControl : Control
             ChannelProperty,
             HistoryAnglesProperty,
             IsDarkThemeProperty,
-            IsLowReliabilityProperty);
+            IsLowReliabilityProperty,
+            IsAngleValidProperty);
     }
 
     public ToolfaceDialControl()
@@ -91,6 +95,12 @@ public sealed class ToolfaceDialControl : Control
     {
         get => GetValue(IsLowReliabilityProperty);
         set => SetValue(IsLowReliabilityProperty, value);
+    }
+
+    public bool IsAngleValid
+    {
+        get => GetValue(IsAngleValidProperty);
+        set => SetValue(IsAngleValidProperty, value);
     }
 
     public override void Render(DrawingContext context)
@@ -182,8 +192,9 @@ public sealed class ToolfaceDialControl : Control
             }
         }
 
-        // History trail dots (oldest -> newest)
-        if (HistoryAngles is { Count: > 0 } trail)
+        // History trail dots & primary needle (only when ZTS reports a valid 0..360° angle)
+        bool hasValidAngle = IsAngleValid;
+        if (hasValidAngle && HistoryAngles is { Count: > 0 } trail)
         {
             int count = trail.Count;
             for (int i = 0; i < count; i++)
@@ -200,17 +211,19 @@ public sealed class ToolfaceDialControl : Control
             }
         }
 
-        // Primary Toolface Needle
-        double angleRad = (AngleDeg - 90.0) * Math.PI / 180.0;
-        Point tip = new(
-            center.X + Math.Cos(angleRad) * (outerRadius - 6.0),
-            center.Y + Math.Sin(angleRad) * (outerRadius - 6.0));
-        Point innerBase = new(
-            center.X + Math.Cos(angleRad) * (innerRadius * 0.85),
-            center.Y + Math.Sin(angleRad) * (innerRadius * 0.85));
+        if (hasValidAngle)
+        {
+            double angleRad = (AngleDeg - 90.0) * Math.PI / 180.0;
+            Point tip = new(
+                center.X + Math.Cos(angleRad) * (outerRadius - 6.0),
+                center.Y + Math.Sin(angleRad) * (outerRadius - 6.0));
+            Point innerBase = new(
+                center.X + Math.Cos(angleRad) * (innerRadius * 0.85),
+                center.Y + Math.Sin(angleRad) * (innerRadius * 0.85));
 
-        context.DrawLine(new Pen(needleBrush, 4.0, lineCap: PenLineCap.Round), innerBase, tip);
-        context.DrawEllipse(needleBrush, new Pen(faceBg, 2.0), tip, 5.5, 5.5);
+            context.DrawLine(new Pen(needleBrush, 4.0, lineCap: PenLineCap.Round), innerBase, tip);
+            context.DrawEllipse(needleBrush, new Pen(faceBg, 2.0), tip, 5.5, 5.5);
+        }
 
         // Center digital readout
         string modeLabel = Channel switch
@@ -230,12 +243,12 @@ public sealed class ToolfaceDialControl : Control
         context.DrawText(modeText, new Point(center.X - modeText.Width * 0.5, center.Y - 34.0));
 
         var angleText = new FormattedText(
-            $"{AngleDeg:0.0}°",
+            hasValidAngle ? $"{AngleDeg:0.0}°" : "Н/Д",
             CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight,
             new Typeface("Consolas", FontStyle.Normal, FontWeight.Bold),
             Math.Clamp(size * 0.115, 20.0, 34.0),
-            readoutBrush);
+            hasValidAngle ? readoutBrush : (lowRel ? readoutBrush : textMuted));
         context.DrawText(angleText, new Point(center.X - angleText.Width * 0.5, center.Y - angleText.Height * 0.5));
 
         string metaStr = $"ДСП {ReliabilityPct}%  •  {LatencyMs:0.00} мс";

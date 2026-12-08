@@ -325,11 +325,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     // --- Zero-Latency Toolface (OTK) State ---
     [ObservableProperty] private double _toolfaceAngleDeg;
+    [ObservableProperty] private bool _isToolfaceAngleValid;
     [ObservableProperty] private int _toolfaceReliabilityPct;
     [ObservableProperty] private double _toolfaceLatencyMs;
     [ObservableProperty] private DspToolfaceChannel _toolfaceChannel = DspToolfaceChannel.Gravity;
     [ObservableProperty] private IReadOnlyList<double> _toolfaceHistory = Array.Empty<double>();
     [ObservableProperty] private int _toolfaceUpdatesCount;
+    private bool _hadValidToolfaceInCurrentFrame;
 
     // --- Oscilloscope, Spectrum & Correlation State ---
     [ObservableProperty] private double[]? _oscRawSamples;
@@ -2083,18 +2085,34 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _dispatchToUi(() =>
         {
-            ToolfaceAngleDeg = reading.AngleDeg;
-            ToolfaceReliabilityPct = reading.ReliabilityPct;
             ToolfaceLatencyMs = reading.LatencyMs;
-            ToolfaceChannel = reading.Channel;
             ToolfaceUpdatesCount++;
-            _toolfaceMinRel = reading.ReliabilityPct;
-            OnPropertyChanged(nameof(IsToolfaceLowReliability));
 
-            var trail = new List<double>(ToolfaceHistory) { reading.AngleDeg };
-            while (trail.Count > MaxToolfaceTrail)
-                trail.RemoveAt(0);
-            ToolfaceHistory = trail;
+            bool validAngle = reading.AngleDeg >= 0.0 && reading.AngleDeg <= 360.0;
+            if (validAngle)
+            {
+                _hadValidToolfaceInCurrentFrame = true;
+                IsToolfaceAngleValid = true;
+                ToolfaceAngleDeg = reading.AngleDeg;
+                ToolfaceReliabilityPct = reading.ReliabilityPct;
+                ToolfaceChannel = reading.Channel;
+                _toolfaceMinRel = reading.ReliabilityPct;
+                OnPropertyChanged(nameof(IsToolfaceLowReliability));
+
+                var trail = new List<double>(ToolfaceHistory) { reading.AngleDeg };
+                while (trail.Count > MaxToolfaceTrail)
+                    trail.RemoveAt(0);
+                ToolfaceHistory = trail;
+            }
+            else if (!IsToolfaceAngleValid)
+            {
+                // ZTS sentinel ("no toolface data", e.g. raw8=255 or OTKu=1000/400°):
+                // surface live DSP reliability & channel while keeping dial in N/A state.
+                ToolfaceReliabilityPct = reading.ReliabilityPct;
+                ToolfaceChannel = reading.Channel;
+                _toolfaceMinRel = reading.ReliabilityPct;
+                OnPropertyChanged(nameof(IsToolfaceLowReliability));
+            }
         });
     }
 
@@ -2163,6 +2181,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             WobNdm = frame.WobNdm;
             TorqueNdm = frame.TorqueNdm;
             PressNdm = frame.PressNdm;
+
+            if (!_hadValidToolfaceInCurrentFrame)
+            {
+                IsToolfaceAngleValid = false;
+            }
+            _hadValidToolfaceInCurrentFrame = false;
 
             UpdateFrameMinReliabilities(frame);
             NotifyTelemetryReliabilityFlags();
@@ -2318,6 +2342,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void ClearTelemetryReliabilityState()
     {
+        _hadValidToolfaceInCurrentFrame = false;
+        IsToolfaceAngleValid = false;
         _toolfaceMinRel = null;
         _zuMinRel = null;
         _azimuthMinRel = null;
