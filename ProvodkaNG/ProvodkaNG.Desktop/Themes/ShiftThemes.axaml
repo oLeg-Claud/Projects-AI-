@@ -17,6 +17,7 @@
           <SolidColorBrush x:Key="StatusOkBrush" Color="#10B981" />
           <SolidColorBrush x:Key="StatusWarnBrush" Color="#F59E0B" />
           <SolidColorBrush x:Key="StatusAlarmBrush" Color="#EF4444" />
+          <SolidColorBrush x:Key="LowRelValueBrush" Color="#E56B6F" />
         </ResourceDictionary>
 
         <!-- Дневная вахта (Day Shift — sunlight-readable high contrast) -->
@@ -32,6 +33,7 @@
           <SolidColorBrush x:Key="StatusOkBrush" Color="#047857" />
           <SolidColorBrush x:Key="StatusWarnBrush" Color="#B45309" />
           <SolidColorBrush x:Key="StatusAlarmBrush" Color="#B91C1C" />
+          <SolidColorBrush x:Key="LowRelValueBrush" Color="#A32D2D" />
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
     </ResourceDictionary>
@@ -64,6 +66,27 @@
     <Setter Property="FontWeight" Value="Bold" />
     <Setter Property="FontFamily" Value="Consolas, JetBrains Mono, monospace" />
     <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+  </Style>
+
+  <Style Selector="TextBlock.accent-amber">
+    <Setter Property="Foreground" Value="{DynamicResource AccentAmberBrush}" />
+  </Style>
+
+  <Style Selector="TextBlock.accent-cyan">
+    <Setter Property="Foreground" Value="{DynamicResource AccentCyanBrush}" />
+  </Style>
+
+  <Style Selector="TextBlock.status-ok">
+    <Setter Property="Foreground" Value="{DynamicResource StatusOkBrush}" />
+  </Style>
+
+  <Style Selector="TextBlock.text-secondary">
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+  </Style>
+
+  <Style Selector="TextBlock.low-rel">
+    <Setter Property="Foreground" Value="{DynamicResource LowRelValueBrush}" />
+    <Setter Property="Opacity" Value="0.68" />
   </Style>
 
   <Style Selector="TextBlock.section-title">

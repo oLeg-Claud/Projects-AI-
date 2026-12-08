@@ -31,6 +31,9 @@ public sealed class ToolfaceDialControl : Control
     public static readonly StyledProperty<bool> IsDarkThemeProperty =
         AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(IsDarkTheme), true);
 
+    public static readonly StyledProperty<bool> IsLowReliabilityProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(IsLowReliability), false);
+
     static ToolfaceDialControl()
     {
         AffectsRender<ToolfaceDialControl>(
@@ -39,7 +42,8 @@ public sealed class ToolfaceDialControl : Control
             LatencyMsProperty,
             ChannelProperty,
             HistoryAnglesProperty,
-            IsDarkThemeProperty);
+            IsDarkThemeProperty,
+            IsLowReliabilityProperty);
     }
 
     public ToolfaceDialControl()
@@ -83,6 +87,12 @@ public sealed class ToolfaceDialControl : Control
         set => SetValue(IsDarkThemeProperty, value);
     }
 
+    public bool IsLowReliability
+    {
+        get => GetValue(IsLowReliabilityProperty);
+        set => SetValue(IsLowReliabilityProperty, value);
+    }
+
     public override void Render(DrawingContext context)
     {
         base.Render(context);
@@ -112,7 +122,13 @@ public sealed class ToolfaceDialControl : Control
             _ => dark ? Color.Parse("#F59E0B") : Color.Parse("#B45309")
         };
 
+        bool lowRel = IsLowReliability;
+        Color lowRelColor = dark ? Color.FromArgb(174, 0xE5, 0x6B, 0x6F) : Color.FromArgb(174, 0xA3, 0x2D, 0x2D);
         var accentBrush = new SolidColorBrush(accentColor);
+        var readoutBrush = lowRel ? new SolidColorBrush(lowRelColor) : textPrimary;
+        var needleBrush = lowRel ? new SolidColorBrush(lowRelColor) : accentBrush;
+        var modeBrush = lowRel ? new SolidColorBrush(lowRelColor) : accentBrush;
+        var metaBrush = lowRel ? new SolidColorBrush(lowRelColor) : textMuted;
         var ringPen = new Pen(new SolidColorBrush(ringColor), 2.0);
         var majorPen = new Pen(new SolidColorBrush(tickMajorColor), 2.0);
         var minorPen = new Pen(new SolidColorBrush(tickMinorColor), 1.0);
@@ -193,8 +209,8 @@ public sealed class ToolfaceDialControl : Control
             center.X + Math.Cos(angleRad) * (innerRadius * 0.85),
             center.Y + Math.Sin(angleRad) * (innerRadius * 0.85));
 
-        context.DrawLine(new Pen(accentBrush, 4.0, lineCap: PenLineCap.Round), innerBase, tip);
-        context.DrawEllipse(accentBrush, new Pen(faceBg, 2.0), tip, 5.5, 5.5);
+        context.DrawLine(new Pen(needleBrush, 4.0, lineCap: PenLineCap.Round), innerBase, tip);
+        context.DrawEllipse(needleBrush, new Pen(faceBg, 2.0), tip, 5.5, 5.5);
 
         // Center digital readout
         string modeLabel = Channel switch
@@ -210,7 +226,7 @@ public sealed class ToolfaceDialControl : Control
             FlowDirection.LeftToRight,
             labelTypeface,
             11.0,
-            accentBrush);
+            modeBrush);
         context.DrawText(modeText, new Point(center.X - modeText.Width * 0.5, center.Y - 34.0));
 
         var angleText = new FormattedText(
@@ -219,7 +235,7 @@ public sealed class ToolfaceDialControl : Control
             FlowDirection.LeftToRight,
             new Typeface("Consolas", FontStyle.Normal, FontWeight.Bold),
             Math.Clamp(size * 0.115, 20.0, 34.0),
-            textPrimary);
+            readoutBrush);
         context.DrawText(angleText, new Point(center.X - angleText.Width * 0.5, center.Y - angleText.Height * 0.5));
 
         string metaStr = $"ДСП {ReliabilityPct}%  •  {LatencyMs:0.00} мс";
@@ -229,7 +245,7 @@ public sealed class ToolfaceDialControl : Control
             FlowDirection.LeftToRight,
             labelTypeface,
             10.5,
-            textMuted);
+            metaBrush);
         context.DrawText(metaText, new Point(center.X - metaText.Width * 0.5, center.Y + 22.0));
     }
 }

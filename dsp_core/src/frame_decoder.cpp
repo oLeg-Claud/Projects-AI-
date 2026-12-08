@@ -347,6 +347,10 @@ void FrameDecoder::process_logical_vector(
         return static_cast<double>(raw8) * kScaleOtk;
     };
 
+    auto pair_rel = [&](int32_t hi, int32_t lo) -> int32_t {
+        return std::min<int32_t>(rel_[static_cast<size_t>(hi)], rel_[static_cast<size_t>(lo)]);
+    };
+
     auto decode_gk8 = [&](int32_t hi, int32_t lo) -> double {
         const uint8_t raw8 = static_cast<uint8_t>(((dig_[static_cast<size_t>(hi)] & 0x07) * 32) + dig_[static_cast<size_t>(lo)]);
         return scale_gk_log(raw8, kgk);
@@ -387,17 +391,17 @@ void FrameDecoder::process_logical_vector(
         const int32_t GK4_H  = r1 ? 35 : 39, GK4_L  = r1 ? 36 : 40;
         const int32_t AZ4_H  = r1 ? 37 : 41, AZ4_L  = r1 ? 38 : 42;
 
-        if (kod == OTK1_L)      emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK1_H, OTK1_L), reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == OTK2_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK2_H, OTK2_L), reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == OTK3_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK3_H, OTK3_L), reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == OTK4_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK4_H, OTK4_L), reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == AZ1_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ1_H, AZ1_L),   reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == AZ2_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ2_H, AZ2_L),   reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == AZ3_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ3_H, AZ3_L),   reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == AZ4_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ4_H, AZ4_L),   reliability_pct, decode_latency_ms, toolface_sink);
+        if (kod == OTK1_L)      emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK1_H, OTK1_L), pair_rel(OTK1_H, OTK1_L), decode_latency_ms, toolface_sink);
+        else if (kod == OTK2_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK2_H, OTK2_L), pair_rel(OTK2_H, OTK2_L), decode_latency_ms, toolface_sink);
+        else if (kod == OTK3_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK3_H, OTK3_L), pair_rel(OTK3_H, OTK3_L), decode_latency_ms, toolface_sink);
+        else if (kod == OTK4_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK4_H, OTK4_L), pair_rel(OTK4_H, OTK4_L), decode_latency_ms, toolface_sink);
+        else if (kod == AZ1_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ1_H, AZ1_L),   pair_rel(AZ1_H, AZ1_L),   decode_latency_ms, toolface_sink);
+        else if (kod == AZ2_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ2_H, AZ2_L),   pair_rel(AZ2_H, AZ2_L),   decode_latency_ms, toolface_sink);
+        else if (kod == AZ3_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ3_H, AZ3_L),   pair_rel(AZ3_H, AZ3_L),   decode_latency_ms, toolface_sink);
+        else if (kod == AZ4_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ4_H, AZ4_L),   pair_rel(AZ4_H, AZ4_L),   decode_latency_ms, toolface_sink);
         else if (kod == OTKu_L) {
             const double ang = static_cast<double>(dig_[static_cast<size_t>(OTKu_H)] * 32 + dig_[static_cast<size_t>(OTKu_L)]) * 0.4;
-            emit_toolface(DSP_TF_STAT, kod, ang, reliability_pct, decode_latency_ms, toolface_sink);
+            emit_toolface(DSP_TF_STAT, kod, ang, pair_rel(OTKu_H, OTKu_L), decode_latency_ms, toolface_sink);
         }
         else if (kod == GK1_L)  frame_.gk_zts = decode_gk8(GK1_H, GK1_L);
         else if (kod == GK2_L)  frame_.gk_zts = decode_gk8(GK2_H, GK2_L);
@@ -488,17 +492,17 @@ void FrameDecoder::process_logical_vector(
         const int32_t VIBR_H = r12 ? 29 : 33, VIBR_L = r12 ? 30 : 34;
         const int32_t AZ4_H  = r12 ? 31 : 35, AZ4_L  = r12 ? 32 : 36;
 
-        if (kod == OTK1_L)      emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK1_H, OTK1_L), reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == OTK2_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK2_H, OTK2_L), reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == OTK3_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK3_H, OTK3_L), reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == OTK4_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK4_H, OTK4_L), reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == AZ1_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ1_H, AZ1_L),   reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == AZ2_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ2_H, AZ2_L),   reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == AZ3_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ3_H, AZ3_L),   reliability_pct, decode_latency_ms, toolface_sink);
-        else if (kod == AZ4_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ4_H, AZ4_L),   reliability_pct, decode_latency_ms, toolface_sink);
+        if (kod == OTK1_L)      emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK1_H, OTK1_L), pair_rel(OTK1_H, OTK1_L), decode_latency_ms, toolface_sink);
+        else if (kod == OTK2_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK2_H, OTK2_L), pair_rel(OTK2_H, OTK2_L), decode_latency_ms, toolface_sink);
+        else if (kod == OTK3_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK3_H, OTK3_L), pair_rel(OTK3_H, OTK3_L), decode_latency_ms, toolface_sink);
+        else if (kod == OTK4_L) emit_toolface(DSP_TF_GRAV, kod, decode_otk8(OTK4_H, OTK4_L), pair_rel(OTK4_H, OTK4_L), decode_latency_ms, toolface_sink);
+        else if (kod == AZ1_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ1_H, AZ1_L),   pair_rel(AZ1_H, AZ1_L),   decode_latency_ms, toolface_sink);
+        else if (kod == AZ2_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ2_H, AZ2_L),   pair_rel(AZ2_H, AZ2_L),   decode_latency_ms, toolface_sink);
+        else if (kod == AZ3_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ3_H, AZ3_L),   pair_rel(AZ3_H, AZ3_L),   decode_latency_ms, toolface_sink);
+        else if (kod == AZ4_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ4_H, AZ4_L),   pair_rel(AZ4_H, AZ4_L),   decode_latency_ms, toolface_sink);
         else if (kod == OTKu_L) {
             const double ang = static_cast<double>(dig_[static_cast<size_t>(OTKu_H)] * 32 + dig_[static_cast<size_t>(OTKu_L)]) * 0.4;
-            emit_toolface(DSP_TF_STAT, kod, ang, reliability_pct, decode_latency_ms, toolface_sink);
+            emit_toolface(DSP_TF_STAT, kod, ang, pair_rel(OTKu_H, OTKu_L), decode_latency_ms, toolface_sink);
         }
         else if (kod == GMOD_L) {
             int16_t t = static_cast<int16_t>(dig_[static_cast<size_t>(GMOD_H)] * 32 + dig_[static_cast<size_t>(GMOD_L)]);
@@ -559,11 +563,11 @@ void FrameDecoder::process_logical_vector(
 
         for (int i = 0; i < 7; ++i) {
             if (kod == kOtkPairs[i][1]) {
-                emit_toolface(DSP_TF_GRAV, kod, decode_otk8(kOtkPairs[i][0], kOtkPairs[i][1]), reliability_pct, decode_latency_ms, toolface_sink);
+                emit_toolface(DSP_TF_GRAV, kod, decode_otk8(kOtkPairs[i][0], kOtkPairs[i][1]), pair_rel(kOtkPairs[i][0], kOtkPairs[i][1]), decode_latency_ms, toolface_sink);
                 return;
             }
             if (kod == kAzPairs[i][1]) {
-                emit_toolface(DSP_TF_MAG, kod, decode_otk8(kAzPairs[i][0], kAzPairs[i][1]), reliability_pct, decode_latency_ms, toolface_sink);
+                emit_toolface(DSP_TF_MAG, kod, decode_otk8(kAzPairs[i][0], kAzPairs[i][1]), pair_rel(kAzPairs[i][0], kAzPairs[i][1]), decode_latency_ms, toolface_sink);
                 return;
             }
             if (kod == kGkPairs[i][1]) {
@@ -582,7 +586,7 @@ void FrameDecoder::process_logical_vector(
 
         if (kod == 16) { /* OTKu_L_R2 */
             const double ang = static_cast<double>(dig_[15] * 32 + dig_[16]) * 0.4;
-            emit_toolface(DSP_TF_STAT, kod, ang, reliability_pct, decode_latency_ms, toolface_sink);
+            emit_toolface(DSP_TF_STAT, kod, ang, pair_rel(15, 16), decode_latency_ms, toolface_sink);
         } else if (kod == 28) { /* GMOD_L_R2 */
             int16_t t = static_cast<int16_t>(dig_[14] * 32 + dig_[28]);
             t = static_cast<int16_t>(t << 6) >> 6;

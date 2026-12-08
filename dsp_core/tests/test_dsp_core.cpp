@@ -7,6 +7,7 @@
 #include "../src/pc_frontend_filter.hpp"
 #include "../src/sp_timing_model.hpp"
 #include "../src/sp_accumulator.hpp"
+#include "../src/frame_decoder.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -2002,6 +2003,51 @@ void test_rm_quality_verifies_sp_hypothesis_and_rejects_sidelobe() {
     std::printf("[PASS] test_rm_quality_verifies_sp_hypothesis_and_rejects_sidelobe\n");
 }
 
+// ============================================================================
+// Test 24: Toolface event reports min(rel[HI], rel[LO]) across all OTK formats
+// ============================================================================
+void test_toolface_reports_min_pair_reliability() {
+    auto run_pair = [](DspFrameFormat fmt, int32_t hi, int32_t lo, int32_t rel_hi, int32_t rel_lo) -> DspToolfaceEvent {
+        dsp::FrameDecoder dec;
+        DspConfig cfg{};
+        dsp_config_default(&cfg);
+        cfg.format_id = fmt;
+        dec.configure(cfg);
+        dec.begin_frame(1, 1, 90, 1.923, 0);
+
+        DspToolfaceEvent captured{};
+        bool fired = false;
+        auto sink = [&](const DspToolfaceEvent& evt) {
+            captured = evt;
+            fired = true;
+        };
+
+        dec.process_logical_vector(hi, 0x05u, rel_hi, 0.2, sink);
+        CHECK(!fired);
+        dec.process_logical_vector(lo, 0x10u, rel_lo, 0.2, sink);
+        CHECK(fired);
+        return captured;
+    };
+
+    // Format 1 (StdGk): OTK1=(1,2), AZ1=(8,9), OTKu=(10,11)
+    CHECK(run_pair(DSP_FMT_STD_GK, 1, 2, 32, 92).reliability_pct == 32);
+    CHECK(run_pair(DSP_FMT_STD_GK, 8, 9, 95, 41).reliability_pct == 41);
+    CHECK(run_pair(DSP_FMT_STD_GK, 10, 11, 28, 88).reliability_pct == 28);
+
+    // Format 13 (StdRetr): OTK1=(2,3), AZ2=(17,18), OTKu=(9,10)
+    CHECK(run_pair(DSP_FMT_STD_RETR, 2, 3, 44, 96).reliability_pct == 44);
+    CHECK(run_pair(DSP_FMT_STD_RETR, 17, 18, 87, 39).reliability_pct == 39);
+    CHECK(run_pair(DSP_FMT_STD_RETR, 9, 10, 50, 91).reliability_pct == 50);
+
+    // Format 2 (NdmGkRetr): OTK1=(2,3), AZ1=(8,9), OTKu=(15,16)
+    CHECK(run_pair(DSP_FMT_NDM_GK_RETR, 2, 3, 25, 90).reliability_pct == 25);
+    CHECK(run_pair(DSP_FMT_NDM_GK_RETR, 8, 9, 91, 47).reliability_pct == 47);
+    CHECK(run_pair(DSP_FMT_NDM_GK_RETR, 15, 16, 33, 85).reliability_pct == 33);
+
+    ++g_tests_passed;
+    std::printf("[PASS] test_toolface_reports_min_pair_reliability\n");
+}
+
 } // namespace
 
 int main() {
@@ -2029,6 +2075,7 @@ int main() {
     test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig();
     test_phase_jump_air_to_direct_recenter_without_reset();
     test_rm_quality_verifies_sp_hypothesis_and_rejects_sidelobe();
+    test_toolface_reports_min_pair_reliability();
     std::printf("=== ALL %d TESTS PASSED ===\n", g_tests_passed);
     return 0;
 }

@@ -254,7 +254,7 @@ public sealed class SyncCorrelationControl : Control
 
         string badge = string.IsNullOrWhiteSpace(SpStatusBadge) ? string.Empty : $"   [{SpStatusBadge}]";
         string header =
-            $"Корреляция СП   Тек: {LiveSyncCorrSignedPct:+#;-#;0}%   Пик: {LiveSyncPeakPct}%   Захват: {LatestSyncCorrPct}%   Порог: ±{thr}%   Дрейф: {LastPikDrift:+#;-#;0}{badge}";
+            $"Пик: {LiveSyncPeakPct}%   Захват: {LatestSyncCorrPct}%   Порог: ±{thr}%   Дрейф: {LastPikDrift:+#;-#;0}{badge}";
         var headerText = new FormattedText(header, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 10.5, accentBrush);
         context.DrawText(headerText, new Point(padL, 5));
     }

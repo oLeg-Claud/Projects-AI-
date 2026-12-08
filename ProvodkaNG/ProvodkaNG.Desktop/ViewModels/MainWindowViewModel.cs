@@ -476,6 +476,47 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private double _torqueNdm;
     [ObservableProperty] private double _pressNdm;
 
+    // --- Minimum participating vector reliability (%) per displayed telemetry quantity ---
+    private int? _toolfaceMinRel;
+    private int? _zuMinRel;
+    private int? _azimuthMinRel;
+    private int? _gkMinRel;
+    private int? _rpmMinRel;
+    private int? _vibrMinRel;
+    private int? _tempMinRel;
+    private int? _voltMinRel;
+    private int? _batteryMinRel;
+    private int? _gTotalMinRel;
+    private int? _hTotalMinRel;
+    private int? _dipMinRel;
+    private int? _zuNdmMinRel;
+    private int? _gkUpNdmMinRel;
+    private int? _gkDnNdmMinRel;
+    private int? _wobNdmMinRel;
+    private int? _torqueNdmMinRel;
+    private int? _pressNdmMinRel;
+
+    private bool IsBelowDcpThreshold(int? minRel) => minRel.HasValue && minRel.Value < DcpThreshold;
+
+    public bool IsToolfaceLowReliability => IsBelowDcpThreshold(_toolfaceMinRel);
+    public bool IsZuLowRel => IsBelowDcpThreshold(_zuMinRel);
+    public bool IsAzimuthLowRel => IsBelowDcpThreshold(_azimuthMinRel);
+    public bool IsGkLowRel => IsBelowDcpThreshold(_gkMinRel);
+    public bool IsRpmLowRel => IsBelowDcpThreshold(_rpmMinRel);
+    public bool IsVibrLowRel => IsBelowDcpThreshold(_vibrMinRel);
+    public bool IsTempLowRel => IsBelowDcpThreshold(_tempMinRel);
+    public bool IsVoltLowRel => IsBelowDcpThreshold(_voltMinRel);
+    public bool IsBatteryLowRel => IsBelowDcpThreshold(_batteryMinRel);
+    public bool IsGTotalLowRel => IsBelowDcpThreshold(_gTotalMinRel);
+    public bool IsHTotalLowRel => IsBelowDcpThreshold(_hTotalMinRel);
+    public bool IsDipLowRel => IsBelowDcpThreshold(_dipMinRel);
+    public bool IsZuNdmLowRel => IsBelowDcpThreshold(_zuNdmMinRel);
+    public bool IsGkUpNdmLowRel => IsBelowDcpThreshold(_gkUpNdmMinRel);
+    public bool IsGkDnNdmLowRel => IsBelowDcpThreshold(_gkDnNdmMinRel);
+    public bool IsWobNdmLowRel => IsBelowDcpThreshold(_wobNdmMinRel);
+    public bool IsTorqueNdmLowRel => IsBelowDcpThreshold(_torqueNdmMinRel);
+    public bool IsPressNdmLowRel => IsBelowDcpThreshold(_pressNdmMinRel);
+
     public MainWindowViewModel(
         Func<DspSettings, IDspEngineClient>? engineFactory = null,
         Action<Action>? uiDispatcher = null,
@@ -603,6 +644,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     partial void OnDcpThresholdChanged(int value)
     {
+        NotifyTelemetryReliabilityFlags();
         ApplyLiveConfigIfRunning();
         SaveSettingsIfReady();
     }
@@ -1068,7 +1110,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Ncod = s.Ncod == 1 ? 1 : 0;
         DcpThreshold = Math.Clamp(s.DcpThreshold, 20, 95);
         CorrectorEnabled = s.CorrectorEnabled;
-        EnableStepTrack = s.EnableStepTrack;
+        EnableStepTrack = true;
 
         SpeedOption? spd = SpeedOptions.FirstOrDefault(o => o.Multiplier == s.PlaybackSpeedMultiplier);
         if (spd is not null)
@@ -1940,6 +1982,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             LiveSyncCorrTrace = null;
             LiveSyncCorrSignedPct = 0;
             LiveSyncPeakPct = 0;
+            ClearTelemetryReliabilityState();
             ApplySpSearchStatus(null);
         });
     }
@@ -2045,6 +2088,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ToolfaceLatencyMs = reading.LatencyMs;
             ToolfaceChannel = reading.Channel;
             ToolfaceUpdatesCount++;
+            _toolfaceMinRel = reading.ReliabilityPct;
+            OnPropertyChanged(nameof(IsToolfaceLowReliability));
 
             var trail = new List<double>(ToolfaceHistory) { reading.AngleDeg };
             while (trail.Count > MaxToolfaceTrail)
@@ -2118,7 +2163,202 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             WobNdm = frame.WobNdm;
             TorqueNdm = frame.TorqueNdm;
             PressNdm = frame.PressNdm;
+
+            UpdateFrameMinReliabilities(frame);
+            NotifyTelemetryReliabilityFlags();
         });
+    }
+
+    private static int? ComputeMinRel(byte[] reliabilities, params int[] indices)
+    {
+        if (reliabilities is null || reliabilities.Length == 0 || indices.Length == 0)
+            return null;
+
+        int minRel = int.MaxValue;
+        for (int i = 0; i < indices.Length; i++)
+        {
+            int idx = indices[i];
+            if ((uint)idx >= (uint)reliabilities.Length)
+                return null;
+            int rel = reliabilities[idx];
+            if (rel < minRel)
+                minRel = rel;
+        }
+        return minRel == int.MaxValue ? null : minRel;
+    }
+
+    private void UpdateServiceParamMinRel(int serviceMode, int? svcMinRel)
+    {
+        switch (serviceMode)
+        {
+            case 0: _rpmMinRel = svcMinRel; break;
+            case 1: _tempMinRel = svcMinRel; break;
+            case 2: _voltMinRel = svcMinRel; break;
+            case 9: _batteryMinRel = svcMinRel; break;
+        }
+    }
+
+    private void UpdateFrameMinReliabilities(FrameSnapshot frame)
+    {
+        byte[] r = frame.Reliabilities;
+        switch (frame.FormatId)
+        {
+            case DspFrameFormat.StdGk:
+            case DspFrameFormat.GkRetr:
+            {
+                bool r1 = frame.FormatId == DspFrameFormat.StdGk;
+                int otk1H = r1 ? 1 : 2;
+                int gk1H = r1 ? 3 : 4;
+                int zuH = r1 ? 5 : 6, zuL = r1 ? 6 : 7;
+                int gmodH = r1 ? 7 : 8, gmodL = r1 ? 16 : 18;
+                int az1H = r1 ? 8 : 9;
+                int otkUH = r1 ? 10 : 11, otkUL = r1 ? 11 : 12;
+                int otk2H = r1 ? 12 : 14;
+                int gk2H = r1 ? 14 : 16;
+                int hxH = r1 ? 17 : 19, hxM = r1 ? 18 : 20, hxL = r1 ? 21 : 23;
+                int hyH = r1 ? 22 : 24, hyM = r1 ? 27 : 30, hyL = r1 ? 28 : 31;
+                int az3H = r1 ? 29 : 32;
+                int hzH = r1 ? 31 : 34, hzL = r1 ? 32 : 35;
+                int otk4H = r1 ? 33 : 37;
+                int gk4H = r1 ? 35 : 39, gk4L = r1 ? 36 : 40;
+                int az4H = r1 ? 37 : 41;
+
+                _zuMinRel = ComputeMinRel(r, zuH, zuL, az4H);
+                _gTotalMinRel = ComputeMinRel(r, gmodH, gmodL);
+                _hTotalMinRel = ComputeMinRel(r, hxH, hxM, hxL, hyH, hyM, hyL, hzH, hzL);
+                int? inclMinRel = ComputeMinRel(r, hxH, hxM, hxL, hyH, hyM, hyL, hzH, hzL, zuH, zuL, az4H, otkUH, otkUL);
+                _azimuthMinRel = inclMinRel;
+                _dipMinRel = inclMinRel;
+                _gkMinRel = ComputeMinRel(r, gk4H, gk4L);
+                _vibrMinRel = ComputeMinRel(r, az3H, otk4H, gk4H);
+                UpdateServiceParamMinRel(frame.ServiceMode, ComputeMinRel(r, 0, otk1H, gk1H, az1H, otk2H, gk2H));
+                _zuNdmMinRel = null;
+                _gkUpNdmMinRel = null;
+                _gkDnNdmMinRel = null;
+                _wobNdmMinRel = null;
+                _torqueNdmMinRel = null;
+                _pressNdmMinRel = null;
+                break;
+            }
+            case DspFrameFormat.Std:
+            case DspFrameFormat.StdRetr:
+            {
+                bool r12 = frame.FormatId == DspFrameFormat.Std;
+                int zuH = r12 ? 3 : 4, zuL = r12 ? 4 : 5;
+                int gmodH = r12 ? 5 : 6, gmodL = r12 ? 12 : 14;
+                int otkUH = r12 ? 8 : 9, otkUL = r12 ? 9 : 10;
+                int hxH = r12 ? 13 : 15, hxM = r12 ? 14 : 16, hxL = r12 ? 17 : 19;
+                int hyH = r12 ? 18 : 20, hyM = r12 ? 21 : 24, hyL = r12 ? 22 : 25;
+                int hzH = r12 ? 25 : 28, hzL = r12 ? 26 : 29;
+                int vibrH = r12 ? 29 : 33, vibrL = r12 ? 30 : 34;
+
+                _zuMinRel = ComputeMinRel(r, zuH, zuL, vibrH);
+                _gTotalMinRel = ComputeMinRel(r, gmodH, gmodL);
+                _hTotalMinRel = ComputeMinRel(r, hxH, hxM, hxL, hyH, hyM, hyL, hzH, hzL);
+                int? inclMinRel = ComputeMinRel(r, hxH, hxM, hxL, hyH, hyM, hyL, hzH, hzL, zuH, zuL, vibrH, otkUH, otkUL);
+                _azimuthMinRel = inclMinRel;
+                _dipMinRel = inclMinRel;
+                _vibrMinRel = ComputeMinRel(r, vibrH, vibrL);
+                _gkMinRel = null;
+                _rpmMinRel = null;
+                _tempMinRel = null;
+                _voltMinRel = null;
+                _batteryMinRel = null;
+                _zuNdmMinRel = null;
+                _gkUpNdmMinRel = null;
+                _gkDnNdmMinRel = null;
+                _wobNdmMinRel = null;
+                _torqueNdmMinRel = null;
+                _pressNdmMinRel = null;
+                break;
+            }
+            case DspFrameFormat.NdmGkRetr:
+            {
+                _zuMinRel = ComputeMinRel(r, 12, 13, 100);
+                _gTotalMinRel = ComputeMinRel(r, 14, 28);
+                int? inclMinRel = ComputeMinRel(r, 12, 13, 100, 15, 16);
+                _azimuthMinRel = inclMinRel;
+                _dipMinRel = inclMinRel;
+                _hTotalMinRel = null;
+                _gkMinRel = ComputeMinRel(r, 96, 97);
+                _vibrMinRel = null;
+                _rpmMinRel = null;
+                _tempMinRel = null;
+                _voltMinRel = null;
+                _batteryMinRel = null;
+                _zuNdmMinRel = ComputeMinRel(r, 46, 47);
+                _gkUpNdmMinRel = ComputeMinRel(r, 98, 99);
+                _gkDnNdmMinRel = ComputeMinRel(r, 102, 103);
+                _wobNdmMinRel = null;
+                _torqueNdmMinRel = null;
+                _pressNdmMinRel = null;
+                break;
+            }
+            case DspFrameFormat.Geomash:
+            case DspFrameFormat.GeomashRetr:
+            {
+                _zuMinRel = null;
+                _azimuthMinRel = null;
+                _gkMinRel = null;
+                _gTotalMinRel = null;
+                _hTotalMinRel = null;
+                _dipMinRel = null;
+                _vibrMinRel = ComputeMinRel(r, 4, 5);
+                UpdateServiceParamMinRel(frame.ServiceMode, ComputeMinRel(r, 0, 2, 3));
+                _zuNdmMinRel = null;
+                _gkUpNdmMinRel = null;
+                _gkDnNdmMinRel = null;
+                _wobNdmMinRel = null;
+                _torqueNdmMinRel = null;
+                _pressNdmMinRel = null;
+                break;
+            }
+        }
+    }
+
+    private void ClearTelemetryReliabilityState()
+    {
+        _toolfaceMinRel = null;
+        _zuMinRel = null;
+        _azimuthMinRel = null;
+        _gkMinRel = null;
+        _rpmMinRel = null;
+        _vibrMinRel = null;
+        _tempMinRel = null;
+        _voltMinRel = null;
+        _batteryMinRel = null;
+        _gTotalMinRel = null;
+        _hTotalMinRel = null;
+        _dipMinRel = null;
+        _zuNdmMinRel = null;
+        _gkUpNdmMinRel = null;
+        _gkDnNdmMinRel = null;
+        _wobNdmMinRel = null;
+        _torqueNdmMinRel = null;
+        _pressNdmMinRel = null;
+        NotifyTelemetryReliabilityFlags();
+    }
+
+    private void NotifyTelemetryReliabilityFlags()
+    {
+        OnPropertyChanged(nameof(IsToolfaceLowReliability));
+        OnPropertyChanged(nameof(IsZuLowRel));
+        OnPropertyChanged(nameof(IsAzimuthLowRel));
+        OnPropertyChanged(nameof(IsGkLowRel));
+        OnPropertyChanged(nameof(IsRpmLowRel));
+        OnPropertyChanged(nameof(IsVibrLowRel));
+        OnPropertyChanged(nameof(IsTempLowRel));
+        OnPropertyChanged(nameof(IsVoltLowRel));
+        OnPropertyChanged(nameof(IsBatteryLowRel));
+        OnPropertyChanged(nameof(IsGTotalLowRel));
+        OnPropertyChanged(nameof(IsHTotalLowRel));
+        OnPropertyChanged(nameof(IsDipLowRel));
+        OnPropertyChanged(nameof(IsZuNdmLowRel));
+        OnPropertyChanged(nameof(IsGkUpNdmLowRel));
+        OnPropertyChanged(nameof(IsGkDnNdmLowRel));
+        OnPropertyChanged(nameof(IsWobNdmLowRel));
+        OnPropertyChanged(nameof(IsTorqueNdmLowRel));
+        OnPropertyChanged(nameof(IsPressNdmLowRel));
     }
 
     private void OnSignalBlockReceived(object? sender, SignalSnapshot block)

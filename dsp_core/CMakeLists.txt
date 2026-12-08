@@ -62,6 +62,7 @@ if(DSPCORE_BUILD_TESTS)
         tests/test_dsp_core.cpp
         src/fir_resampler.cpp
         src/correlator.cpp
+        src/frame_decoder.cpp
         src/sp_accumulator.cpp
     )
     target_link_libraries(test_dsp_core PRIVATE DspCore)

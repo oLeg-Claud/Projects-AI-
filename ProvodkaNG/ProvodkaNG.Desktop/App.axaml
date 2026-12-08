@@ -142,8 +142,6 @@
             <Slider Minimum="20" Maximum="95" Value="{Binding Main.DcpThreshold}" />
           </StackPanel>
 
-          <CheckBox Content="Автоподстройка шага" IsChecked="{Binding Main.EnableStepTrack}" />
-
           <Separator Background="{DynamicResource BorderSubtleBrush}" Margin="0,2" />
           <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="6">
             <Border Grid.Row="0" Grid.Column="0" Classes="kpi-card">
@@ -388,27 +386,27 @@
             <Border Classes="kpi-card" Margin="0,0,6,6">
               <StackPanel>
                 <TextBlock Text="ЗЕНИТНЫЙ УГОЛ (ЗУ)" Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.ZuDeg, StringFormat='{}{0:0.00}°'}" Classes="kpi-value" Foreground="{DynamicResource AccentAmberBrush}" />
+                <TextBlock Text="{Binding Main.ZuDeg, StringFormat='{}{0:0.00}°'}" Classes="kpi-value accent-amber" Classes.low-rel="{Binding Main.IsZuLowRel}" />
               </StackPanel>
             </Border>
             <Border Classes="kpi-card" Margin="0,0,6,6">
               <StackPanel>
                 <TextBlock Text="АЗИМУТ ИСТИННЫЙ" Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.AzimuthDeg, StringFormat='{}{0:0.00}°'}" Classes="kpi-value" Foreground="{DynamicResource AccentCyanBrush}" />
+                <TextBlock Text="{Binding Main.AzimuthDeg, StringFormat='{}{0:0.00}°'}" Classes="kpi-value accent-cyan" Classes.low-rel="{Binding Main.IsAzimuthLowRel}" />
               </StackPanel>
             </Border>
             <Border Classes="kpi-card" Margin="0,0,6,6">
               <StackPanel>
                 <TextBlock Text="ГАММА-КАРОТАЖ (ГК)" Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.GkZts, StringFormat='{}{0:0.0}'}" Classes="kpi-value" />
+                <TextBlock Text="{Binding Main.GkZts, StringFormat='{}{0:0.0}'}" Classes="kpi-value" Classes.low-rel="{Binding Main.IsGkLowRel}" />
               </StackPanel>
             </Border>
             <Border Classes="kpi-card" Margin="0,0,0,6">
               <StackPanel>
                 <TextBlock Text="ОБОРОТЫ / ВИБРАЦИЯ" Classes="kpi-label" />
                 <StackPanel Orientation="Horizontal" Spacing="6">
-                  <TextBlock Text="{Binding Main.RpmZts}" Classes="kpi-value" />
-                  <TextBlock Text="{Binding Main.VibrZts, StringFormat='/ V:{0}'}" FontSize="14" VerticalAlignment="Bottom" Margin="0,0,0,3" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Text="{Binding Main.RpmZts}" Classes="kpi-value" Classes.low-rel="{Binding Main.IsRpmLowRel}" />
+                  <TextBlock Text="{Binding Main.VibrZts, StringFormat='/ V:{0}'}" Classes="text-secondary" Classes.low-rel="{Binding Main.IsVibrLowRel}" FontSize="14" VerticalAlignment="Bottom" Margin="0,0,0,3" />
                 </StackPanel>
               </StackPanel>
             </Border>
@@ -416,29 +414,29 @@
             <Border Classes="kpi-card" Margin="0,0,6,0">
               <StackPanel>
                 <TextBlock Text="ТЕМПЕРАТУРА ЗТС" Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.TempZts, StringFormat='{}{0:0.0} °C'}" FontSize="17" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                <TextBlock Text="{Binding Main.TempZts, StringFormat='{}{0:0.0} °C'}" Classes.low-rel="{Binding Main.IsTempLowRel}" FontSize="17" FontWeight="Bold" FontFamily="Consolas, monospace" />
               </StackPanel>
             </Border>
             <Border Classes="kpi-card" Margin="0,0,6,0">
               <StackPanel>
                 <TextBlock Text="ПИТАНИЕ / БАТАРЕЯ" Classes="kpi-label" />
                 <StackPanel Orientation="Horizontal" Spacing="6">
-                  <TextBlock Text="{Binding Main.VoltZts, StringFormat='{}{0:0.0} В'}" FontSize="17" FontWeight="Bold" FontFamily="Consolas, monospace" />
-                  <TextBlock Text="{Binding Main.BatteryPct, StringFormat='({0}%)'}" FontSize="12" VerticalAlignment="Bottom" Foreground="{DynamicResource StatusOkBrush}" />
+                  <TextBlock Text="{Binding Main.VoltZts, StringFormat='{}{0:0.0} В'}" Classes.low-rel="{Binding Main.IsVoltLowRel}" FontSize="17" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                  <TextBlock Text="{Binding Main.BatteryPct, StringFormat='({0}%)'}" Classes="status-ok" Classes.low-rel="{Binding Main.IsBatteryLowRel}" FontSize="12" VerticalAlignment="Bottom" />
                 </StackPanel>
               </StackPanel>
             </Border>
             <Border Classes="kpi-card" Margin="0,0,6,0">
               <StackPanel>
                 <TextBlock Text="G_ОБЩ / H_ОБЩ" Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.GTotal, StringFormat='G:{0:0.000}'}" FontSize="14" FontWeight="Bold" FontFamily="Consolas, monospace" />
-                <TextBlock Text="{Binding Main.HTotal, StringFormat='H:{0:0} нТл'}" FontSize="11" FontFamily="Consolas, monospace" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Text="{Binding Main.GTotal, StringFormat='G:{0:0.000}'}" Classes.low-rel="{Binding Main.IsGTotalLowRel}" FontSize="14" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                <TextBlock Text="{Binding Main.HTotal, StringFormat='H:{0:0} нТл'}" Classes="text-secondary" Classes.low-rel="{Binding Main.IsHTotalLowRel}" FontSize="11" FontFamily="Consolas, monospace" />
               </StackPanel>
             </Border>
             <Border Classes="kpi-card" Margin="0,0,0,0">
               <StackPanel>
                 <TextBlock Text="НАКЛОНЕНИЕ (DIP)" Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.DipCalcDeg, StringFormat='{}{0:0.00}°'}" FontSize="17" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                <TextBlock Text="{Binding Main.DipCalcDeg, StringFormat='{}{0:0.00}°'}" Classes.low-rel="{Binding Main.IsDipLowRel}" FontSize="17" FontWeight="Bold" FontFamily="Consolas, monospace" />
               </StackPanel>
             </Border>
           </UniformGrid>
@@ -447,12 +445,12 @@
             <StackPanel Spacing="4">
               <TextBlock Text="НАДДОЛОТНЫЙ МОДУЛЬ (НДМ — ФОРМАТ №2)" Classes="section-title" />
               <UniformGrid Columns="6">
-                <TextBlock Text="{Binding Main.ZuNdmDeg, StringFormat='ЗУ НДМ: {0:0.00}°'}" FontFamily="Consolas, monospace" FontSize="12" />
-                <TextBlock Text="{Binding Main.GkUpNdm, StringFormat='ГК верх: {0:0.0}'}" FontFamily="Consolas, monospace" FontSize="12" />
-                <TextBlock Text="{Binding Main.GkDnNdm, StringFormat='ГК низ: {0:0.0}'}" FontFamily="Consolas, monospace" FontSize="12" />
-                <TextBlock Text="{Binding Main.WobNdm, StringFormat='WOB: {0:0.0} т'}" FontFamily="Consolas, monospace" FontSize="12" />
-                <TextBlock Text="{Binding Main.TorqueNdm, StringFormat='Момент: {0:0.0}'}" FontFamily="Consolas, monospace" FontSize="12" />
-                <TextBlock Text="{Binding Main.PressNdm, StringFormat='Давл.: {0:0.0}'}" FontFamily="Consolas, monospace" FontSize="12" />
+                <TextBlock Text="{Binding Main.ZuNdmDeg, StringFormat='ЗУ НДМ: {0:0.00}°'}" Classes.low-rel="{Binding Main.IsZuNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
+                <TextBlock Text="{Binding Main.GkUpNdm, StringFormat='ГК верх: {0:0.0}'}" Classes.low-rel="{Binding Main.IsGkUpNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
+                <TextBlock Text="{Binding Main.GkDnNdm, StringFormat='ГК низ: {0:0.0}'}" Classes.low-rel="{Binding Main.IsGkDnNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
+                <TextBlock Text="{Binding Main.WobNdm, StringFormat='WOB: {0:0.0} т'}" Classes.low-rel="{Binding Main.IsWobNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
+                <TextBlock Text="{Binding Main.TorqueNdm, StringFormat='Момент: {0:0.0}'}" Classes.low-rel="{Binding Main.IsTorqueNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
+                <TextBlock Text="{Binding Main.PressNdm, StringFormat='Давл.: {0:0.0}'}" Classes.low-rel="{Binding Main.IsPressNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
               </UniformGrid>
             </StackPanel>
           </Border>
@@ -502,6 +500,7 @@
                                     LatencyMs="{Binding Main.ToolfaceLatencyMs}"
                                     Channel="{Binding Main.ToolfaceChannel}"
                                     HistoryAngles="{Binding Main.ToolfaceHistory}"
+                                    IsLowReliability="{Binding Main.IsToolfaceLowReliability}"
                                     IsDarkTheme="{Binding Main.IsDarkTheme}" />
           <Grid Grid.Row="1" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="6">
             <Border Grid.Row="0" Grid.Column="0" Classes="kpi-card">
