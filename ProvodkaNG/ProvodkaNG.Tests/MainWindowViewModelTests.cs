@@ -2112,7 +2112,48 @@ public sealed class MainWindowViewModelTests
         var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
         var centerDock = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
 
-        // 2. Center panel with Alignment.Unset (OscilloscopeDoc): Auto-Hide ON -> pins to Top; Auto-Hide OFF -> returns to CenterDock[0]
+        // 2. Sole-child edge dock (LeftToolDock: UsoControlTool):
+        //    Auto-Hide ON must cleanly collapse LeftToolDock (never leaving an empty 0px zombie dock);
+        //    clicking Pin on the Auto-Hide flyout must restore LeftToolDock with exact proportion, and repeat cleanly.
+        var leftDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
+        IDockable usoTool = Assert.Single(leftDock.VisibleDockables!);
+
+        for (int cycle = 0; cycle < 2; cycle++)
+        {
+            factory.PinDockable(usoTool);
+            Assert.True(factory.IsPanelOpen("UsoControlTool"));
+            Assert.NotNull(root.LeftPinnedDockables);
+            Assert.Contains(usoTool, root.LeftPinnedDockables!);
+            Assert.DoesNotContain(mainSplit.VisibleDockables!, d => d is IToolDock td && td.Id == "LeftToolDock");
+
+            // Simulate user opening the Auto-Hide flyout and clicking the Pin button (PART_PinButton)
+            root.PinnedDock = new Dock.Model.Mvvm.Controls.ToolDock
+            {
+                Alignment = Alignment.Left,
+                VisibleDockables = factory.CreateList<IDockable>(usoTool),
+                ActiveDockable = usoTool,
+                Owner = root,
+                Factory = factory
+            };
+            usoTool.Owner = root.PinnedDock;
+
+            factory.PinDockable(usoTool);
+            Assert.True(factory.IsPanelOpen("UsoControlTool"));
+            Assert.Empty(root.LeftPinnedDockables!);
+            Assert.Null(root.PinnedDock);
+
+            var mainChildren = mainSplit.VisibleDockables!
+                .Where(d => d is IDock && d is not IProportionalDockSplitter)
+                .Cast<IDock>()
+                .ToList();
+            Assert.Equal("LeftToolDock", mainChildren[0].Id);
+            Assert.Contains(usoTool, mainChildren[0].VisibleDockables!);
+            Assert.Same(mainChildren[0], usoTool.Owner);
+            Assert.InRange(mainChildren[0].Proportion, 0.18, 0.25);
+            Assert.InRange(mainChildren.Sum(d => d.Proportion), 0.999, 1.001);
+        }
+
+        // 3. Center panel with Alignment.Unset (OscilloscopeDoc): Auto-Hide ON -> pins to Top; Auto-Hide OFF -> returns to CenterDock[0]
         var oscDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "OscilloscopeDock");
         Assert.Equal(Alignment.Unset, oscDock.Alignment);
         IDockable oscDoc = Assert.Single(oscDock.VisibleDockables!);
@@ -2121,6 +2162,7 @@ public sealed class MainWindowViewModelTests
         Assert.True(factory.IsPanelOpen("OscilloscopeDoc"));
         Assert.NotNull(root.TopPinnedDockables);
         Assert.Contains(oscDoc, root.TopPinnedDockables!);
+        Assert.DoesNotContain(centerDock.VisibleDockables!, d => d is IToolDock td && td.Id == "OscilloscopeDock");
 
         factory.PinDockable(oscDoc);
         Assert.True(factory.IsPanelOpen("OscilloscopeDoc"));
@@ -2131,8 +2173,9 @@ public sealed class MainWindowViewModelTests
             .ToList();
         Assert.Equal("OscilloscopeDock", centerChildren[0].Id);
         Assert.Contains(oscDoc, centerChildren[0].VisibleDockables!);
+        Assert.InRange(centerChildren[0].Proportion, 0.30, 0.42);
 
-        // 3. Multi-tab live dock (BottomToolDock: InclinometryTool + VectorsTool) with PinnedDock flyout open:
+        // 4. Multi-tab live dock (BottomToolDock: InclinometryTool + VectorsTool) with PinnedDock flyout open:
         //    Auto-Hide ON -> BottomPinnedDockables; Auto-Hide OFF -> returns cleanly to BottomToolDock[0] without vanishing
         var bottomDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "BottomToolDock");
         IDockable inclTool = bottomDock.VisibleDockables!.Single(d => d.Id == "InclinometryTool");
