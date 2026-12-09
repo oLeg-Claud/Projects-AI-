@@ -1999,4 +1999,44 @@ public sealed class MainWindowViewModelTests
         var soleChild = Assert.IsAssignableFrom<IToolDock>(Assert.Single(analyticsSplit.VisibleDockables!));
         Assert.Equal(1.0, soleChild.Proportion, precision: 3);
     }
+
+    [Fact]
+    public void AutoHidePinnedPanel_TogglingOffAndOn_ClosesAndReopensOnFirstClickEvenWithDetachedOwner()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            autoStart: false,
+            stateFilePath: null);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
+        var leftDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
+        IDockable usoTool = Assert.Single(leftDock.VisibleDockables!);
+
+        // Pin panel into Auto-Hide strip
+        factory.PinDockable(usoTool);
+        Assert.Contains(usoTool, root.LeftPinnedDockables!);
+        Assert.True(factory.IsPanelOpen("UsoControlTool"));
+
+        // Simulate Dock leaving Owner pointing at the collapsed ToolDock (where FindRoot returns null)
+        usoTool.Owner = leftDock;
+
+        // 1st click (uncheck): must immediately remove from Auto-Hide strip and mark closed
+        Assert.True(factory.SetPanelOpen("UsoControlTool", false));
+        Assert.False(factory.IsPanelOpen("UsoControlTool"));
+        Assert.DoesNotContain(usoTool, root.LeftPinnedDockables!);
+
+        // 2nd click (check): must immediately reopen docked at LeftToolDock index 0
+        Assert.True(factory.SetPanelOpen("UsoControlTool", true));
+        Assert.True(factory.IsPanelOpen("UsoControlTool"));
+        var restoredDocks = mainSplit.VisibleDockables!
+            .Where(d => d is IDock && d is not IProportionalDockSplitter)
+            .Cast<IDock>()
+            .ToList();
+        Assert.Equal("LeftToolDock", restoredDocks[0].Id);
+        Assert.Contains(usoTool, restoredDocks[0].VisibleDockables!);
+    }
 }

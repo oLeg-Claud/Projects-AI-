@@ -110,7 +110,7 @@ public sealed class ProvodkaDockFactory : Factory
         if (!dockable.CanClose)
             return;
 
-        if (_mainRootDock is not null && IsDockablePinned(dockable))
+        if (_mainRootDock is not null && IsPanelPinned(dockable))
         {
             TryRemoveFromPinnedCollections(_mainRootDock, dockable, out _);
             if (_mainRootDock.PinnedDock is { } previewDock)
@@ -295,7 +295,7 @@ public sealed class ProvodkaDockFactory : Factory
         }
 
         // Unpinning an Auto-Hidden panel (either collapsed in this session or restored from JSON after restart).
-        if (IsDockablePinned(dockable))
+        if (IsPanelPinned(dockable))
         {
             if (TryUnpinRestoredOrCollapsedDockable(dockable))
                 return;
@@ -335,6 +335,16 @@ public sealed class ProvodkaDockFactory : Factory
         }
 
         base.PinDockable(dockable);
+
+        // Keep Owner rooted at _mainRootDock after pinning so FindRoot/IsDockablePinned never break when source ToolDock collapsed.
+        if (_mainRootDock is not null && IsInPinnedCollections(_mainRootDock, dockable))
+        {
+            if (dockable.Owner is not IRootDock)
+            {
+                dockable.Owner = _mainRootDock;
+            }
+            dockable.Factory = this;
+        }
     }
 
     public override void OnDockableDocked(IDockable? dockable, DockOperation operation)
@@ -351,7 +361,7 @@ public sealed class ProvodkaDockFactory : Factory
                 _lastDockedAnchors.Remove(dockable.Id);
             }
 
-            if (!IsDockablePinned(dockable))
+            if (!IsPanelPinned(dockable))
             {
                 dockable.OriginalOwner = null;
             }
@@ -764,7 +774,7 @@ public sealed class ProvodkaDockFactory : Factory
             return ReopenPanel(dockable, notify: true);
         }
 
-        if (IsDockablePinned(dockable))
+        if (IsPanelPinned(dockable))
         {
             PinDockable(dockable);
             return true;
@@ -1109,10 +1119,7 @@ public sealed class ProvodkaDockFactory : Factory
         if (ContainsReference(_mainRootDock, panel))
             return true;
 
-        if (_mainRootDock.LeftPinnedDockables?.Contains(panel) == true ||
-            _mainRootDock.RightPinnedDockables?.Contains(panel) == true ||
-            _mainRootDock.TopPinnedDockables?.Contains(panel) == true ||
-            _mainRootDock.BottomPinnedDockables?.Contains(panel) == true)
+        if (IsInPinnedCollections(_mainRootDock, panel))
         {
             return true;
         }
@@ -1129,6 +1136,21 @@ public sealed class ProvodkaDockFactory : Factory
         }
 
         return false;
+    }
+
+    private bool IsPanelPinned(IDockable dockable)
+        => IsInPinnedCollections(_mainRootDock, dockable) || IsDockablePinned(dockable);
+
+    private static bool IsInPinnedCollections(IRootDock? root, IDockable dockable)
+    {
+        if (root is null)
+            return false;
+
+        return root.LeftPinnedDockables?.Contains(dockable) == true ||
+               root.RightPinnedDockables?.Contains(dockable) == true ||
+               root.TopPinnedDockables?.Contains(dockable) == true ||
+               root.BottomPinnedDockables?.Contains(dockable) == true ||
+               root.PinnedDock?.VisibleDockables?.Contains(dockable) == true;
     }
 
     private List<string>? CaptureClosedPanelIds(IRootDock root)
