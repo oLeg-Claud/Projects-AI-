@@ -532,6 +532,9 @@
     <!-- 7. Правая панель: Отклонитель OTK (Zero-Latency) -->
     <DataTemplate x:DataType="dp:ToolfaceTool">
       <Border Background="{DynamicResource BgPanelBrush}" Padding="10">
+        <Border.ContextMenu>
+          <ContextMenu />
+        </Border.ContextMenu>
         <Grid RowDefinitions="*,Auto" RowSpacing="8">
           <ctrl:ToolfaceDialControl Grid.Row="0"
                                     MinHeight="240"

@@ -49,7 +49,7 @@ public static class OscilloscopeContextMenuHelper
     {
         if (e.Source is Visual visual &&
             FindAncestor<ToolTabStripItem>(visual) is null &&
-            TryFindToolfaceClientTarget(visual, out Control? clientRoot, out ToolfaceDialControl? dial))
+            TryFindToolfaceClientTarget(visual, out ContextMenu menu, out ToolfaceDialControl dial))
         {
             double? mouseAngleDeg = null;
             if (e.TryGetPosition(dial, out Point mousePos) &&
@@ -58,9 +58,7 @@ public static class OscilloscopeContextMenuHelper
                 mouseAngleDeg = computedDeg;
             }
 
-            dial.PreviewTargetAngleDeg = mouseAngleDeg;
-            ContextMenu menu = BuildToolfaceClientContextMenu(vm, dial, clientRoot, mouseAngleDeg);
-            clientRoot.ContextMenu = menu;
+            PopulateToolfaceClientContextMenu(menu.Items, vm, mouseAngleDeg);
             return;
         }
 
@@ -69,10 +67,10 @@ public static class OscilloscopeContextMenuHelper
 
     private static bool TryFindToolfaceClientTarget(
         Visual start,
-        out Control clientRoot,
+        out ContextMenu menu,
         out ToolfaceDialControl dial)
     {
-        clientRoot = null!;
+        menu = null!;
         dial = null!;
 
         Visual? current = start;
@@ -81,12 +79,14 @@ public static class OscilloscopeContextMenuHelper
             if (current is ToolChromeControl)
                 return false;
 
-            if (current is Control ctrl && ctrl.DataContext is ToolfaceTool)
+            if (current is Control ctrl &&
+                ctrl.DataContext is ToolfaceTool &&
+                ctrl.ContextMenu is ContextMenu existingMenu)
             {
                 ToolfaceDialControl? foundDial = FindDescendant<ToolfaceDialControl>(ctrl);
                 if (foundDial is not null)
                 {
-                    clientRoot = ctrl;
+                    menu = existingMenu;
                     dial = foundDial;
                     return true;
                 }
@@ -112,13 +112,12 @@ public static class OscilloscopeContextMenuHelper
         return null;
     }
 
-    private static ContextMenu BuildToolfaceClientContextMenu(
+    private static void PopulateToolfaceClientContextMenu(
+        ItemCollection items,
         MainWindowViewModel vm,
-        ToolfaceDialControl dial,
-        Control clientRoot,
         double? mouseAngleDeg)
     {
-        var menu = new ContextMenu();
+        items.Clear();
 
         if (mouseAngleDeg is { } targetByMouse)
         {
@@ -128,7 +127,7 @@ public static class OscilloscopeContextMenuHelper
                 Header = $"Задать целевой угол: {formatted}"
             };
             setMouseTargetItem.Click += (_, _) => vm.SetToolfaceTargetDeg(targetByMouse, enableTarget: true);
-            menu.Items.Add(setMouseTargetItem);
+            items.Add(setMouseTargetItem);
         }
 
         var snapCurrentItem = new MenuItem
@@ -137,9 +136,9 @@ public static class OscilloscopeContextMenuHelper
             IsEnabled = vm.IsToolfaceAngleValid
         };
         snapCurrentItem.Click += (_, _) => vm.SetCurrentToolfaceAsTargetCommand.Execute(null);
-        menu.Items.Add(snapCurrentItem);
+        items.Add(snapCurrentItem);
 
-        menu.Items.Add(CreateCheckItem(
+        items.Add(CreateCheckItem(
             "Показать целевой сектор",
             vm.ToolfaceTargetEnabled,
             v => vm.ToolfaceTargetEnabled = v));
@@ -155,29 +154,18 @@ public static class OscilloscopeContextMenuHelper
                 Math.Abs(vm.ToolfaceToleranceDeg - targetTol) < 0.1,
                 () => vm.SetToolfaceToleranceDeg(targetTol)));
         }
-        menu.Items.Add(tolSub);
+        items.Add(tolSub);
 
-        menu.Items.Add(new Separator());
+        items.Add(new Separator());
 
-        menu.Items.Add(CreateCheckItem(
+        items.Add(CreateCheckItem(
             "Пауза (стоп-кадр)",
             vm.ToolfaceIsFrozen,
             v => vm.ToolfaceIsFrozen = v));
 
         var clearItem = new MenuItem { Header = "Очистить историю точек" };
         clearItem.Click += (_, _) => vm.ClearToolfaceHistoryCommand.Execute(null);
-        menu.Items.Add(clearItem);
-
-        menu.Closed += (_, _) =>
-        {
-            if (ReferenceEquals(clientRoot.ContextMenu, menu))
-            {
-                dial.PreviewTargetAngleDeg = null;
-                clientRoot.ContextMenu = null;
-            }
-        };
-
-        return menu;
+        items.Add(clearItem);
     }
 
     private static void HandleTargetElement(object? source, MainWindowViewModel vm)
