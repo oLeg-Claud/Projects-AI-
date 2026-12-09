@@ -11,11 +11,12 @@ ifeq ($(UNAME_M),x86_64)
   endif
 endif
 
-BUILD_DIR := build
-LIB_SRCS  := src/uso_source.cpp src/fir_resampler.cpp src/correlator.cpp src/frame_decoder.cpp src/dsp_core_api.cpp
-LIB_OBJS  := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(LIB_SRCS))
-TARGET    := $(BUILD_DIR)/libDspCore.so
-TEST_BIN  := $(BUILD_DIR)/test_dsp_core
+BUILD_DIR     := build
+LIB_SRCS      := src/uso_source.cpp src/fir_resampler.cpp src/correlator.cpp src/frame_decoder.cpp src/sp_accumulator.cpp src/dsp_core_api.cpp
+LIB_OBJS      := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(LIB_SRCS))
+TARGET        := $(BUILD_DIR)/libDspCore.so
+TEST_BIN      := $(BUILD_DIR)/test_dsp_core
+TEST_V2_BIN   := $(BUILD_DIR)/test_v2_receiver
 
 .PHONY: all test clean
 
@@ -30,12 +31,17 @@ $(BUILD_DIR)/%.o: src/%.cpp | $(BUILD_DIR)
 $(TARGET): $(LIB_OBJS)
 	$(CXX) -shared -o $@ $^ $(LDFLAGS)
 
-$(TEST_BIN): tests/test_dsp_core.cpp $(TARGET)
-	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude -Isrc tests/test_dsp_core.cpp \
+$(TEST_BIN): tests/test_dsp_core.cpp src/fir_resampler.cpp src/correlator.cpp src/frame_decoder.cpp src/sp_accumulator.cpp $(TARGET)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude -Isrc -DDSP_TEST_FIXTURES='"tests/fixtures"' \
+		tests/test_dsp_core.cpp src/fir_resampler.cpp src/correlator.cpp src/frame_decoder.cpp src/sp_accumulator.cpp \
 		-L$(BUILD_DIR) -Wl,-rpath,'$$ORIGIN' -lDspCore $(LDFLAGS) -o $@
 
-test: $(TEST_BIN)
+$(TEST_V2_BIN): tests/test_v2_receiver.cpp | $(BUILD_DIR)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/test_v2_receiver.cpp $(LDFLAGS) -o $@
+
+test: $(TEST_BIN) $(TEST_V2_BIN)
 	./$(TEST_BIN)
+	./$(TEST_V2_BIN)
 
 clean:
 	rm -rf $(BUILD_DIR)

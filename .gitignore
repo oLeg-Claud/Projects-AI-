@@ -1,14 +1,16 @@
-# Track only dsp_core/, ProvodkaNG/, data/, and uso_emb/ when syncing to GitHub.
+# Track only dsp_core/, ProvodkaNG/, data/, uso_emb/, and uso_emb_old/ when syncing to GitHub.
 # NOTE: Avoid global '*' / '/*' or unspecific '/src/', '/dist/', '/*.cpp', '/*.h'
 # because some GitHub sync .gitignore matchers strip leading '/' and ignore nested paths.
 
 # Root AI Studio / web scaffold files & directories
 .aistudio/
+.vscode/
 node_modules/
 bun.lock
 index.html
 metadata.json
 package.json
+server.js
 tsconfig.json
 vite.config.ts
 *.ts
@@ -22,6 +24,15 @@ src/components/
 src/data/
 src/engine/
 src/types/
+
+# OS & editor temporary files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.bak
+*.orig
+*.swp
 
 # Legacy Borland C++Builder root directories
 tek/
@@ -116,6 +127,7 @@ zts.witstbl.txt
 
 # Exclude C++ build artifacts and compiled binaries
 dsp_core/build/
+dsp_core/cmake-build-*/
 dsp_core/**/*.o
 dsp_core/**/*.obj
 dsp_core/**/*.so
@@ -124,29 +136,38 @@ dsp_core/**/*.dylib
 dsp_core/**/*.a
 dsp_core/**/*.lib
 dsp_core/**/*.exe
+dsp_core/**/*.pdb
+dsp_core/**/*.ilk
 dsp_core/**/test_dsp_core
+dsp_core/**/test_v2_receiver
+dsp_core/**/sp_experiment_bench
 
 # Exclude .NET build artifacts and IDE caches
 ProvodkaNG/**/bin/
 ProvodkaNG/**/obj/
+ProvodkaNG/**/TestResults/
 ProvodkaNG/.vs/
 ProvodkaNG/**/*.user
+ProvodkaNG/**/*.suo
+ProvodkaNG/**/*.pdb
+ProvodkaNG/**/*.nupkg
 
 # Exclude PlatformIO build outputs and Python bytecode
 .pio/
 uso_emb/.pio/
 uso_emb/dist/
 uso_emb/**/__pycache__/
+uso_emb/**/*.pyc
 uso_emb/.vs/
 uso_emb/build/
 
 uso_emb_old/.pio/
 uso_emb_old/dist/
 uso_emb_old/**/__pycache__/
+uso_emb_old/**/*.pyc
 uso_emb_old/.vs/
 uso_emb_old/build/
 uso_emb_old/openocd/
-
 
 # Visual Studio caches at any project depth
 .vs/
