@@ -383,7 +383,7 @@ public sealed class OscilloscopeControl : Control
             double fs = SampleRateHz > 1.0 ? SampleRateHz : 250.0;
             double winSec = len > 0 ? len / fs : 0.0;
 
-            info = $"{traceTag} | AC {acText} DC {dcText} | {coupTag} • {modeTag} • {pgaTag} • {scaleTag} • {winSec:0.0}с (ПКМ — настройки)";
+            info = $"{traceTag} | AC {acText}  DC {dcText} | {coupTag} • {modeTag} • {pgaTag} • {scaleTag} • {winSec:0.0}с (ПКМ — настройки)";
         }
         else
         {

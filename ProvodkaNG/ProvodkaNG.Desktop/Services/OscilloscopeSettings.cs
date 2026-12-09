@@ -164,7 +164,7 @@ public static class OscilloscopeVoltageFormatter
     public const int FixedReadoutWidth = 10;
 
     public static string PadFixedReadout(string text)
-        => (text ?? string.Empty).PadRight(FixedReadoutWidth);
+        => (text ?? string.Empty).PadLeft(FixedReadoutWidth);
 
     public static string FormatSignedValue(
         double counts,
