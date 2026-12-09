@@ -368,8 +368,10 @@ public sealed class OscilloscopeControl : Control
 
             double reportedAc = drawRaw ? rawAcPeak : firAcPeak;
             double reportedDc = drawRaw ? rawMean : firMean;
-            string acText = OscilloscopeVoltageFormatter.FormatAmplitude(reportedAc, DisplayUnit, GainIndex, DivideByPga, fsVolts);
-            string dcText = OscilloscopeVoltageFormatter.FormatSignedValue(reportedDc, DisplayUnit, GainIndex, DivideByPga, fsVolts);
+            string acText = OscilloscopeVoltageFormatter.PadFixedReadout(
+                OscilloscopeVoltageFormatter.FormatAmplitude(reportedAc, DisplayUnit, GainIndex, DivideByPga, fsVolts));
+            string dcText = OscilloscopeVoltageFormatter.PadFixedReadout(
+                OscilloscopeVoltageFormatter.FormatSignedValue(reportedDc, DisplayUnit, GainIndex, DivideByPga, fsVolts));
             string modeTag = isCyclic ? "Цикл" : "Лента";
             string coupTag = Coupling == OscilloscopeCoupling.Ac ? "AC" : "DC";
             string pgaTag = DisplayUnit == OscilloscopeDisplayUnit.Volts
@@ -381,7 +383,7 @@ public sealed class OscilloscopeControl : Control
             double fs = SampleRateHz > 1.0 ? SampleRateHz : 250.0;
             double winSec = len > 0 ? len / fs : 0.0;
 
-            info = $"{traceTag} | AC {acText}  DC {dcText} | {coupTag} • {modeTag} • {pgaTag} • {scaleTag} • {winSec:0.0}с (ПКМ — настройки)";
+            info = $"{traceTag} | AC {acText} DC {dcText} | {coupTag} • {modeTag} • {pgaTag} • {scaleTag} • {winSec:0.0}с (ПКМ — настройки)";
         }
         else
         {

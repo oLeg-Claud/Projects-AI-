@@ -161,6 +161,11 @@ public static class OscilloscopeVoltageFormatter
         return $"±{FormatVolts(volts)}";
     }
 
+    public const int FixedReadoutWidth = 10;
+
+    public static string PadFixedReadout(string text)
+        => (text ?? string.Empty).PadRight(FixedReadoutWidth);
+
     public static string FormatSignedValue(
         double counts,
         OscilloscopeDisplayUnit unit,
