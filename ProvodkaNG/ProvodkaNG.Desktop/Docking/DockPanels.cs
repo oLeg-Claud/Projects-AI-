@@ -13,6 +13,7 @@ public sealed class UsoControlTool : Tool
         Id = "UsoControlTool";
         Title = "УСО32 и ЦОС";
         CanClose = true;
+        CanDockAsDocument = false;
     }
 }
 
@@ -26,6 +27,7 @@ public sealed class OscilloscopeDocument : Tool
         Id = "OscilloscopeDoc";
         Title = "Осциллограф";
         CanClose = true;
+        CanDockAsDocument = false;
     }
 }
 
@@ -39,6 +41,7 @@ public sealed class SpectrumDocument : Tool
         Id = "SpectrumDoc";
         Title = "Спектр";
         CanClose = true;
+        CanDockAsDocument = false;
     }
 }
 
@@ -52,6 +55,7 @@ public sealed class SyncCorrelationDocument : Tool
         Id = "SyncCorrelationDoc";
         Title = "Корреляция СП";
         CanClose = true;
+        CanDockAsDocument = false;
     }
 }
 
@@ -65,6 +69,7 @@ public sealed class CorrelationDocument : Tool
         Id = "CorrelationDoc";
         Title = "Корреляция кодов";
         CanClose = true;
+        CanDockAsDocument = false;
     }
 }
 
@@ -78,6 +83,7 @@ public sealed class InclinometryTool : Tool
         Id = "InclinometryTool";
         Title = "Инклинометрия и НДМ";
         CanClose = true;
+        CanDockAsDocument = false;
     }
 }
 
@@ -91,6 +97,7 @@ public sealed class VectorsTool : Tool
         Id = "VectorsTool";
         Title = "Векторы";
         CanClose = true;
+        CanDockAsDocument = false;
     }
 }
 
@@ -104,5 +111,6 @@ public sealed class ToolfaceTool : Tool
         Id = "ToolfaceTool";
         Title = "Отклонитель";
         CanClose = true;
+        CanDockAsDocument = false;
     }
 }

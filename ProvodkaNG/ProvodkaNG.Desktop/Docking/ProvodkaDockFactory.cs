@@ -302,6 +302,17 @@ public sealed class ProvodkaDockFactory : Factory
 
     public override void PinDockable(IDockable dockable)
     {
+        // Unwrap if a Dock theme/chrome passes the ToolDock container (e.g. PinnedDock flyout) instead of its active Tool.
+        if (dockable is IToolDock toolDockArg)
+        {
+            IDockable? unwrapped = toolDockArg.ActiveDockable
+                ?? toolDockArg.VisibleDockables?.FirstOrDefault(d => d is not IProportionalDockSplitter);
+            if (unwrapped is not null)
+            {
+                dockable = unwrapped;
+            }
+        }
+
         // In Dock 12.2.0 themes (Fluent, Simple, Browser), the "Dock" context menu item invokes PinDockable.
         // When the dockable is currently floating, dock it cleanly back to its last docked slot.
         if (IsFloatingInWindow(dockable))
@@ -310,18 +321,26 @@ public sealed class ProvodkaDockFactory : Factory
             return;
         }
 
-        // Unpinning an Auto-Hidden panel (either collapsed in this session or restored from JSON after restart).
+        // Unpinning an Auto-Hidden panel (live OriginalOwner, collapsed OriginalOwner, or restored from JSON).
         if (IsPanelPinned(dockable))
         {
-            if (TryUnpinRestoredOrCollapsedDockable(dockable))
+            if (TryUnpinDockable(dockable))
+            {
+                SyncClosedPanelsAndNotify();
                 return;
+            }
 
             base.PinDockable(dockable);
+            SyncClosedPanelsAndNotify();
             return;
         }
 
-        // Pinning (Auto-Hide) a currently docked panel: remember its exact slot and docked width so Auto-Hide & Unpin keep it.
-        if (dockable.Owner is IToolDock sourceToolDock && !string.IsNullOrEmpty(dockable.Id))
+        // Pinning (Auto-Hide ON) a currently docked panel: remember its exact slot and docked bounds.
+        IToolDock? sourceToolDock = dockable.Owner as IToolDock;
+        Alignment originalDockAlignment = sourceToolDock?.Alignment ?? Alignment.Unset;
+        Alignment resolvedPinEdge = ResolvePinEdgeForDock(sourceToolDock, dockable);
+
+        if (sourceToolDock is not null && !string.IsNullOrEmpty(dockable.Id))
         {
             SyncTreeProportionsFromVisibleBounds(_mainRootDock);
             LastDockAnchor? anchor = CaptureLastDockAnchor(dockable, sourceToolDock);
@@ -348,19 +367,62 @@ public sealed class ProvodkaDockFactory : Factory
                         vh);
                 }
             }
+
+            // Dock 12.2.0 requires a concrete edge alignment (Left/Right/Top/Bottom) for pinning.
+            // Center panels (Oscilloscope, Spectrum, SyncCorrelation, Correlation) have Alignment.Unset;
+            // assign a concrete edge before base.PinDockable so the panel always pins cleanly instead of vanishing.
+            if (originalDockAlignment == Alignment.Unset)
+            {
+                sourceToolDock.Alignment = resolvedPinEdge;
+            }
         }
 
         base.PinDockable(dockable);
 
-        // Keep Owner rooted at _mainRootDock after pinning so FindRoot/IsDockablePinned never break when source ToolDock collapsed.
-        if (_mainRootDock is not null && IsInPinnedCollections(_mainRootDock, dockable))
+        if (_mainRootDock is not null)
         {
-            if (dockable.Owner is not IRootDock)
+            if (!IsInPinnedCollections(_mainRootDock, dockable))
             {
+                // Safety net: ensure the panel always lands in a concrete pinned strip rather than disappearing.
+                if (ContainsReference(_mainRootDock, dockable))
+                {
+                    RemoveDockable(dockable, collapse: true);
+                }
+
+                InitDockable(dockable, _mainRootDock);
                 dockable.Owner = _mainRootDock;
+                dockable.Factory = this;
+                dockable.OriginalOwner = sourceToolDock is not null
+                    ? sourceToolDock
+                    : new ToolDock { Id = string.Empty, Alignment = resolvedPinEdge, Factory = this };
+                InsertIntoPinnedCollection(_mainRootDock, resolvedPinEdge, dockable, int.MaxValue);
+                OnDockableAdded(dockable);
             }
-            dockable.Factory = this;
+            else
+            {
+                // Keep Owner rooted at _mainRootDock after pinning so FindRoot/IsDockablePinned never break when source ToolDock collapsed.
+                if (dockable.Owner is not IRootDock)
+                {
+                    dockable.Owner = _mainRootDock;
+                }
+                dockable.Factory = this;
+
+                if (TryFindPinnedEdge(_mainRootDock, dockable, out Alignment actualEdge))
+                {
+                    RefreshPinnedCollection(_mainRootDock, actualEdge);
+                }
+            }
+
+            // Restore Alignment.Unset if a multi-tab ToolDock survived in the main layout.
+            if (sourceToolDock is not null &&
+                originalDockAlignment == Alignment.Unset &&
+                ContainsReference(_mainRootDock, sourceToolDock))
+            {
+                sourceToolDock.Alignment = Alignment.Unset;
+            }
         }
+
+        SyncClosedPanelsAndNotify();
     }
 
     public override void OnDockableDocked(IDockable? dockable, DockOperation operation)
@@ -1356,58 +1418,96 @@ public sealed class ProvodkaDockFactory : Factory
         }
     }
 
-    private bool TryUnpinRestoredOrCollapsedDockable(IDockable dockable)
+    private bool TryUnpinDockable(IDockable dockable)
     {
         if (_mainRootDock is null)
             return false;
 
-        // If OriginalOwner is still a live ToolDock in the main tree (e.g. multi-tab dock), let base Dock unpin directly.
-        if (dockable.OriginalOwner is IToolDock originalToolDock &&
-            FindInTree<IToolDock>(_mainRootDock, originalToolDock, originalToolDock.Id) is not null)
+        IRootDock pinnedRoot = FindPinnedRoot(dockable) ?? _mainRootDock;
+        IDockable? savedOriginalOwner = dockable.OriginalOwner;
+        LastDockAnchor? anchor = null;
+        if (!string.IsNullOrEmpty(dockable.Id))
         {
-            return false;
+            _lastDockedAnchors.TryGetValue(dockable.Id, out anchor);
         }
 
-        if (!TryRemoveFromPinnedCollections(_mainRootDock, dockable, out Alignment pinnedEdge, out _))
+        bool removedFromStrip = TryRemoveFromPinnedCollections(pinnedRoot, dockable, out Alignment pinnedEdge, out int removedIndex);
+        bool removedFromPreview = ClosePinnedPreviewIfContains(pinnedRoot, dockable);
+        if (!removedFromStrip && !removedFromPreview)
             return false;
 
-        // Close any active auto-hide preview flyout referencing this dockable.
-        ClosePinnedPreviewIfContains(_mainRootDock, dockable);
+        if (!removedFromStrip)
+        {
+            pinnedEdge = ResolvePinnedEdgeFallback(dockable);
+            removedIndex = int.MaxValue;
+        }
 
         SyncTreeProportionsFromVisibleBounds(_mainRootDock);
         bool restored = false;
 
-        if (!string.IsNullOrEmpty(dockable.Id) &&
-            _lastDockedAnchors.TryGetValue(dockable.Id, out LastDockAnchor? anchor))
+        // 1. Prefer live original ToolDock (e.g. multi-tab BottomToolDock) or anchored ToolDock still in the tree.
+        IToolDock? liveToolDock = null;
+        if (savedOriginalOwner is IToolDock originalToolDock)
         {
-            IToolDock? liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
-            if (liveToolDock is not null)
+            liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, originalToolDock, originalToolDock.Id);
+        }
+        if (liveToolDock is null && anchor is not null)
+        {
+            liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
+        }
+
+        if (liveToolDock is not null)
+        {
+            liveToolDock.VisibleDockables ??= CreateList<IDockable>();
+            if (FindIndexInList(liveToolDock.VisibleDockables, dockable) < 0)
             {
-                liveToolDock.VisibleDockables ??= CreateList<IDockable>();
-                int insertIndex = Math.Clamp(anchor.IndexInToolDock, 0, liveToolDock.VisibleDockables.Count);
+                int insertIndex = anchor is not null
+                    ? Math.Clamp(anchor.IndexInToolDock, 0, liveToolDock.VisibleDockables.Count)
+                    : liveToolDock.VisibleDockables.Count;
                 InitDockable(dockable, liveToolDock);
                 liveToolDock.VisibleDockables.Insert(insertIndex, dockable);
-                liveToolDock.ActiveDockable = dockable;
-                restored = true;
             }
-            else if (anchor.Ancestors.Count > 0)
+            else
             {
-                restored = RestoreIntoCollapsedHierarchy(dockable, anchor);
+                InitDockable(dockable, liveToolDock);
             }
+            liveToolDock.ActiveDockable = dockable;
+            restored = true;
+        }
+        else if (anchor is not null && anchor.Ancestors.Count > 0)
+        {
+            // 2. Recreate collapsed ToolDock / ProportionalDock hierarchy at its exact prior slot & proportion.
+            restored = RestoreIntoCollapsedHierarchy(dockable, anchor);
         }
 
         if (!restored)
         {
+            // 3. Restored-from-JSON panel without in-session anchor: dock to its edge using saved PinnedBounds proportion.
             restored = DockUnpinnedPanelToEdge(dockable, pinnedEdge);
         }
 
         if (!restored)
+        {
+            restored = RestorePanelToDefaultSlot(dockable);
+        }
+
+        if (!restored)
+        {
+            // Rollback safety net: keep the panel pinned so it can never disappear.
+            InitDockable(dockable, pinnedRoot);
+            dockable.Owner = pinnedRoot;
+            dockable.Factory = this;
+            dockable.OriginalOwner = savedOriginalOwner;
+            InsertIntoPinnedCollection(pinnedRoot, pinnedEdge, dockable, removedIndex);
             return false;
+        }
 
         dockable.OriginalOwner = null;
         if (!string.IsNullOrEmpty(dockable.Id))
         {
             _lastDockedAnchors.Remove(dockable.Id);
+            _closedPinnedAnchors.Remove(dockable.Id);
+            _closedPanelIds.Remove(dockable.Id);
         }
 
         OnDockableAdded(dockable);
@@ -1555,11 +1655,43 @@ public sealed class ProvodkaDockFactory : Factory
         }
     }
 
-    private static void ClosePinnedPreviewIfContains(IRootDock root, IDockable dockable)
+    private static bool TryFindPinnedEdge(IRootDock root, IDockable dockable, out Alignment edge)
     {
-        if (root.PinnedDock is not { } previewDock)
+        Alignment[] edges = [Alignment.Left, Alignment.Right, Alignment.Top, Alignment.Bottom];
+        foreach (Alignment candidate in edges)
+        {
+            if (FindIndexInList(GetPinnedCollection(root, candidate), dockable) >= 0)
+            {
+                edge = candidate;
+                return true;
+            }
+        }
+
+        edge = Alignment.Left;
+        return false;
+    }
+
+    private void RefreshPinnedCollection(IRootDock root, Alignment edge)
+    {
+        IList<IDockable>? current = GetPinnedCollection(root, edge);
+        if (current is null)
             return;
 
+        var copy = new List<IDockable>(current.Count);
+        foreach (IDockable item in current)
+        {
+            copy.Add(item);
+        }
+
+        SetPinnedCollection(root, edge, CreateList<IDockable>(copy.ToArray()));
+    }
+
+    private static bool ClosePinnedPreviewIfContains(IRootDock root, IDockable dockable)
+    {
+        if (root.PinnedDock is not { } previewDock)
+            return false;
+
+        bool removed = false;
         if (previewDock.VisibleDockables is not null)
         {
             for (int i = previewDock.VisibleDockables.Count - 1; i >= 0; i--)
@@ -1567,9 +1699,20 @@ public sealed class ProvodkaDockFactory : Factory
                 if (IsSameDockable(previewDock.VisibleDockables[i], dockable))
                 {
                     previewDock.VisibleDockables.RemoveAt(i);
+                    removed = true;
                 }
             }
         }
+
+        if (!removed &&
+            previewDock.ActiveDockable is not null &&
+            IsSameDockable(previewDock.ActiveDockable, dockable))
+        {
+            removed = true;
+        }
+
+        if (!removed)
+            return false;
 
         bool isEmpty = previewDock.VisibleDockables is null || previewDock.VisibleDockables.Count == 0;
         if (isEmpty)
@@ -1581,6 +1724,23 @@ public sealed class ProvodkaDockFactory : Factory
         {
             previewDock.ActiveDockable = previewDock.VisibleDockables![0];
         }
+
+        return true;
+    }
+
+    private static Alignment ResolvePinEdgeForDock(IToolDock? sourceToolDock, IDockable dockable)
+    {
+        if (sourceToolDock is not null && sourceToolDock.Alignment != Alignment.Unset)
+            return sourceToolDock.Alignment;
+
+        return dockable.Id switch
+        {
+            "UsoControlTool" or "SpectrumDoc" => Alignment.Left,
+            "ToolfaceTool" or "CorrelationDoc" => Alignment.Right,
+            "OscilloscopeDoc" => Alignment.Top,
+            "InclinometryTool" or "VectorsTool" or "SyncCorrelationDoc" => Alignment.Bottom,
+            _ => Alignment.Left
+        };
     }
 
     private static Alignment ResolvePinnedEdgeFallback(IDockable dockable)
@@ -1591,7 +1751,7 @@ public sealed class ProvodkaDockFactory : Factory
         if (dockable.Owner is IToolDock ownerToolDock && ownerToolDock.Alignment != Alignment.Unset)
             return ownerToolDock.Alignment;
 
-        return Alignment.Left;
+        return ResolvePinEdgeForDock(null, dockable);
     }
 
     private static int FindIndexInList(IList<IDockable>? list, IDockable target)
