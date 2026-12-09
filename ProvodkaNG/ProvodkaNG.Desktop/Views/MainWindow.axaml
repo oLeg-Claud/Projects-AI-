@@ -106,15 +106,32 @@
           </MenuItem>
 
           <MenuItem Header="_Окна">
-            <MenuItem Header="Осциллограф" Command="{Binding ActivatePanelCommand}" CommandParameter="OscilloscopeDoc" />
-            <MenuItem Header="Спектр" Command="{Binding ActivatePanelCommand}" CommandParameter="SpectrumDoc" />
-            <MenuItem Header="Корреляция СП" Command="{Binding ActivatePanelCommand}" CommandParameter="SyncCorrelationDoc" />
-            <MenuItem Header="Корреляция кодов" Command="{Binding ActivatePanelCommand}" CommandParameter="CorrelationDoc" />
-            <MenuItem Header="Отклонитель" Command="{Binding ActivatePanelCommand}" CommandParameter="ToolfaceTool" />
-            <MenuItem Header="УСО32 и ЦОС" Command="{Binding ActivatePanelCommand}" CommandParameter="UsoControlTool" />
-            <MenuItem Header="Инклинометрия и НДМ" Command="{Binding ActivatePanelCommand}" CommandParameter="InclinometryTool" />
-            <MenuItem Header="Векторы" Command="{Binding ActivatePanelCommand}" CommandParameter="VectorsTool" />
+            <MenuItem Header="Осциллограф"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsOscilloscopePanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Спектр"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsSpectrumPanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Корреляция СП"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsSyncCorrelationPanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Корреляция кодов"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsCorrelationPanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Отклонитель"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsToolfacePanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="УСО32 и ЦОС"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsUsoControlPanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Инклинометрия и НДМ"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsInclinometryPanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Векторы"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsVectorsPanelOpen, Mode=TwoWay}" />
             <Separator />
+            <MenuItem Header="Показать все окна" Command="{Binding ShowAllPanelsCommand}" />
             <MenuItem Header="Сбросить раскладку окон" Command="{Binding ResetDockLayoutCommand}" />
           </MenuItem>
 

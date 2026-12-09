@@ -796,6 +796,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _selectedGainOption = GainOptions.First(o => o.GainIndex == _gainIndex);
 
         _dockFactory = new ProvodkaDockFactory(this);
+        _dockFactory.PanelsStateChanged += (_, _) => OnDockPanelsStateChanged();
 
         WorkspaceStateDto? saved = _stateFilePath is not null ? WorkspaceStateStore.Load(_stateFilePath) : null;
         _isLoadingState = true;
@@ -1786,6 +1787,88 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ToolfaceShowCrosshairs = s.ToolfaceShowCrosshairs;
         ToolfaceShowMetrics = s.ToolfaceShowMetrics;
         ToolfaceIgnoreLowRel = s.ToolfaceIgnoreLowRel;
+    }
+
+    public bool IsOscilloscopePanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("OscilloscopeDoc");
+        set => SetPanelOpen("OscilloscopeDoc", value);
+    }
+
+    public bool IsSpectrumPanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("SpectrumDoc");
+        set => SetPanelOpen("SpectrumDoc", value);
+    }
+
+    public bool IsSyncCorrelationPanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("SyncCorrelationDoc");
+        set => SetPanelOpen("SyncCorrelationDoc", value);
+    }
+
+    public bool IsCorrelationPanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("CorrelationDoc");
+        set => SetPanelOpen("CorrelationDoc", value);
+    }
+
+    public bool IsToolfacePanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("ToolfaceTool");
+        set => SetPanelOpen("ToolfaceTool", value);
+    }
+
+    public bool IsUsoControlPanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("UsoControlTool");
+        set => SetPanelOpen("UsoControlTool", value);
+    }
+
+    public bool IsInclinometryPanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("InclinometryTool");
+        set => SetPanelOpen("InclinometryTool", value);
+    }
+
+    public bool IsVectorsPanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("VectorsTool");
+        set => SetPanelOpen("VectorsTool", value);
+    }
+
+    public void SetPanelOpen(string panelId, bool isOpen)
+    {
+        if (string.IsNullOrWhiteSpace(panelId))
+            return;
+
+        _dockFactory.SetPanelOpen(panelId, isOpen);
+        NotifyPanelOpenFlags();
+    }
+
+    [RelayCommand]
+    private void ShowAllPanels()
+    {
+        _dockFactory.ShowAllClosedPanels();
+        NotifyPanelOpenFlags();
+    }
+
+    private void OnDockPanelsStateChanged()
+    {
+        NotifyPanelOpenFlags();
+        SaveSettingsIfReady();
+    }
+
+    private void NotifyPanelOpenFlags()
+    {
+        OnPropertyChanged(nameof(IsOscilloscopePanelOpen));
+        OnPropertyChanged(nameof(IsSpectrumPanelOpen));
+        OnPropertyChanged(nameof(IsSyncCorrelationPanelOpen));
+        OnPropertyChanged(nameof(IsCorrelationPanelOpen));
+        OnPropertyChanged(nameof(IsToolfacePanelOpen));
+        OnPropertyChanged(nameof(IsUsoControlPanelOpen));
+        OnPropertyChanged(nameof(IsInclinometryPanelOpen));
+        OnPropertyChanged(nameof(IsVectorsPanelOpen));
     }
 
     [RelayCommand]

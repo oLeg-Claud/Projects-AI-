@@ -1841,4 +1841,90 @@ public sealed class MainWindowViewModelTests
         Assert.False(ProvodkaNG.Desktop.Controls.ToolfaceDialControl.TryComputeAngleFromPoint(size, new Avalonia.Point(100, 100), out _));
         Assert.False(ProvodkaNG.Desktop.Controls.ToolfaceDialControl.TryComputeAngleFromPoint(size, new Avalonia.Point(100, 220), out _));
     }
+
+    [Fact]
+    public void ClosingPanels_CollapsesEmptyDocks_PersistsClosedIds_AndReopensToExactOrDefaultSlot()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            autoStart: false,
+            stateFilePath: null);
+
+        Assert.True(vm.IsSpectrumPanelOpen);
+        Assert.True(vm.IsToolfacePanelOpen);
+        Assert.True(vm.IsVectorsPanelOpen);
+
+        // 1. Close Spectrum & Vectors via ViewModel toggle properties
+        vm.IsSpectrumPanelOpen = false;
+        vm.IsVectorsPanelOpen = false;
+
+        Assert.False(vm.IsSpectrumPanelOpen);
+        Assert.False(vm.IsVectorsPanelOpen);
+        Assert.True(vm.IsInclinometryPanelOpen);
+
+        // Reopen Spectrum in same session -> returns to AnalyticsSplitDock index 0
+        vm.IsSpectrumPanelOpen = true;
+        Assert.True(vm.IsSpectrumPanelOpen);
+
+        // 2. Close Toolface + Vectors, capture layout snapshot -> ClosedPanelIds persisted across restart
+        vm.IsToolfacePanelOpen = false;
+        DockNodeDto? snapshot = vm.CaptureCurrentDockLayout();
+        Assert.NotNull(snapshot);
+        Assert.NotNull(snapshot!.ClosedPanelIds);
+        Assert.Contains("ToolfaceTool", snapshot.ClosedPanelIds!);
+        Assert.Contains("VectorsTool", snapshot.ClosedPanelIds!);
+        Assert.DoesNotContain("SpectrumDoc", snapshot.ClosedPanelIds!);
+
+        // Restore in a fresh factory -> closed panels remain closed
+        var factory2 = new ProvodkaDockFactory(vm);
+        IRootDock? restored = factory2.RestoreLayout(snapshot);
+        Assert.NotNull(restored);
+        factory2.InitLayout(restored!);
+
+        Assert.False(factory2.IsPanelOpen("ToolfaceTool"));
+        Assert.False(factory2.IsPanelOpen("VectorsTool"));
+        Assert.True(factory2.IsPanelOpen("OscilloscopeDoc"));
+
+        // Reopen Toolface after restart (no in-memory anchor) -> lands in RightToolDock on MainSplitDock
+        Assert.True(factory2.SetPanelOpen("ToolfaceTool", true));
+        Assert.True(factory2.IsPanelOpen("ToolfaceTool"));
+        var mainSplit2 = Assert.IsAssignableFrom<IProportionalDock>(restored!.VisibleDockables![0]);
+        var mainDocks2 = mainSplit2.VisibleDockables!
+            .Where(d => d is IDock && d is not IProportionalDockSplitter)
+            .Cast<IDock>()
+            .ToList();
+        Assert.Equal("RightToolDock", mainDocks2[^1].Id);
+        Assert.InRange(mainDocks2.Sum(d => d.Proportion), 0.999, 1.001);
+
+        // ShowAllClosedPanels reopens Vectors into BottomToolDock alongside InclinometryTool
+        factory2.ShowAllClosedPanels();
+        Assert.True(factory2.IsPanelOpen("VectorsTool"));
+    }
+
+    [Fact]
+    public void ClosingPinnedPanel_RemovesFromPinnedStrip_AndMarksClosed()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            autoStart: false,
+            stateFilePath: null);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
+        var leftDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
+        IDockable usoTool = Assert.Single(leftDock.VisibleDockables!);
+
+        Assert.True(usoTool.CanClose);
+        factory.PinDockable(usoTool);
+        Assert.True(factory.IsDockablePinned(usoTool));
+        Assert.True(factory.IsPanelOpen("UsoControlTool"));
+
+        factory.CloseDockable(usoTool);
+        Assert.False(factory.IsDockablePinned(usoTool));
+        Assert.False(factory.IsPanelOpen("UsoControlTool"));
+        Assert.True(root.LeftPinnedDockables is null || root.LeftPinnedDockables.Count == 0);
+    }
 }

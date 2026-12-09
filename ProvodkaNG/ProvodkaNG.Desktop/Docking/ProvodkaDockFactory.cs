@@ -39,7 +39,10 @@ public sealed class ProvodkaDockFactory : Factory
     private readonly MainWindowViewModel _main;
     private readonly Dictionary<string, IDockable> _panels = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LastDockAnchor> _lastDockedAnchors = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _closedPanelIds = new(StringComparer.Ordinal);
     private IRootDock? _mainRootDock;
+
+    public event EventHandler? PanelsStateChanged;
 
     public ProvodkaDockFactory(MainWindowViewModel main)
     {
@@ -82,7 +85,94 @@ public sealed class ProvodkaDockFactory : Factory
             InitPinnedCollection(rootLayout, rootLayout.RightPinnedDockables, Alignment.Right);
             InitPinnedCollection(rootLayout, rootLayout.TopPinnedDockables, Alignment.Top);
             InitPinnedCollection(rootLayout, rootLayout.BottomPinnedDockables, Alignment.Bottom);
+
+            if (rootLayout.Window is null)
+            {
+                foreach (string closedId in _closedPanelIds)
+                {
+                    if (_panels.TryGetValue(closedId, out IDockable? closedPanel))
+                    {
+                        closedPanel.Factory = this;
+                    }
+                }
+                PanelsStateChanged?.Invoke(this, EventArgs.Empty);
+            }
         }
+    }
+
+    public override void CloseDockable(IDockable dockable)
+    {
+        if (!dockable.CanClose)
+            return;
+
+        if (_mainRootDock is not null && IsDockablePinned(dockable))
+        {
+            TryRemoveFromPinnedCollections(_mainRootDock, dockable, out _);
+            if (_mainRootDock.PinnedDock is { } previewDock)
+            {
+                previewDock.VisibleDockables?.Remove(dockable);
+                if (previewDock.VisibleDockables is null || previewDock.VisibleDockables.Count == 0)
+                {
+                    previewDock.ActiveDockable = null;
+                    _mainRootDock.PinnedDock = null;
+                }
+            }
+
+            dockable.Owner = null;
+            dockable.OriginalOwner = null;
+            if (!string.IsNullOrEmpty(dockable.Id) && _panels.ContainsKey(dockable.Id))
+            {
+                _closedPanelIds.Add(dockable.Id);
+            }
+
+            OnDockableClosed(dockable);
+            PanelsStateChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        var closingLeaves = new List<IDockable>();
+        CollectLeafPanels(dockable, closingLeaves);
+        foreach (IDockable leaf in closingLeaves)
+        {
+            if (!IsFloatingInWindow(leaf) &&
+                leaf.Owner is IToolDock sourceToolDock &&
+                !string.IsNullOrEmpty(leaf.Id))
+            {
+                LastDockAnchor? anchor = CaptureLastDockAnchor(leaf, sourceToolDock);
+                if (anchor is not null)
+                {
+                    _lastDockedAnchors[leaf.Id] = anchor;
+                }
+            }
+        }
+
+        IRootDock? floatingRoot = IsFloatingInWindow(dockable) ? FindRoot(dockable, _ => true) : null;
+        IDockWindow? floatingWindow = floatingRoot?.Window;
+
+        base.CloseDockable(dockable);
+
+        if (floatingRoot is not null &&
+            !HasAnyLeafPanel(floatingRoot) &&
+            floatingWindow is not null &&
+            floatingWindow.Owner is not null &&
+            _mainRootDock?.Windows?.Contains(floatingWindow) == true)
+        {
+            RemoveWindow(floatingWindow);
+        }
+
+        SyncClosedPanelsAndNotify();
+    }
+
+    public override void OnDockableClosed(IDockable? dockable)
+    {
+        base.OnDockableClosed(dockable);
+        SyncClosedPanelsAndNotify();
+    }
+
+    public override void OnWindowClosed(IDockWindow? window)
+    {
+        base.OnWindowClosed(window);
+        SyncClosedPanelsAndNotify(excludingWindow: window);
     }
 
     public override void CollapseDock(IDock dock)
@@ -361,6 +451,8 @@ public sealed class ProvodkaDockFactory : Factory
 
     public override IRootDock CreateLayout()
     {
+        _closedPanelIds.Clear();
+        _lastDockedAnchors.Clear();
         Dictionary<string, IDockable> pool = CreateAllPanels();
 
         var leftDock = new ToolDock
@@ -495,13 +587,14 @@ public sealed class ProvodkaDockFactory : Factory
         dto.RightPinnedIds = CapturePinnedIds(root.RightPinnedDockables);
         dto.TopPinnedIds = CapturePinnedIds(root.TopPinnedDockables);
         dto.BottomPinnedIds = CapturePinnedIds(root.BottomPinnedDockables);
+        dto.ClosedPanelIds = CaptureClosedPanelIds(root);
         dto.PinnedBounds = CaptureAllPinnedBounds(root);
         return dto;
     }
 
     /// <summary>
-    /// Restores a previously saved Dock layout tree including Auto-Hide pinned strips and panel bounds.
-    /// Any newly added panels missing from older saved files are attached automatically so no panel can ever disappear.
+    /// Restores a previously saved Dock layout tree including Auto-Hide pinned strips, closed panels, and panel bounds.
+    /// Any newly added panels missing from older saved files (not explicitly closed) are attached automatically.
     /// </summary>
     public IRootDock? RestoreLayout(DockNodeDto? savedTree)
     {
@@ -510,8 +603,13 @@ public sealed class ProvodkaDockFactory : Factory
 
         try
         {
+            _closedPanelIds.Clear();
             Dictionary<string, IDockable> pool = CreateAllPanels();
             ApplySavedPinnedBounds(savedTree.PinnedBounds, pool);
+
+            HashSet<string>? savedClosed = savedTree.ClosedPanelIds is { Count: > 0 }
+                ? new HashSet<string>(savedTree.ClosedPanelIds, StringComparer.Ordinal)
+                : null;
 
             var usedIds = new HashSet<string>(StringComparer.Ordinal);
             DocumentDock? firstDocDock = null;
@@ -529,11 +627,18 @@ public sealed class ProvodkaDockFactory : Factory
             if (usedIds.Count == 0)
                 return null;
 
-            // Ensure any panel missing from an older layout file (e.g. newly added SyncCorrelationDoc) is attached cleanly.
+            // Keep panels explicitly closed by the user closed; auto-attach genuinely new panels missing from older layout files.
             foreach ((string id, IDockable panel) in pool)
             {
                 if (usedIds.Contains(id))
                     continue;
+
+                if (savedClosed is not null && savedClosed.Contains(id))
+                {
+                    _closedPanelIds.Add(id);
+                    panel.Factory = this;
+                    continue;
+                }
 
                 if (panel is Document && firstDocDock is not null)
                 {
@@ -574,10 +679,79 @@ public sealed class ProvodkaDockFactory : Factory
         }
     }
 
+    public bool IsPanelOpen(string panelId)
+    {
+        if (!_panels.TryGetValue(panelId, out IDockable? panel))
+            return false;
+
+        if (_mainRootDock is null)
+            return !_closedPanelIds.Contains(panelId);
+
+        return IsPanelAttachedToWorkspace(panel);
+    }
+
+    public bool SetPanelOpen(string panelId, bool isOpen)
+    {
+        if (!_panels.TryGetValue(panelId, out IDockable? panel))
+            return false;
+
+        bool currentlyOpen = IsPanelOpen(panelId);
+        if (isOpen == currentlyOpen)
+        {
+            if (isOpen)
+                TryActivatePanel(panelId);
+            return true;
+        }
+
+        if (isOpen)
+            return ReopenPanel(panel, notify: true);
+
+        CloseDockable(panel);
+        return true;
+    }
+
+    public void ShowAllClosedPanels()
+    {
+        if (_mainRootDock is null)
+            return;
+
+        string[] preferredOrder =
+        [
+            "UsoControlTool",
+            "OscilloscopeDoc",
+            "SpectrumDoc",
+            "SyncCorrelationDoc",
+            "CorrelationDoc",
+            "InclinometryTool",
+            "VectorsTool",
+            "ToolfaceTool"
+        ];
+
+        bool anyOpened = false;
+        foreach (string id in preferredOrder)
+        {
+            if (!IsPanelOpen(id) && _panels.TryGetValue(id, out IDockable? panel))
+            {
+                if (ReopenPanel(panel, notify: false))
+                    anyOpened = true;
+            }
+        }
+
+        if (anyOpened)
+        {
+            PanelsStateChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     public bool TryActivatePanel(string panelId)
     {
         if (!_panels.TryGetValue(panelId, out IDockable? dockable))
             return false;
+
+        if (!IsPanelOpen(panelId))
+        {
+            return ReopenPanel(dockable, notify: true);
+        }
 
         if (IsDockablePinned(dockable))
         {
@@ -591,6 +765,428 @@ public sealed class ProvodkaDockFactory : Factory
             owner.ActiveDockable = dockable;
         }
         return true;
+    }
+
+    private bool ReopenPanel(IDockable dockable, bool notify)
+    {
+        if (_mainRootDock is null)
+            return false;
+
+        bool restored = false;
+
+        if (!string.IsNullOrEmpty(dockable.Id) &&
+            _lastDockedAnchors.TryGetValue(dockable.Id, out LastDockAnchor? anchor))
+        {
+            IToolDock? liveToolDock = FindInTree<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
+            if (liveToolDock is not null)
+            {
+                liveToolDock.VisibleDockables ??= CreateList<IDockable>();
+                int insertIndex = Math.Clamp(anchor.IndexInToolDock, 0, liveToolDock.VisibleDockables.Count);
+                liveToolDock.VisibleDockables.Insert(insertIndex, dockable);
+                liveToolDock.ActiveDockable = dockable;
+                InitDockable(dockable, liveToolDock);
+                restored = true;
+            }
+            else if (anchor.Ancestors.Count > 0)
+            {
+                restored = RestoreIntoCollapsedHierarchy(dockable, anchor);
+            }
+        }
+
+        if (!restored)
+        {
+            restored = RestorePanelToDefaultSlot(dockable);
+        }
+
+        if (!restored)
+        {
+            IToolDock? fallbackToolDock = FindFirstInTree<IToolDock>(_mainRootDock);
+            if (fallbackToolDock is not null)
+            {
+                fallbackToolDock.VisibleDockables ??= CreateList<IDockable>();
+                fallbackToolDock.VisibleDockables.Add(dockable);
+                fallbackToolDock.ActiveDockable = dockable;
+                InitDockable(dockable, fallbackToolDock);
+                restored = true;
+            }
+            else if (_mainRootDock.VisibleDockables?.OfType<IProportionalDock>().FirstOrDefault() is { } rootSplit)
+            {
+                var newToolDock = CreateRestoredToolDock(dockable, anchor: null);
+                InsertIntoProportionalDock(rootSplit, newToolDock, slot: null);
+                InitDockable(newToolDock, rootSplit);
+                restored = true;
+            }
+        }
+
+        if (!restored)
+            return false;
+
+        if (!string.IsNullOrEmpty(dockable.Id))
+        {
+            _closedPanelIds.Remove(dockable.Id);
+            _lastDockedAnchors.Remove(dockable.Id);
+        }
+        dockable.OriginalOwner = null;
+
+        OnDockableAdded(dockable);
+        OnDockableDocked(dockable, DockOperation.Fill);
+        SetActiveDockable(dockable);
+        SetFocusedDockable(_mainRootDock, dockable);
+
+        if (notify)
+        {
+            PanelsStateChanged?.Invoke(this, EventArgs.Empty);
+        }
+        return true;
+    }
+
+    private bool RestorePanelToDefaultSlot(IDockable dockable)
+    {
+        if (_mainRootDock is null || string.IsNullOrEmpty(dockable.Id))
+            return false;
+
+        IProportionalDock? mainSplit = FindInTree<IProportionalDock>(_mainRootDock, null, "MainSplitDock")
+            ?? _mainRootDock.VisibleDockables?.OfType<IProportionalDock>().FirstOrDefault();
+
+        switch (dockable.Id)
+        {
+            case "UsoControlTool":
+                return AttachOrInsertToolDock(
+                    dockable,
+                    dockId: "LeftToolDock",
+                    alignment: Alignment.Left,
+                    proportion: 0.21,
+                    parentContainer: mainSplit,
+                    logicalIndex: 0,
+                    prevSiblingId: null,
+                    nextSiblingId: "CenterDock");
+
+            case "ToolfaceTool":
+                return AttachOrInsertToolDock(
+                    dockable,
+                    dockId: "RightToolDock",
+                    alignment: Alignment.Right,
+                    proportion: 0.23,
+                    parentContainer: mainSplit,
+                    logicalIndex: int.MaxValue,
+                    prevSiblingId: "CenterDock",
+                    nextSiblingId: null);
+
+            case "OscilloscopeDoc":
+            {
+                IProportionalDock? centerDock = EnsureCenterDock(mainSplit);
+                return AttachOrInsertToolDock(
+                    dockable,
+                    dockId: "OscilloscopeDock",
+                    alignment: Alignment.Unset,
+                    proportion: 0.36,
+                    parentContainer: centerDock,
+                    logicalIndex: 0,
+                    prevSiblingId: null,
+                    nextSiblingId: "AnalyticsSplitDock");
+            }
+
+            case "SpectrumDoc":
+            case "SyncCorrelationDoc":
+            case "CorrelationDoc":
+            {
+                IProportionalDock? centerDock = EnsureCenterDock(mainSplit);
+                IProportionalDock? analyticsSplit = EnsureAnalyticsSplitDock(centerDock);
+                (string dockId, double prop, int idx, string? prevId, string? nextId) = dockable.Id switch
+                {
+                    "SpectrumDoc" => ("SpectrumDock", 0.36, 0, (string?)null, "SyncCorrelationDock"),
+                    "SyncCorrelationDoc" => ("SyncCorrelationDock", 0.32, 1, "SpectrumDock", "CorrelationDock"),
+                    _ => ("CorrelationDock", 0.32, 2, "SyncCorrelationDock", (string?)null)
+                };
+                return AttachOrInsertToolDock(
+                    dockable,
+                    dockId: dockId,
+                    alignment: Alignment.Unset,
+                    proportion: prop,
+                    parentContainer: analyticsSplit,
+                    logicalIndex: idx,
+                    prevSiblingId: prevId,
+                    nextSiblingId: nextId);
+            }
+
+            case "InclinometryTool":
+            case "VectorsTool":
+            {
+                IProportionalDock? centerDock = EnsureCenterDock(mainSplit);
+                IToolDock? existingBottom = FindInTree<IToolDock>(_mainRootDock, null, "BottomToolDock");
+                if (existingBottom is not null)
+                {
+                    existingBottom.VisibleDockables ??= CreateList<IDockable>();
+                    int insertIdx = dockable.Id == "InclinometryTool" ? 0 : existingBottom.VisibleDockables.Count;
+                    existingBottom.VisibleDockables.Insert(insertIdx, dockable);
+                    existingBottom.ActiveDockable = dockable;
+                    InitDockable(dockable, existingBottom);
+                    return true;
+                }
+
+                return AttachOrInsertToolDock(
+                    dockable,
+                    dockId: "BottomToolDock",
+                    alignment: Alignment.Bottom,
+                    proportion: 0.30,
+                    parentContainer: centerDock,
+                    logicalIndex: int.MaxValue,
+                    prevSiblingId: "AnalyticsSplitDock",
+                    nextSiblingId: null);
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    private IProportionalDock? EnsureCenterDock(IProportionalDock? mainSplit)
+    {
+        if (_mainRootDock is null)
+            return null;
+
+        IProportionalDock? existing = FindInTree<IProportionalDock>(_mainRootDock, null, "CenterDock");
+        if (existing is not null)
+            return existing;
+
+        if (mainSplit is null)
+            return null;
+
+        var centerDock = new ProportionalDock
+        {
+            Id = "CenterDock",
+            Proportion = 0.56,
+            Orientation = Orientation.Vertical,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>()
+        };
+
+        var slot = new ProportionalSlotAnchor(
+            ContainerId: mainSplit.Id ?? "MainSplitDock",
+            ContainerRef: mainSplit,
+            ContainerOrientation: mainSplit.Orientation,
+            ChildId: "CenterDock",
+            ChildProportion: 0.56,
+            ChildOrientation: Orientation.Vertical,
+            LogicalIndex: 1,
+            PreviousSiblingId: "LeftToolDock",
+            NextSiblingId: "RightToolDock");
+
+        InsertIntoProportionalDock(mainSplit, centerDock, slot);
+        InitDockable(centerDock, mainSplit);
+        return centerDock;
+    }
+
+    private IProportionalDock? EnsureAnalyticsSplitDock(IProportionalDock? centerDock)
+    {
+        if (_mainRootDock is null)
+            return null;
+
+        IProportionalDock? existing = FindInTree<IProportionalDock>(_mainRootDock, null, "AnalyticsSplitDock");
+        if (existing is not null)
+            return existing;
+
+        if (centerDock is null)
+            return null;
+
+        var analyticsSplit = new ProportionalDock
+        {
+            Id = "AnalyticsSplitDock",
+            Proportion = 0.34,
+            Orientation = Orientation.Horizontal,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>()
+        };
+
+        var slot = new ProportionalSlotAnchor(
+            ContainerId: centerDock.Id ?? "CenterDock",
+            ContainerRef: centerDock,
+            ContainerOrientation: centerDock.Orientation,
+            ChildId: "AnalyticsSplitDock",
+            ChildProportion: 0.34,
+            ChildOrientation: Orientation.Horizontal,
+            LogicalIndex: 1,
+            PreviousSiblingId: "OscilloscopeDock",
+            NextSiblingId: "BottomToolDock");
+
+        InsertIntoProportionalDock(centerDock, analyticsSplit, slot);
+        InitDockable(analyticsSplit, centerDock);
+        return analyticsSplit;
+    }
+
+    private bool AttachOrInsertToolDock(
+        IDockable dockable,
+        string dockId,
+        Alignment alignment,
+        double proportion,
+        IProportionalDock? parentContainer,
+        int logicalIndex,
+        string? prevSiblingId,
+        string? nextSiblingId)
+    {
+        if (_mainRootDock is null)
+            return false;
+
+        IToolDock? existingDock = FindInTree<IToolDock>(_mainRootDock, null, dockId);
+        if (existingDock is not null)
+        {
+            existingDock.VisibleDockables ??= CreateList<IDockable>();
+            existingDock.VisibleDockables.Add(dockable);
+            existingDock.ActiveDockable = dockable;
+            InitDockable(dockable, existingDock);
+            return true;
+        }
+
+        if (parentContainer is null)
+            return false;
+
+        var toolDock = new ToolDock
+        {
+            Id = dockId,
+            Alignment = alignment,
+            Proportion = proportion,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>(dockable),
+            ActiveDockable = dockable
+        };
+
+        var slot = new ProportionalSlotAnchor(
+            ContainerId: parentContainer.Id ?? string.Empty,
+            ContainerRef: parentContainer,
+            ContainerOrientation: parentContainer.Orientation,
+            ChildId: dockId,
+            ChildProportion: proportion,
+            ChildOrientation: Orientation.Horizontal,
+            LogicalIndex: logicalIndex,
+            PreviousSiblingId: prevSiblingId,
+            NextSiblingId: nextSiblingId);
+
+        InsertIntoProportionalDock(parentContainer, toolDock, slot);
+        InitDockable(toolDock, parentContainer);
+        return true;
+    }
+
+    private void SyncClosedPanelsAndNotify(IDockWindow? excludingWindow = null)
+    {
+        if (_mainRootDock is null)
+            return;
+
+        bool changed = false;
+        foreach ((string id, IDockable panel) in _panels)
+        {
+            bool isOpen = IsPanelAttachedToWorkspace(panel, excludingWindow);
+            if (isOpen)
+            {
+                if (_closedPanelIds.Remove(id))
+                    changed = true;
+            }
+            else
+            {
+                if (_closedPanelIds.Add(id))
+                    changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            PanelsStateChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private bool IsPanelAttachedToWorkspace(IDockable panel, IDockWindow? excludingWindow = null)
+    {
+        if (_mainRootDock is null)
+            return false;
+
+        if (ContainsReference(_mainRootDock, panel))
+            return true;
+
+        if (_mainRootDock.LeftPinnedDockables?.Contains(panel) == true ||
+            _mainRootDock.RightPinnedDockables?.Contains(panel) == true ||
+            _mainRootDock.TopPinnedDockables?.Contains(panel) == true ||
+            _mainRootDock.BottomPinnedDockables?.Contains(panel) == true)
+        {
+            return true;
+        }
+
+        if (_mainRootDock.Windows is not null)
+        {
+            foreach (IDockWindow win in _mainRootDock.Windows)
+            {
+                if (excludingWindow is not null && ReferenceEquals(win, excludingWindow))
+                    continue;
+                if (win.Layout is not null && ContainsReference(win.Layout, panel))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private List<string>? CaptureClosedPanelIds(IRootDock root)
+    {
+        var closed = new List<string>();
+        foreach ((string id, IDockable panel) in _panels)
+        {
+            bool inMain = ContainsReference(root, panel) ||
+                          root.LeftPinnedDockables?.Contains(panel) == true ||
+                          root.RightPinnedDockables?.Contains(panel) == true ||
+                          root.TopPinnedDockables?.Contains(panel) == true ||
+                          root.BottomPinnedDockables?.Contains(panel) == true;
+            if (!inMain && root.Windows is not null)
+            {
+                foreach (IDockWindow win in root.Windows)
+                {
+                    if (win.Layout is not null && ContainsReference(win.Layout, panel))
+                    {
+                        inMain = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!inMain)
+            {
+                closed.Add(id);
+            }
+        }
+        return closed.Count > 0 ? closed : null;
+    }
+
+    private static bool ContainsReference(IDockable node, IDockable target)
+    {
+        if (ReferenceEquals(node, target))
+            return true;
+
+        if (node is IDock dock && dock.VisibleDockables is not null)
+        {
+            foreach (IDockable child in dock.VisibleDockables)
+            {
+                if (ContainsReference(child, target))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void CollectLeafPanels(IDockable node, List<IDockable> output)
+    {
+        if (node is IProportionalDockSplitter)
+            return;
+
+        if (node is IDock dock)
+        {
+            if (dock.VisibleDockables is null)
+                return;
+            foreach (IDockable child in dock.VisibleDockables)
+            {
+                CollectLeafPanels(child, output);
+            }
+            return;
+        }
+
+        output.Add(node);
     }
 
     private void InitPinnedCollection(IRootDock root, IList<IDockable>? pinned, Alignment edge)
