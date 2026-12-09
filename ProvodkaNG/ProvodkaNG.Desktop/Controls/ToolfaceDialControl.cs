@@ -5,12 +5,14 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using ProvodkaNG.Core.Models;
 using ProvodkaNG.Core.Native;
+using ProvodkaNG.Desktop.Services;
 
 namespace ProvodkaNG.Desktop.Controls;
 
 /// <summary>
 /// High-DPI Zero-Latency 360° Toolface (OTK) dial rendered directly via Avalonia DrawingContext.
-/// Displays current angle needle, last 6 history dots, reliability arc, mode label, and DSP latency.
+/// Supports GTF/MTF/OTKu channel coloring, per-dot channel history trail, 0..360° or ±180° (Л/П) scale,
+/// configurable toolface offset, target steering sector with tolerance, crosshair toggle, and pause state.
 /// </summary>
 public sealed class ToolfaceDialControl : Control
 {
@@ -38,6 +40,32 @@ public sealed class ToolfaceDialControl : Control
     public static readonly StyledProperty<bool> IsAngleValidProperty =
         AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(IsAngleValid), true);
 
+    public static readonly StyledProperty<ToolfaceAngleFormat> AngleFormatProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, ToolfaceAngleFormat>(
+            nameof(AngleFormat), ToolfaceAngleFormat.Range0To360);
+
+    public static readonly StyledProperty<double> OffsetDegProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, double>(nameof(OffsetDeg), 0.0);
+
+    public static readonly StyledProperty<bool> TargetEnabledProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(TargetEnabled), false);
+
+    public static readonly StyledProperty<double> TargetAngleDegProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, double>(nameof(TargetAngleDeg), 0.0);
+
+    public static readonly StyledProperty<double> ToleranceDegProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, double>(
+            nameof(ToleranceDeg), ToolfaceSettingsHelper.DefaultToleranceDeg);
+
+    public static readonly StyledProperty<bool> ShowCrosshairsProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(ShowCrosshairs), true);
+
+    public static readonly StyledProperty<bool> HistoryMatchChannelProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(HistoryMatchChannel), false);
+
+    public static readonly StyledProperty<bool> IsFrozenProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(IsFrozen), false);
+
     static ToolfaceDialControl()
     {
         AffectsRender<ToolfaceDialControl>(
@@ -48,7 +76,15 @@ public sealed class ToolfaceDialControl : Control
             HistoryAnglesProperty,
             IsDarkThemeProperty,
             IsLowReliabilityProperty,
-            IsAngleValidProperty);
+            IsAngleValidProperty,
+            AngleFormatProperty,
+            OffsetDegProperty,
+            TargetEnabledProperty,
+            TargetAngleDegProperty,
+            ToleranceDegProperty,
+            ShowCrosshairsProperty,
+            HistoryMatchChannelProperty,
+            IsFrozenProperty);
     }
 
     public ToolfaceDialControl()
@@ -104,6 +140,54 @@ public sealed class ToolfaceDialControl : Control
         set => SetValue(IsAngleValidProperty, value);
     }
 
+    public ToolfaceAngleFormat AngleFormat
+    {
+        get => GetValue(AngleFormatProperty);
+        set => SetValue(AngleFormatProperty, value);
+    }
+
+    public double OffsetDeg
+    {
+        get => GetValue(OffsetDegProperty);
+        set => SetValue(OffsetDegProperty, value);
+    }
+
+    public bool TargetEnabled
+    {
+        get => GetValue(TargetEnabledProperty);
+        set => SetValue(TargetEnabledProperty, value);
+    }
+
+    public double TargetAngleDeg
+    {
+        get => GetValue(TargetAngleDegProperty);
+        set => SetValue(TargetAngleDegProperty, value);
+    }
+
+    public double ToleranceDeg
+    {
+        get => GetValue(ToleranceDegProperty);
+        set => SetValue(ToleranceDegProperty, value);
+    }
+
+    public bool ShowCrosshairs
+    {
+        get => GetValue(ShowCrosshairsProperty);
+        set => SetValue(ShowCrosshairsProperty, value);
+    }
+
+    public bool HistoryMatchChannel
+    {
+        get => GetValue(HistoryMatchChannelProperty);
+        set => SetValue(HistoryMatchChannelProperty, value);
+    }
+
+    public bool IsFrozen
+    {
+        get => GetValue(IsFrozenProperty);
+        set => SetValue(IsFrozenProperty, value);
+    }
+
     public override void Render(DrawingContext context)
     {
         base.Render(context);
@@ -142,18 +226,34 @@ public sealed class ToolfaceDialControl : Control
 
         // Dial background & outer ring
         context.DrawEllipse(faceBg, ringPen, center, outerRadius, outerRadius);
-        context.DrawEllipse(null, new Pen(new SolidColorBrush(ringColor), 1.0), center, innerRadius, innerRadius);
 
-        // Crosshairs
-        context.DrawLine(crossPen, new Point(center.X - outerRadius, center.Y), new Point(center.X + outerRadius, center.Y));
-        context.DrawLine(crossPen, new Point(center.X, center.Y - outerRadius), new Point(center.X, center.Y + outerRadius));
+        bool hasValidAngle = IsAngleValid;
+        double offset = double.IsFinite(OffsetDeg) ? OffsetDeg : 0.0;
+        double displayedAngle = ToolfaceSettingsHelper.NormalizeAngle360(AngleDeg + offset);
+
+        // Optional Target Steering Sector (annular wedge + outer rim marker)
+        if (TargetEnabled)
+        {
+            DrawTargetSector(context, center, innerRadius, outerRadius, TargetAngleDeg, ToleranceDeg, displayedAngle, hasValidAngle, dark);
+        }
+
+        if (ShowCrosshairs)
+        {
+            context.DrawEllipse(null, new Pen(new SolidColorBrush(ringColor), 1.0), center, innerRadius, innerRadius);
+            context.DrawLine(crossPen, new Point(center.X - outerRadius, center.Y), new Point(center.X + outerRadius, center.Y));
+            context.DrawLine(crossPen, new Point(center.X, center.Y - outerRadius), new Point(center.X, center.Y + outerRadius));
+        }
 
         // 360° compass ticks (every 10°, major every 30°)
         var labelTypeface = new Typeface("Consolas", FontStyle.Normal, FontWeight.SemiBold);
+        bool signedScale = AngleFormat == ToolfaceAngleFormat.SignedLeftRight;
         for (int deg = 0; deg < 360; deg += 10)
         {
-            double rad = (deg - 90.0) * Math.PI / 180.0;
             bool isMajor = deg % 30 == 0;
+            if (!isMajor && !ShowCrosshairs)
+                continue;
+
+            double rad = (deg - 90.0) * Math.PI / 180.0;
             double r1 = outerRadius;
             double r2 = outerRadius - (isMajor ? 11.0 : 6.0);
 
@@ -166,9 +266,9 @@ public sealed class ToolfaceDialControl : Control
                 string cardinal = deg switch
                 {
                     0 => Channel == DspToolfaceChannel.Magnetic ? "N" : "0°",
-                    90 => "90°",
+                    90 => signedScale ? "90°П" : "90°",
                     180 => "180°",
-                    270 => "270°",
+                    270 => signedScale ? "90°Л" : "270°",
                     _ => deg.ToString(CultureInfo.InvariantCulture)
                 };
 
@@ -188,30 +288,53 @@ public sealed class ToolfaceDialControl : Control
             }
         }
 
-        // History trail dots & primary needle (only when ZTS reports a valid 0..360° angle)
-        bool hasValidAngle = IsAngleValid;
+        // History trail dots (each dot keeps its own channel color; optionally filtered to active channel)
         if (hasValidAngle && HistoryAngles is { Count: > 0 } trail)
         {
-            int count = trail.Count;
-            for (int i = 0; i < count; i++)
+            bool matchOnly = HistoryMatchChannel;
+            int visibleCount = 0;
+            if (matchOnly)
             {
-                ToolfaceHistoryPoint pt = trail[i];
-                double rad = (pt.AngleDeg - 90.0) * Math.PI / 180.0;
-                double t = (double)(i + 1) / (count + 1);
-                double dotR = outerRadius * (0.72 + 0.14 * t);
-                double dotSize = 2.5 + 3.0 * t;
-                byte alpha = (byte)(60 + 170 * t);
+                for (int i = 0; i < trail.Count; i++)
+                {
+                    if (trail[i].Channel == Channel)
+                        visibleCount++;
+                }
+            }
+            else
+            {
+                visibleCount = trail.Count;
+            }
 
-                Color dotColor = ResolveChannelAccentColor(pt.Channel, dark);
-                var dotBrush = new SolidColorBrush(Color.FromArgb(alpha, dotColor.R, dotColor.G, dotColor.B));
-                Point dp = new(center.X + Math.Cos(rad) * dotR, center.Y + Math.Sin(rad) * dotR);
-                context.DrawEllipse(dotBrush, null, dp, dotSize, dotSize);
+            if (visibleCount > 0)
+            {
+                int idx = 0;
+                for (int i = 0; i < trail.Count; i++)
+                {
+                    ToolfaceHistoryPoint pt = trail[i];
+                    if (matchOnly && pt.Channel != Channel)
+                        continue;
+
+                    double ptAngle = ToolfaceSettingsHelper.NormalizeAngle360(pt.AngleDeg + offset);
+                    double rad = (ptAngle - 90.0) * Math.PI / 180.0;
+                    double t = (double)(idx + 1) / (visibleCount + 1);
+                    idx++;
+                    double dotR = outerRadius * (0.72 + 0.14 * t);
+                    double dotSize = 2.5 + 3.0 * t;
+                    byte alpha = (byte)(60 + 170 * t);
+
+                    Color dotColor = ResolveChannelAccentColor(pt.Channel, dark);
+                    var dotBrush = new SolidColorBrush(Color.FromArgb(alpha, dotColor.R, dotColor.G, dotColor.B));
+                    Point dp = new(center.X + Math.Cos(rad) * dotR, center.Y + Math.Sin(rad) * dotR);
+                    context.DrawEllipse(dotBrush, null, dp, dotSize, dotSize);
+                }
             }
         }
 
+        // Primary needle
         if (hasValidAngle)
         {
-            double angleRad = (AngleDeg - 90.0) * Math.PI / 180.0;
+            double angleRad = (displayedAngle - 90.0) * Math.PI / 180.0;
             Point tip = new(
                 center.X + Math.Cos(angleRad) * (outerRadius - 6.0),
                 center.Y + Math.Sin(angleRad) * (outerRadius - 6.0));
@@ -240,12 +363,19 @@ public sealed class ToolfaceDialControl : Control
             modeBrush);
         context.DrawText(modeText, new Point(center.X - modeText.Width * 0.5, center.Y - 34.0));
 
+        string angleStr = hasValidAngle
+            ? ToolfaceSettingsHelper.FormatAngle(displayedAngle, AngleFormat)
+            : "Н/Д";
+        double angleFontSize = signedScale
+            ? Math.Clamp(size * 0.095, 16.0, 28.0)
+            : Math.Clamp(size * 0.115, 20.0, 34.0);
+
         var angleText = new FormattedText(
-            hasValidAngle ? $"{AngleDeg:0.0}°" : "Н/Д",
+            angleStr,
             CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight,
             new Typeface("Consolas", FontStyle.Normal, FontWeight.Bold),
-            Math.Clamp(size * 0.115, 20.0, 34.0),
+            angleFontSize,
             hasValidAngle ? readoutBrush : (lowRel ? readoutBrush : textMuted));
         context.DrawText(angleText, new Point(center.X - angleText.Width * 0.5, center.Y - angleText.Height * 0.5));
 
@@ -258,6 +388,96 @@ public sealed class ToolfaceDialControl : Control
             10.5,
             metaBrush);
         context.DrawText(metaText, new Point(center.X - metaText.Width * 0.5, center.Y + 22.0));
+
+        // Corner status badges (offset / target / pause)
+        if (Math.Abs(offset) >= 0.05)
+        {
+            string offStr = string.Create(CultureInfo.InvariantCulture, $"Δ {offset:+0.#;-0.#;0}°");
+            DrawCornerBadge(context, offStr, dark ? Color.Parse("#334155") : Color.Parse("#475569"), 4, 4, labelTypeface);
+        }
+
+        if (TargetEnabled)
+        {
+            string tgtStr = string.Create(CultureInfo.InvariantCulture, $"Цель {ToolfaceSettingsHelper.NormalizeAngle360(TargetAngleDeg):0.#}° ±{ToleranceDeg:0}°");
+            double yPos = Math.Abs(offset) >= 0.05 ? 24 : 4;
+            DrawCornerBadge(context, tgtStr, dark ? Color.Parse("#065F46") : Color.Parse("#047857"), 4, yPos, labelTypeface);
+        }
+
+        if (IsFrozen)
+        {
+            var ft = new FormattedText("ПАУЗА", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, labelTypeface, 9.0, Brushes.White);
+            double badgeW = ft.Width + 10;
+            DrawCornerBadge(context, "ПАУЗА", dark ? Color.Parse("#B45309") : Color.Parse("#D97706"), Math.Max(4, w - badgeW - 4), 4, labelTypeface);
+        }
+    }
+
+    private static void DrawTargetSector(
+        DrawingContext context,
+        Point center,
+        double innerRadius,
+        double outerRadius,
+        double targetDeg,
+        double tolDeg,
+        double currentDeg,
+        bool hasValidAngle,
+        bool dark)
+    {
+        double tol = Math.Clamp(double.IsFinite(tolDeg) ? tolDeg : ToolfaceSettingsHelper.DefaultToleranceDeg, 1.0, 90.0);
+        double target = ToolfaceSettingsHelper.NormalizeAngle360(targetDeg);
+
+        double diff = Math.Abs(ToolfaceSettingsHelper.ToSignedAngle180(currentDeg - target));
+        bool onTarget = hasValidAngle && diff <= tol;
+
+        Color sectorBase = onTarget
+            ? (dark ? Color.Parse("#10B981") : Color.Parse("#059669"))
+            : (dark ? Color.Parse("#34D399") : Color.Parse("#0D9488"));
+
+        var sectorFill = new SolidColorBrush(Color.FromArgb(onTarget ? (byte)64 : (byte)38, sectorBase.R, sectorBase.G, sectorBase.B));
+        var sectorEdgePen = new Pen(new SolidColorBrush(Color.FromArgb(165, sectorBase.R, sectorBase.G, sectorBase.B)), 1.4);
+        var centerPen = new Pen(new SolidColorBrush(Color.FromArgb(220, sectorBase.R, sectorBase.G, sectorBase.B)), 2.0, DashStyle.Dash);
+
+        int steps = Math.Max(8, (int)Math.Ceiling((tol * 2.0) / 3.0));
+        double startDeg = target - tol;
+        double endDeg = target + tol;
+
+        var geo = new StreamGeometry();
+        using (var gctx = geo.Open())
+        {
+            for (int i = 0; i <= steps; i++)
+            {
+                double aDeg = startDeg + (endDeg - startDeg) * i / steps;
+                double rad = (aDeg - 90.0) * Math.PI / 180.0;
+                Point pt = new(center.X + Math.Cos(rad) * outerRadius, center.Y + Math.Sin(rad) * outerRadius);
+                if (i == 0)
+                    gctx.BeginFigure(pt, true);
+                else
+                    gctx.LineTo(pt);
+            }
+            for (int i = steps; i >= 0; i--)
+            {
+                double aDeg = startDeg + (endDeg - startDeg) * i / steps;
+                double rad = (aDeg - 90.0) * Math.PI / 180.0;
+                Point pt = new(center.X + Math.Cos(rad) * innerRadius, center.Y + Math.Sin(rad) * innerRadius);
+                gctx.LineTo(pt);
+            }
+            gctx.EndFigure(true);
+        }
+
+        context.DrawGeometry(sectorFill, sectorEdgePen, geo);
+
+        double tgtRad = (target - 90.0) * Math.PI / 180.0;
+        Point tgtIn = new(center.X + Math.Cos(tgtRad) * innerRadius, center.Y + Math.Sin(tgtRad) * innerRadius);
+        Point tgtOut = new(center.X + Math.Cos(tgtRad) * outerRadius, center.Y + Math.Sin(tgtRad) * outerRadius);
+        context.DrawLine(centerPen, tgtIn, tgtOut);
+        context.DrawEllipse(new SolidColorBrush(sectorBase), null, tgtOut, 3.5, 3.5);
+    }
+
+    private static void DrawCornerBadge(DrawingContext context, string text, Color bgColor, double x, double y, Typeface typeface)
+    {
+        var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 9.0, Brushes.White);
+        var rect = new Rect(x, y, ft.Width + 10, ft.Height + 2);
+        context.FillRectangle(new SolidColorBrush(bgColor), rect, 3.0f);
+        context.DrawText(ft, new Point(x + 5, y + 1));
     }
 
     private static Color ResolveChannelAccentColor(DspToolfaceChannel channel, bool dark) => channel switch

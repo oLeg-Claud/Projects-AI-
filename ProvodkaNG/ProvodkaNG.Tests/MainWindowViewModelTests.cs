@@ -1485,4 +1485,121 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(new ToolfaceHistoryPoint(135.0, DspToolfaceChannel.Magnetic), vm.ToolfaceHistory[1]);
         Assert.Equal(new ToolfaceHistoryPoint(225.0, DspToolfaceChannel.Static), vm.ToolfaceHistory[2]);
     }
+
+    [Fact]
+    public void ToolfaceSettings_PersistAcrossSessions()
+    {
+        string tempPath = Path.Combine(Path.GetTempPath(), $"provodka_tf_{Guid.NewGuid():N}.json");
+        try
+        {
+            using (var vm1 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath))
+            {
+                Assert.Equal(ToolfaceChannelFilter.Auto, vm1.ToolfaceChannelFilter);
+                Assert.Equal(ToolfaceAngleFormat.Range0To360, vm1.ToolfaceAngleFormat);
+                Assert.Equal(6, vm1.ToolfaceHistoryLength);
+                Assert.False(vm1.ToolfaceHistoryMatchChannel);
+                Assert.Equal(0.0, vm1.ToolfaceOffsetDeg, precision: 3);
+                Assert.False(vm1.ToolfaceTargetEnabled);
+                Assert.Equal(15.0, vm1.ToolfaceToleranceDeg, precision: 3);
+                Assert.True(vm1.ToolfaceShowCrosshairs);
+                Assert.True(vm1.ToolfaceShowMetrics);
+                Assert.False(vm1.ToolfaceIgnoreLowRel);
+
+                vm1.SetToolfaceChannelFilter(ToolfaceChannelFilter.MagneticOnly);
+                vm1.SetToolfaceAngleFormat(ToolfaceAngleFormat.SignedLeftRight);
+                vm1.SetToolfaceHistoryLength(12);
+                vm1.ToolfaceHistoryMatchChannel = true;
+                vm1.SetToolfaceOffsetDeg(-15.0);
+                vm1.SetToolfaceTargetDeg(135.0, enableTarget: true);
+                vm1.SetToolfaceToleranceDeg(10.0);
+                vm1.ToolfaceShowCrosshairs = false;
+                vm1.ToolfaceShowMetrics = false;
+                vm1.ToolfaceIgnoreLowRel = true;
+            }
+
+            using var vm2 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                uiDispatcher: a => a(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                autoStart: false,
+                stateFilePath: tempPath);
+
+            Assert.Equal(ToolfaceChannelFilter.MagneticOnly, vm2.ToolfaceChannelFilter);
+            Assert.Equal(ToolfaceAngleFormat.SignedLeftRight, vm2.ToolfaceAngleFormat);
+            Assert.Equal(12, vm2.ToolfaceHistoryLength);
+            Assert.True(vm2.ToolfaceHistoryMatchChannel);
+            Assert.Equal(-15.0, vm2.ToolfaceOffsetDeg, precision: 3);
+            Assert.True(vm2.ToolfaceTargetEnabled);
+            Assert.Equal(135.0, vm2.ToolfaceTargetDeg, precision: 3);
+            Assert.Equal(10.0, vm2.ToolfaceToleranceDeg, precision: 3);
+            Assert.False(vm2.ToolfaceShowCrosshairs);
+            Assert.False(vm2.ToolfaceShowMetrics);
+            Assert.True(vm2.ToolfaceIgnoreLowRel);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    [Fact]
+    public async Task ToolfaceSettings_FilterChannel_IgnoreLowRel_SnapTarget_AndFreezeWorkCorrectly()
+    {
+        var fake = new FakeDspEngine();
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => fake,
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM4", true, 206, DspStatusCode.Ok),
+            autoStart: true);
+
+        for (int i = 0; i < 40 && !vm.IsConnected; i++)
+            await Task.Delay(25);
+
+        Assert.True(vm.IsConnected);
+        vm.DcpThreshold = 60;
+        vm.ToolfaceIgnoreLowRel = true;
+        vm.SetToolfaceChannelFilter(ToolfaceChannelFilter.GravityOnly);
+
+        // Magnetic reading ignored by GravityOnly filter (though cached)
+        fake.EmitToolface(new ToolfaceReading(1000, DspToolfaceChannel.Magnetic, 0, 210.0, 90, 0.2));
+        Assert.False(vm.IsToolfaceAngleValid);
+
+        // Low-reliability GTF ignored when ToolfaceIgnoreLowRel is enabled
+        fake.EmitToolface(new ToolfaceReading(2000, DspToolfaceChannel.Gravity, 1, 30.0, 40, 0.2));
+        Assert.False(vm.IsToolfaceAngleValid);
+
+        // Reliable GTF accepted
+        fake.EmitToolface(new ToolfaceReading(3000, DspToolfaceChannel.Gravity, 2, 100.0, 85, 0.2));
+        Assert.True(vm.IsToolfaceAngleValid);
+        Assert.Equal(100.0, vm.ToolfaceAngleDeg, precision: 3);
+        Assert.Single(vm.ToolfaceHistory);
+
+        // Offset + snap current angle as target (100 + 15 = 115°)
+        vm.SetToolfaceOffsetDeg(15.0);
+        vm.SetCurrentToolfaceAsTargetCommand.Execute(null);
+        Assert.True(vm.ToolfaceTargetEnabled);
+        Assert.Equal(115.0, vm.ToolfaceTargetDeg, precision: 1);
+
+        // Switching channel filter to MagneticOnly immediately displays cached MTF reading (210°)
+        vm.SetToolfaceChannelFilter(ToolfaceChannelFilter.MagneticOnly);
+        Assert.Equal(DspToolfaceChannel.Magnetic, vm.ToolfaceChannel);
+        Assert.Equal(210.0, vm.ToolfaceAngleDeg, precision: 3);
+
+        // Freeze prevents new updates from moving the needle; unfreeze catches up to cached reading
+        vm.ToolfaceIsFrozen = true;
+        fake.EmitToolface(new ToolfaceReading(4000, DspToolfaceChannel.Magnetic, 3, 250.0, 92, 0.2));
+        Assert.Equal(210.0, vm.ToolfaceAngleDeg, precision: 3);
+
+        vm.ToolfaceIsFrozen = false;
+        Assert.Equal(250.0, vm.ToolfaceAngleDeg, precision: 3);
+
+        // Clear history empties trail cleanly
+        vm.ClearToolfaceHistoryCommand.Execute(null);
+        Assert.Empty(vm.ToolfaceHistory);
+    }
 }

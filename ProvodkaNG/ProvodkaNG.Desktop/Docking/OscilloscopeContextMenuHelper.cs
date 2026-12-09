@@ -11,7 +11,7 @@ using ProvodkaNG.Desktop.ViewModels;
 namespace ProvodkaNG.Desktop.Docking;
 
 /// <summary>
-/// Dynamically injects panel-specific settings (Oscilloscope and Spectrum/Spectrogram)
+/// Dynamically injects panel-specific settings (Oscilloscope, Spectrum/Spectrogram, and Toolface)
 /// into the Non-Client (NC) chrome menu (<see cref="ToolChromeControl.ToolFlyout"/>) and
 /// tab context menu (<see cref="ToolTabStripItem.TabContextMenu"/>) whenever the user
 /// right-clicks or opens the header menu of the corresponding tool window (both docked and floating).
@@ -92,6 +92,7 @@ public static class OscilloscopeContextMenuHelper
         {
             OscilloscopeDocument => BuildOscilloscopeMenuItems(vm),
             SpectrumDocument => BuildSpectrumMenuItems(vm),
+            ToolfaceTool => BuildToolfaceMenuItems(vm),
             _ => null
         };
 
@@ -379,6 +380,172 @@ public static class OscilloscopeContextMenuHelper
 
         var clearItem = new MenuItem { Header = "Очистить спектрограмму и пики", Tag = PanelMenuTag };
         clearItem.Click += (_, _) => vm.ClearSpectrumCommand.Execute(null);
+        list.Add(clearItem);
+
+        return list;
+    }
+
+    private static IReadOnlyList<Control> BuildToolfaceMenuItems(MainWindowViewModel vm)
+    {
+        var list = new List<Control>
+        {
+            new Separator { Tag = PanelMenuTag }
+        };
+
+        // 1. Канал отклонителя
+        var channelMenu = new MenuItem { Header = "Канал отклонителя", Tag = PanelMenuTag };
+        channelMenu.Items.Add(CreateRadioItem(
+            "Авто (GTF / MTF / OTKu)",
+            "TfChannelNc",
+            vm.ToolfaceChannelFilter == ToolfaceChannelFilter.Auto,
+            () => vm.SetToolfaceChannelFilter(ToolfaceChannelFilter.Auto)));
+        channelMenu.Items.Add(CreateRadioItem(
+            "Только GTF (гравитационный)",
+            "TfChannelNc",
+            vm.ToolfaceChannelFilter == ToolfaceChannelFilter.GravityOnly,
+            () => vm.SetToolfaceChannelFilter(ToolfaceChannelFilter.GravityOnly)));
+        channelMenu.Items.Add(CreateRadioItem(
+            "Только MTF (магнитный)",
+            "TfChannelNc",
+            vm.ToolfaceChannelFilter == ToolfaceChannelFilter.MagneticOnly,
+            () => vm.SetToolfaceChannelFilter(ToolfaceChannelFilter.MagneticOnly)));
+        channelMenu.Items.Add(CreateRadioItem(
+            "Только OTKu (статический)",
+            "TfChannelNc",
+            vm.ToolfaceChannelFilter == ToolfaceChannelFilter.StaticOnly,
+            () => vm.SetToolfaceChannelFilter(ToolfaceChannelFilter.StaticOnly)));
+        list.Add(channelMenu);
+
+        // 2. Шкала угла
+        var formatMenu = new MenuItem { Header = "Шкала угла", Tag = PanelMenuTag };
+        formatMenu.Items.Add(CreateRadioItem(
+            "0° … 360° (круговая)",
+            "TfAngleFmtNc",
+            vm.ToolfaceAngleFormat == ToolfaceAngleFormat.Range0To360,
+            () => vm.SetToolfaceAngleFormat(ToolfaceAngleFormat.Range0To360)));
+        formatMenu.Items.Add(CreateRadioItem(
+            "−180° … +180° (Л / П)",
+            "TfAngleFmtNc",
+            vm.ToolfaceAngleFormat == ToolfaceAngleFormat.SignedLeftRight,
+            () => vm.SetToolfaceAngleFormat(ToolfaceAngleFormat.SignedLeftRight)));
+        list.Add(formatMenu);
+
+        // 3. История (шлейф точек)
+        var historyMenu = new MenuItem { Header = "История (шлейф точек)", Tag = PanelMenuTag };
+        historyMenu.Items.Add(CreateRadioItem(
+            "Откл. (без точек)",
+            "TfHistoryLenNc",
+            vm.ToolfaceHistoryLength == 0,
+            () => vm.SetToolfaceHistoryLength(0)));
+        int[] lengths = [6, 12, 24];
+        foreach (int len in lengths)
+        {
+            int targetLen = len;
+            historyMenu.Items.Add(CreateRadioItem(
+                $"{targetLen} точек",
+                "TfHistoryLenNc",
+                vm.ToolfaceHistoryLength == targetLen,
+                () => vm.SetToolfaceHistoryLength(targetLen)));
+        }
+        historyMenu.Items.Add(new Separator());
+        historyMenu.Items.Add(CreateCheckItem(
+            "Только точки текущего канала",
+            vm.ToolfaceHistoryMatchChannel,
+            v => vm.ToolfaceHistoryMatchChannel = v));
+        list.Add(historyMenu);
+
+        // 4. Смещение угла (поправка КНБК)
+        var offsetMenu = new MenuItem { Header = "Смещение угла (поправка)", Tag = PanelMenuTag };
+        offsetMenu.Items.Add(CreateRadioItem(
+            "0° (без смещения)",
+            "TfOffsetNc",
+            Math.Abs(vm.ToolfaceOffsetDeg) < 0.05,
+            () => vm.SetToolfaceOffsetDeg(0.0)));
+        offsetMenu.Items.Add(new Separator());
+        double[] offsets = [5.0, 15.0, 45.0, 90.0, 180.0, -90.0, -45.0, -15.0, -5.0];
+        foreach (double off in offsets)
+        {
+            double val = off;
+            string lbl = val == 180.0 ? "180°" : (val > 0 ? $"+{val:0}°" : $"{val:0}°");
+            offsetMenu.Items.Add(CreateRadioItem(
+                lbl,
+                "TfOffsetNc",
+                Math.Abs(vm.ToolfaceOffsetDeg - val) < 0.05,
+                () => vm.SetToolfaceOffsetDeg(val)));
+        }
+        list.Add(offsetMenu);
+
+        // 5. Целевой сектор
+        var targetMenu = new MenuItem { Header = "Целевой сектор", Tag = PanelMenuTag };
+        targetMenu.Items.Add(CreateCheckItem(
+            "Показать целевой сектор",
+            vm.ToolfaceTargetEnabled,
+            v => vm.ToolfaceTargetEnabled = v));
+
+        var snapTargetItem = new MenuItem
+        {
+            Header = "Задать текущий угол как целевой",
+            IsEnabled = vm.IsToolfaceAngleValid
+        };
+        snapTargetItem.Click += (_, _) => vm.SetCurrentToolfaceAsTargetCommand.Execute(null);
+        targetMenu.Items.Add(snapTargetItem);
+
+        var targetAngleSub = new MenuItem { Header = "Целевой угол" };
+        double[] targetAngles = [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0];
+        foreach (double ang in targetAngles)
+        {
+            double targetAng = ang;
+            targetAngleSub.Items.Add(CreateRadioItem(
+                $"{targetAng:0}°",
+                "TfTargetAngNc",
+                Math.Abs(vm.ToolfaceTargetDeg - targetAng) < 0.5,
+                () => vm.SetToolfaceTargetDeg(targetAng, enableTarget: true)));
+        }
+        targetMenu.Items.Add(targetAngleSub);
+
+        var tolSub = new MenuItem { Header = "Допуск сектора" };
+        double[] tolerances = [5.0, 10.0, 15.0, 30.0];
+        foreach (double tol in tolerances)
+        {
+            double targetTol = tol;
+            tolSub.Items.Add(CreateRadioItem(
+                $"±{targetTol:0}°",
+                "TfTargetTolNc",
+                Math.Abs(vm.ToolfaceToleranceDeg - targetTol) < 0.1,
+                () => vm.SetToolfaceToleranceDeg(targetTol)));
+        }
+        targetMenu.Items.Add(tolSub);
+        list.Add(targetMenu);
+
+        // 6. Отображение, фильтрация, пауза, очистка
+        list.Add(new Separator { Tag = PanelMenuTag });
+
+        list.Add(CreateCheckItem(
+            "Сетка и перекрестие",
+            vm.ToolfaceShowCrosshairs,
+            v => vm.ToolfaceShowCrosshairs = v,
+            PanelMenuTag));
+
+        list.Add(CreateCheckItem(
+            "Нижняя панель метрик",
+            vm.ToolfaceShowMetrics,
+            v => vm.ToolfaceShowMetrics = v,
+            PanelMenuTag));
+
+        list.Add(CreateCheckItem(
+            "Игнорировать отсчёты ниже порога ДСП",
+            vm.ToolfaceIgnoreLowRel,
+            v => vm.ToolfaceIgnoreLowRel = v,
+            PanelMenuTag));
+
+        list.Add(CreateCheckItem(
+            "Пауза (стоп-кадр)",
+            vm.ToolfaceIsFrozen,
+            v => vm.ToolfaceIsFrozen = v,
+            PanelMenuTag));
+
+        var clearItem = new MenuItem { Header = "Очистить историю точек", Tag = PanelMenuTag };
+        clearItem.Click += (_, _) => vm.ClearToolfaceHistoryCommand.Execute(null);
         list.Add(clearItem);
 
         return list;

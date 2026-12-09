@@ -61,6 +61,19 @@ public sealed class AppSettingsDto
     public int SpecHistoryRows { get; set; } = 240;
     public bool SpecShowGrid { get; set; } = true;
     public bool SpecPeakHold { get; set; } = false;
+
+    // Toolface (Отклонитель) display preferences
+    public string? ToolfaceChannelFilter { get; set; }
+    public string? ToolfaceAngleFormat { get; set; }
+    public int ToolfaceHistoryLength { get; set; } = 6;
+    public bool ToolfaceHistoryMatchChannel { get; set; } = false;
+    public double ToolfaceOffsetDeg { get; set; } = 0.0;
+    public bool ToolfaceTargetEnabled { get; set; } = false;
+    public double ToolfaceTargetDeg { get; set; } = 0.0;
+    public double ToolfaceToleranceDeg { get; set; } = 15.0;
+    public bool ToolfaceShowCrosshairs { get; set; } = true;
+    public bool ToolfaceShowMetrics { get; set; } = true;
+    public bool ToolfaceIgnoreLowRel { get; set; } = false;
 }
 
 public sealed class DockNodeDto

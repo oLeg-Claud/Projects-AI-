@@ -59,7 +59,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private const int DefaultSignalWindowLength = 1024;
     private const int MaxSignalWindowLength = 4096;
-    private const int MaxToolfaceTrail = 6;
     private const int MaxSyncHistory = 40;
     private const int StreamWatchdogTimeoutMs = 3000;
 
@@ -377,7 +376,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private DspToolfaceChannel _toolfaceChannel = DspToolfaceChannel.Gravity;
     [ObservableProperty] private IReadOnlyList<ToolfaceHistoryPoint> _toolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
     [ObservableProperty] private int _toolfaceUpdatesCount;
+    [ObservableProperty] private ToolfaceChannelFilter _toolfaceChannelFilter = ToolfaceChannelFilter.Auto;
+    [ObservableProperty] private ToolfaceAngleFormat _toolfaceAngleFormat = ToolfaceAngleFormat.Range0To360;
+    [ObservableProperty] private int _toolfaceHistoryLength = ToolfaceSettingsHelper.DefaultHistoryLength;
+    [ObservableProperty] private bool _toolfaceHistoryMatchChannel;
+    [ObservableProperty] private double _toolfaceOffsetDeg;
+    [ObservableProperty] private bool _toolfaceTargetEnabled;
+    [ObservableProperty] private double _toolfaceTargetDeg;
+    [ObservableProperty] private double _toolfaceToleranceDeg = ToolfaceSettingsHelper.DefaultToleranceDeg;
+    [ObservableProperty] private bool _toolfaceShowCrosshairs = true;
+    [ObservableProperty] private bool _toolfaceShowMetrics = true;
+    [ObservableProperty] private bool _toolfaceIgnoreLowRel;
+    [ObservableProperty] private bool _toolfaceIsFrozen;
     private bool _hadValidToolfaceInCurrentFrame;
+    private readonly Dictionary<DspToolfaceChannel, ToolfaceReading> _lastValidToolfaceByChannel = new();
+    private ToolfaceReading? _lastValidToolfaceAny;
 
     // --- Oscilloscope, Spectrum & Correlation State ---
     [ObservableProperty] private double[]? _oscRawSamples;
@@ -1260,6 +1273,142 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsSpecHistory480));
     }
 
+    partial void OnToolfaceHistoryMatchChannelChanged(bool value) => SaveSettingsIfReady();
+    partial void OnToolfaceTargetEnabledChanged(bool value) => SaveSettingsIfReady();
+    partial void OnToolfaceShowCrosshairsChanged(bool value) => SaveSettingsIfReady();
+    partial void OnToolfaceShowMetricsChanged(bool value) => SaveSettingsIfReady();
+    partial void OnToolfaceIgnoreLowRelChanged(bool value) => SaveSettingsIfReady();
+
+    partial void OnToolfaceIsFrozenChanged(bool value)
+    {
+        if (!value)
+        {
+            ApplyCachedToolfaceForCurrentFilter(clearIfMissing: false);
+        }
+    }
+
+    public void SetToolfaceChannelFilter(ToolfaceChannelFilter filter)
+    {
+        if (ToolfaceChannelFilter == filter)
+            return;
+
+        ToolfaceChannelFilter = filter;
+        if (!ToolfaceIsFrozen)
+        {
+            ApplyCachedToolfaceForCurrentFilter(clearIfMissing: true);
+        }
+        SaveSettingsIfReady();
+    }
+
+    public void SetToolfaceAngleFormat(ToolfaceAngleFormat format)
+    {
+        if (ToolfaceAngleFormat == format)
+            return;
+
+        ToolfaceAngleFormat = format;
+        SaveSettingsIfReady();
+    }
+
+    public void SetToolfaceHistoryLength(int count)
+    {
+        int normalized = ToolfaceSettingsHelper.NormalizeHistoryLength(count);
+        if (ToolfaceHistoryLength == normalized)
+            return;
+
+        ToolfaceHistoryLength = normalized;
+        if (normalized == 0)
+        {
+            ToolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
+        }
+        else if (ToolfaceHistory.Count > normalized)
+        {
+            var trimmed = new List<ToolfaceHistoryPoint>(normalized);
+            int start = ToolfaceHistory.Count - normalized;
+            for (int i = start; i < ToolfaceHistory.Count; i++)
+                trimmed.Add(ToolfaceHistory[i]);
+            ToolfaceHistory = trimmed;
+        }
+        SaveSettingsIfReady();
+    }
+
+    public void SetToolfaceOffsetDeg(double offsetDeg)
+    {
+        double normalized = ToolfaceSettingsHelper.NormalizeOffsetDeg(offsetDeg);
+        if (Math.Abs(ToolfaceOffsetDeg - normalized) < 1e-6)
+            return;
+
+        ToolfaceOffsetDeg = normalized;
+        SaveSettingsIfReady();
+    }
+
+    public void SetToolfaceTargetDeg(double targetDeg, bool enableTarget = true)
+    {
+        double normalized = ToolfaceSettingsHelper.NormalizeAngle360(targetDeg);
+        ToolfaceTargetDeg = normalized;
+        if (enableTarget)
+            ToolfaceTargetEnabled = true;
+        SaveSettingsIfReady();
+    }
+
+    public void SetToolfaceToleranceDeg(double tolDeg)
+    {
+        double normalized = ToolfaceSettingsHelper.NormalizeToleranceDeg(tolDeg);
+        if (Math.Abs(ToolfaceToleranceDeg - normalized) < 1e-6)
+            return;
+
+        ToolfaceToleranceDeg = normalized;
+        SaveSettingsIfReady();
+    }
+
+    [RelayCommand]
+    private void SetCurrentToolfaceAsTarget()
+    {
+        if (!IsToolfaceAngleValid)
+            return;
+
+        double displayedAngle = ToolfaceSettingsHelper.NormalizeAngle360(ToolfaceAngleDeg + ToolfaceOffsetDeg);
+        ToolfaceTargetDeg = Math.Round(displayedAngle, 1);
+        ToolfaceTargetEnabled = true;
+        SaveSettingsIfReady();
+    }
+
+    [RelayCommand]
+    private void ClearToolfaceHistory()
+    {
+        _dispatchToUi(() => ToolfaceHistory = Array.Empty<ToolfaceHistoryPoint>());
+    }
+
+    private void ApplyCachedToolfaceForCurrentFilter(bool clearIfMissing)
+    {
+        ToolfaceReading? cached = ToolfaceChannelFilter switch
+        {
+            ToolfaceChannelFilter.GravityOnly => _lastValidToolfaceByChannel.GetValueOrDefault(DspToolfaceChannel.Gravity),
+            ToolfaceChannelFilter.MagneticOnly => _lastValidToolfaceByChannel.GetValueOrDefault(DspToolfaceChannel.Magnetic),
+            ToolfaceChannelFilter.StaticOnly => _lastValidToolfaceByChannel.GetValueOrDefault(DspToolfaceChannel.Static),
+            _ => _lastValidToolfaceAny
+        };
+
+        if (cached is not null)
+        {
+            IsToolfaceAngleValid = true;
+            ToolfaceAngleDeg = cached.AngleDeg;
+            ToolfaceReliabilityPct = cached.ReliabilityPct;
+            ToolfaceChannel = cached.Channel;
+            _toolfaceMinRel = cached.ReliabilityPct;
+            OnPropertyChanged(nameof(IsToolfaceLowReliability));
+        }
+        else if (clearIfMissing && ToolfaceChannelFilter != ToolfaceChannelFilter.Auto)
+        {
+            IsToolfaceAngleValid = false;
+            ToolfaceChannel = ToolfaceChannelFilter switch
+            {
+                ToolfaceChannelFilter.MagneticOnly => DspToolfaceChannel.Magnetic,
+                ToolfaceChannelFilter.StaticOnly => DspToolfaceChannel.Static,
+                _ => DspToolfaceChannel.Gravity
+            };
+        }
+    }
+
     public UsoV2Options BuildUsoV2Options() => new()
     {
         AdaptiveRate = true,
@@ -1466,7 +1615,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 SpecFloorDb = SpecFloorDb,
                 SpecHistoryRows = SpecHistoryRows,
                 SpecShowGrid = SpecShowGrid,
-                SpecPeakHold = SpecPeakHold
+                SpecPeakHold = SpecPeakHold,
+                ToolfaceChannelFilter = ToolfaceSettingsHelper.ToStoredString(ToolfaceChannelFilter),
+                ToolfaceAngleFormat = ToolfaceSettingsHelper.ToStoredString(ToolfaceAngleFormat),
+                ToolfaceHistoryLength = ToolfaceHistoryLength,
+                ToolfaceHistoryMatchChannel = ToolfaceHistoryMatchChannel,
+                ToolfaceOffsetDeg = ToolfaceOffsetDeg,
+                ToolfaceTargetEnabled = ToolfaceTargetEnabled,
+                ToolfaceTargetDeg = ToolfaceTargetDeg,
+                ToolfaceToleranceDeg = ToolfaceToleranceDeg,
+                ToolfaceShowCrosshairs = ToolfaceShowCrosshairs,
+                ToolfaceShowMetrics = ToolfaceShowMetrics,
+                ToolfaceIgnoreLowRel = ToolfaceIgnoreLowRel
             },
             DockLayout = _dockFactory.CaptureLayout(Layout)
         };
@@ -1570,6 +1730,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         SpecShowGrid = s.SpecShowGrid;
         SpecPeakHold = s.SpecPeakHold;
         NotifySpectrumSelectionFlags();
+
+        ToolfaceChannelFilter = ToolfaceSettingsHelper.ParseChannelFilter(s.ToolfaceChannelFilter);
+        ToolfaceAngleFormat = ToolfaceSettingsHelper.ParseAngleFormat(s.ToolfaceAngleFormat);
+        ToolfaceHistoryLength = ToolfaceSettingsHelper.NormalizeHistoryLength(s.ToolfaceHistoryLength);
+        ToolfaceHistoryMatchChannel = s.ToolfaceHistoryMatchChannel;
+        ToolfaceOffsetDeg = ToolfaceSettingsHelper.NormalizeOffsetDeg(s.ToolfaceOffsetDeg);
+        ToolfaceTargetEnabled = s.ToolfaceTargetEnabled;
+        ToolfaceTargetDeg = ToolfaceSettingsHelper.NormalizeAngle360(s.ToolfaceTargetDeg);
+        ToolfaceToleranceDeg = ToolfaceSettingsHelper.NormalizeToleranceDeg(s.ToolfaceToleranceDeg);
+        ToolfaceShowCrosshairs = s.ToolfaceShowCrosshairs;
+        ToolfaceShowMetrics = s.ToolfaceShowMetrics;
+        ToolfaceIgnoreLowRel = s.ToolfaceIgnoreLowRel;
     }
 
     [RelayCommand]
@@ -2578,8 +2750,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ToolfaceUpdatesCount++;
 
             bool validAngle = reading.AngleDeg >= 0.0 && reading.AngleDeg <= 360.0;
+            bool lowRelBlocked = ToolfaceIgnoreLowRel && reading.ReliabilityPct < DcpThreshold;
+            if (validAngle && !lowRelBlocked)
+            {
+                _lastValidToolfaceByChannel[reading.Channel] = reading;
+                _lastValidToolfaceAny = reading;
+            }
+
+            if (ToolfaceIsFrozen)
+                return;
+
+            if (!ToolfaceSettingsHelper.MatchesChannelFilter(reading.Channel, ToolfaceChannelFilter))
+                return;
+
             if (validAngle)
             {
+                if (lowRelBlocked)
+                    return;
+
                 _hadValidToolfaceInCurrentFrame = true;
                 IsToolfaceAngleValid = true;
                 ToolfaceAngleDeg = reading.AngleDeg;
@@ -2588,13 +2776,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 _toolfaceMinRel = reading.ReliabilityPct;
                 OnPropertyChanged(nameof(IsToolfaceLowReliability));
 
-                var trail = new List<ToolfaceHistoryPoint>(ToolfaceHistory)
+                int maxTrail = ToolfaceSettingsHelper.NormalizeHistoryLength(ToolfaceHistoryLength);
+                if (maxTrail > 0)
                 {
-                    new(reading.AngleDeg, reading.Channel)
-                };
-                while (trail.Count > MaxToolfaceTrail)
-                    trail.RemoveAt(0);
-                ToolfaceHistory = trail;
+                    var trail = new List<ToolfaceHistoryPoint>(ToolfaceHistory)
+                    {
+                        new(reading.AngleDeg, reading.Channel)
+                    };
+                    while (trail.Count > maxTrail)
+                        trail.RemoveAt(0);
+                    ToolfaceHistory = trail;
+                }
+                else if (ToolfaceHistory.Count > 0)
+                {
+                    ToolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
+                }
             }
             else if (!IsToolfaceAngleValid)
             {
@@ -2674,7 +2870,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             TorqueNdm = frame.TorqueNdm;
             PressNdm = frame.PressNdm;
 
-            if (!_hadValidToolfaceInCurrentFrame)
+            if (!_hadValidToolfaceInCurrentFrame && !ToolfaceIsFrozen && !ToolfaceIgnoreLowRel)
             {
                 IsToolfaceAngleValid = false;
             }
@@ -2835,6 +3031,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void ClearTelemetryReliabilityState()
     {
         _hadValidToolfaceInCurrentFrame = false;
+        _lastValidToolfaceByChannel.Clear();
+        _lastValidToolfaceAny = null;
         IsToolfaceAngleValid = false;
         ToolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
         _toolfaceMinRel = null;
