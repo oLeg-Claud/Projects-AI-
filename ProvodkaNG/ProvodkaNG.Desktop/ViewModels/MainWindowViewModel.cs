@@ -100,6 +100,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private IDspEngineClient? _engine;
     private Task? _supervisorTask;
     private DispatcherTimer? _uiPlotTimer;
+    private bool _suppressSaveDuringShutdown;
     private bool _disposed;
 
     public event EventHandler<AppThemeMode>? ThemeModeChanged;
@@ -805,7 +806,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ApplySavedSettings(saved?.Settings);
             SavedWindowPlacement = saved?.Window;
 
-            IRootDock? restored = _dockFactory.RestoreLayout(saved?.DockLayout);
+            IRootDock? restored = _dockFactory.RestoreLayout(saved?.DockLayout, saved?.FloatingWindows);
             if (restored is not null)
             {
                 _dockFactory.InitLayout(restored);
@@ -1529,12 +1530,36 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public DockNodeDto? CaptureCurrentDockLayout()
         => _dockFactory.CaptureLayout(Layout);
 
-    public void RebuildDockLayout(DockNodeDto? snapshot)
+    public List<DockFloatingWindowDto>? CaptureCurrentFloatingWindows()
+        => _dockFactory.CaptureFloatingWindows(Layout);
+
+    public void RebuildDockLayout(
+        DockNodeDto? snapshot,
+        IReadOnlyList<DockFloatingWindowDto>? floatingSnapshot = null)
     {
-        IRootDock? restored = snapshot is not null ? _dockFactory.RestoreLayout(snapshot) : null;
+        IRootDock? restored = snapshot is not null
+            ? _dockFactory.RestoreLayout(snapshot, floatingSnapshot)
+            : null;
         IRootDock layout = restored ?? _dockFactory.CreateLayout();
         _dockFactory.InitLayout(layout);
         Layout = layout;
+    }
+
+    public void PresentRestoredFloatingWindows(
+        Func<double, double, double, double, (double X, double Y, double Width, double Height)>? clampBounds = null)
+    {
+        _dockFactory.PresentFloatingWindows(Layout, clampBounds);
+    }
+
+    public void SaveWorkspaceStateOnClosing(WindowPlacementDto? windowPlacement = null)
+    {
+        SaveWorkspaceState(windowPlacement);
+        _suppressSaveDuringShutdown = true;
+    }
+
+    public void CloseAllFloatingWindowsForShutdown()
+    {
+        _dockFactory.CloseAllFloatingWindows(Layout);
     }
 
     [RelayCommand]
@@ -1596,6 +1621,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ResetDockLayout()
     {
+        _dockFactory.CloseAllFloatingWindows(Layout);
         IRootDock layout = _dockFactory.CreateLayout();
         _dockFactory.InitLayout(layout);
         Layout = layout;
@@ -1673,7 +1699,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 ToolfaceShowMetrics = ToolfaceShowMetrics,
                 ToolfaceIgnoreLowRel = ToolfaceIgnoreLowRel
             },
-            DockLayout = _dockFactory.CaptureLayout(Layout)
+            DockLayout = _dockFactory.CaptureLayout(Layout),
+            FloatingWindows = _dockFactory.CaptureFloatingWindows(Layout)
         };
 
         WorkspaceStateStore.Save(dto, _stateFilePath);
@@ -1681,7 +1708,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void SaveSettingsIfReady()
     {
-        if (!_isLoadingState && !_suppressLiveV2Apply && !_disposed)
+        if (!_isLoadingState && !_suppressLiveV2Apply && !_suppressSaveDuringShutdown && !_disposed)
             SaveWorkspaceState();
     }
 
@@ -3504,7 +3531,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         _disposed = true;
 
-        SaveWorkspaceState();
+        if (!_suppressSaveDuringShutdown)
+        {
+            SaveWorkspaceState();
+        }
 
         _uiPlotTimer?.Stop();
         _supervisorCts.Cancel();

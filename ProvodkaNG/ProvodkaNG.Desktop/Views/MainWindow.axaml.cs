@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using ProvodkaNG.Desktop.Docking;
 using ProvodkaNG.Desktop.Services;
 using ProvodkaNG.Desktop.ViewModels;
@@ -47,13 +48,24 @@ public partial class MainWindow : Window
 
     private void OnWindowOpened(object? sender, EventArgs e)
     {
-        if (DataContext is MainWindowViewModel vm && vm.SavedWindowPlacement is { } saved)
+        if (DataContext is MainWindowViewModel vm)
         {
-            ClampPositionToVisibleScreens(saved);
-            if (saved.IsMaximized)
+            if (vm.SavedWindowPlacement is { } saved)
             {
-                WindowState = WindowState.Maximized;
+                ClampPositionToVisibleScreens(saved);
+                if (saved.IsMaximized)
+                {
+                    WindowState = WindowState.Maximized;
+                }
             }
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (ReferenceEquals(DataContext, vm))
+                {
+                    vm.PresentRestoredFloatingWindows(ClampFloatingWindowToVisibleScreens);
+                }
+            }, DispatcherPriority.Loaded);
         }
 
         UpdateClientChromeLayout();
@@ -144,7 +156,8 @@ public partial class MainWindow : Window
     {
         if (!_suppressSaveOnClose && DataContext is MainWindowViewModel vm)
         {
-            vm.SaveWorkspaceState(CaptureWindowPlacement());
+            vm.SaveWorkspaceStateOnClosing(CaptureWindowPlacement());
+            vm.CloseAllFloatingWindowsForShutdown();
         }
         base.OnClosing(e);
     }
@@ -203,6 +216,49 @@ public partial class MainWindow : Window
             Position = safePt;
             _lastNormalPosition = safePt;
         }
+    }
+
+    private (double X, double Y, double Width, double Height) ClampFloatingWindowToVisibleScreens(
+        double x,
+        double y,
+        double width,
+        double height)
+    {
+        double safeW = double.IsFinite(width) && width >= 180.0 ? width : 420.0;
+        double safeH = double.IsFinite(height) && height >= 140.0 ? height : 360.0;
+        double safeX = double.IsFinite(x) ? x : 120.0;
+        double safeY = double.IsFinite(y) ? y : 120.0;
+
+        IReadOnlyList<Screen> screens = Screens.All;
+        if (screens.Count == 0)
+            return (safeX, safeY, safeW, safeH);
+
+        bool visibleOnAny = false;
+        foreach (Screen scr in screens)
+        {
+            PixelRect area = scr.WorkingArea;
+            if (safeX >= area.X - 60 && safeX < area.Right - 80 &&
+                safeY >= area.Y - 20 && safeY < area.Bottom - 60)
+            {
+                visibleOnAny = true;
+                break;
+            }
+        }
+
+        if (visibleOnAny)
+            return (safeX, safeY, safeW, safeH);
+
+        Screen primary = Screens.Primary ?? screens[0];
+        PixelRect primaryArea = primary.WorkingArea;
+        double scale = primary.Scaling > 0.1 ? primary.Scaling : 1.0;
+        double maxW = Math.Max(220.0, primaryArea.Width / scale - 40.0);
+        double maxH = Math.Max(180.0, primaryArea.Height / scale - 40.0);
+        safeW = Math.Min(safeW, maxW);
+        safeH = Math.Min(safeH, maxH);
+
+        int clampedX = primaryArea.X + Math.Max(20, (primaryArea.Width - (int)Math.Round(safeW * scale)) / 2);
+        int clampedY = primaryArea.Y + Math.Max(20, (primaryArea.Height - (int)Math.Round(safeH * scale)) / 2);
+        return (clampedX, clampedY, safeW, safeH);
     }
 
     private WindowPlacementDto CaptureWindowPlacement()

@@ -115,9 +115,10 @@ public partial class App : Application
         {
             MainWindowViewModel vm = _mainViewModel;
 
-            // Preserve current window geometry, settings, and Dock splits before detaching old windows.
+            // Preserve current window geometry, settings, Dock splits, and floating windows before detaching old windows.
             WindowPlacementDto? placement = vm.CaptureWindowPlacement?.Invoke();
             DockNodeDto? dockSnapshot = vm.CaptureCurrentDockLayout();
+            List<DockFloatingWindowDto>? floatingSnapshot = vm.CaptureCurrentFloatingWindows();
             vm.SaveWorkspaceState(placement);
 
             // Prevent application exit while old MainWindow closes before new MainWindow is shown.
@@ -156,9 +157,10 @@ public partial class App : Application
             ThemeVariant variant = AppThemeResolver.ToThemeVariant(vm.ThemeMode);
             RequestedThemeVariant = variant;
 
-            // Rebuild a clean IRootDock tree with the saved splits/tabs so the new DockControl
+            // Rebuild a clean IRootDock tree with the saved splits/tabs/floating windows so the new DockControl
             // never reuses visual elements from the old theme.
-            vm.RebuildDockLayout(dockSnapshot);
+            vm.RebuildDockLayout(dockSnapshot, floatingSnapshot);
+            vm.SaveWorkspaceState(placement);
 
             var newMainWindow = new MainWindow
             {

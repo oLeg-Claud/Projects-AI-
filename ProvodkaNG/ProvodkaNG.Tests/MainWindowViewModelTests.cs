@@ -2259,4 +2259,171 @@ public sealed class MainWindowViewModelTests
             Assert.True(topH + gap + botH <= h + 1e-6, $"topH({topH})+gap({gap})+botH({botH}) overflowed h={h}");
         }
     }
+
+    [Fact]
+    public void FloatingWindow_PersistsAcrossRestart_KeepsMenuChecked_AndDocksBackToExactLastSlot()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            uiDispatcher: a => a(),
+            autoStart: false);
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        // Locate SpectrumDoc in AnalyticsSplitDock -> SpectrumDock
+        var mainSplit = root.VisibleDockables!.OfType<IProportionalDock>().Single();
+        var centerDock = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
+        var analyticsSplit = centerDock.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
+        var specDock = analyticsSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "SpectrumDock");
+        IDockable specPanel = specDock.VisibleDockables!.Single(d => d.Id == "SpectrumDoc");
+
+        // Float SpectrumDoc into a floating window with custom bounds
+        factory.SplitToWindow(specDock, specPanel, 240, 180, 640, 420, null);
+        Assert.True(factory.IsFloatingInWindow(specPanel));
+        Assert.True(factory.IsPanelOpen("SpectrumDoc"));
+        Assert.NotNull(root.Windows);
+        IDockWindow floatedWin = Assert.Single(root.Windows!);
+        floatedWin.X = 310;
+        floatedWin.Y = 220;
+        floatedWin.Width = 680;
+        floatedWin.Height = 460;
+        floatedWin.Topmost = true;
+
+        // Capture full workspace state (DockLayout + FloatingWindows) and round-trip through JSON
+        DockNodeDto? savedLayout = factory.CaptureLayout(root);
+        List<DockFloatingWindowDto>? savedFloating = factory.CaptureFloatingWindows(root);
+        Assert.NotNull(savedLayout);
+        Assert.NotNull(savedFloating);
+        Assert.Single(savedFloating!);
+        Assert.NotNull(savedLayout!.LastDockedAnchors);
+        Assert.True(savedLayout.LastDockedAnchors!.ContainsKey("SpectrumDoc"));
+        Assert.DoesNotContain("SpectrumDoc", savedLayout.ClosedPanelIds ?? []);
+
+        string statePath = Path.Combine(Path.GetTempPath(), $"provodka_float_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            WorkspaceStateStore.Save(new WorkspaceStateDto
+            {
+                Version = 1,
+                DockLayout = savedLayout,
+                FloatingWindows = savedFloating
+            }, statePath);
+
+            WorkspaceStateDto? reloadedDto = WorkspaceStateStore.Load(statePath);
+            Assert.NotNull(reloadedDto);
+            Assert.NotNull(reloadedDto!.FloatingWindows);
+            Assert.Single(reloadedDto.FloatingWindows!);
+            Assert.Equal(310, reloadedDto.FloatingWindows![0].X);
+            Assert.Equal(220, reloadedDto.FloatingWindows[0].Y);
+            Assert.Equal(680, reloadedDto.FloatingWindows[0].Width);
+            Assert.Equal(460, reloadedDto.FloatingWindows[0].Height);
+            Assert.True(reloadedDto.FloatingWindows[0].Topmost);
+
+            // Restore into a brand new factory simulating app restart
+            var factory2 = new ProvodkaDockFactory(vm);
+            IRootDock? restoredRoot = factory2.RestoreLayout(reloadedDto.DockLayout, reloadedDto.FloatingWindows);
+            Assert.NotNull(restoredRoot);
+            factory2.InitLayout(restoredRoot!);
+
+            Assert.True(factory2.IsPanelOpen("SpectrumDoc"));
+            Assert.NotNull(restoredRoot!.Windows);
+            IDockWindow restoredWin = Assert.Single(restoredRoot.Windows!);
+            Assert.Equal(310, restoredWin.X);
+            Assert.Equal(220, restoredWin.Y);
+            Assert.Equal(680, restoredWin.Width);
+            Assert.Equal(460, restoredWin.Height);
+            Assert.True(restoredWin.Topmost);
+
+            IDockable restoredSpecPanel = FindDockableById(restoredWin.Layout!, "SpectrumDoc")!;
+            Assert.NotNull(restoredSpecPanel);
+            Assert.True(factory2.IsFloatingInWindow(restoredSpecPanel));
+            Assert.NotNull(restoredSpecPanel.OriginalOwner); // Enables built-in "Dock" action
+
+            // Click "Dock" (PinDockable) after app restart -> must dock back to AnalyticsSplitDock slot 0!
+            factory2.PinDockable(restoredSpecPanel);
+            Assert.False(factory2.IsFloatingInWindow(restoredSpecPanel));
+            Assert.True(factory2.IsPanelOpen("SpectrumDoc"));
+            Assert.True(restoredRoot.Windows is null || restoredRoot.Windows.Count == 0);
+
+            var mainSplit2 = restoredRoot.VisibleDockables!.OfType<IProportionalDock>().Single();
+            var centerDock2 = mainSplit2.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
+            var analyticsSplit2 = centerDock2.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
+            var analyticsDocks = analyticsSplit2.VisibleDockables!.OfType<IToolDock>().ToList();
+            Assert.Equal("SpectrumDock", analyticsDocks[0].Id);
+            Assert.Contains(analyticsDocks[0].VisibleDockables!, d => d.Id == "SpectrumDoc");
+        }
+        finally
+        {
+            if (File.Exists(statePath))
+                File.Delete(statePath);
+        }
+    }
+
+    [Fact]
+    public void FloatingWindow_ShutdownSequence_DoesNotOverwriteSavedFloatingWindows()
+    {
+        string statePath = Path.Combine(Path.GetTempPath(), $"provodka_float_shutdown_{Guid.NewGuid():N}.json");
+        try
+        {
+            using (var vm1 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                uiDispatcher: a => a(),
+                autoStart: false,
+                stateFilePath: statePath))
+            {
+                IRootDock root1 = vm1.Layout!;
+                var mainSplit = root1.VisibleDockables!.OfType<IProportionalDock>().Single();
+                var leftDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
+                IDockable usoPanel = leftDock.VisibleDockables!.Single(d => d.Id == "UsoControlTool");
+
+                root1.Factory!.SplitToWindow(leftDock, usoPanel, 150, 140, 380, 620, null);
+                Assert.True(vm1.IsUsoControlPanelOpen);
+                Assert.NotNull(root1.Windows);
+                Assert.Single(root1.Windows!);
+
+                // Simulate MainWindow.OnClosing -> save before shutdown -> close floating windows -> Dispose
+                vm1.SaveWorkspaceStateOnClosing();
+                vm1.CloseAllFloatingWindowsForShutdown();
+            }
+
+            // Reopen fresh MainWindowViewModel from the persisted state file
+            using var vm2 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                uiDispatcher: a => a(),
+                autoStart: false,
+                stateFilePath: statePath);
+
+            Assert.True(vm2.IsUsoControlPanelOpen);
+            Assert.NotNull(vm2.Layout?.Windows);
+            IDockWindow restoredWin = Assert.Single(vm2.Layout!.Windows!);
+            Assert.Equal(380, restoredWin.Width);
+            Assert.Equal(620, restoredWin.Height);
+            Assert.NotNull(FindDockableById(restoredWin.Layout!, "UsoControlTool"));
+        }
+        finally
+        {
+            if (File.Exists(statePath))
+                File.Delete(statePath);
+        }
+    }
+
+    private static IDockable? FindDockableById(IDockable root, string id)
+    {
+        if (string.Equals(root.Id, id, StringComparison.Ordinal))
+            return root;
+        if (root is IDock dock && dock.VisibleDockables is not null)
+        {
+            foreach (IDockable child in dock.VisibleDockables)
+            {
+                IDockable? hit = FindDockableById(child, id);
+                if (hit is not null)
+                    return hit;
+            }
+        }
+        return null;
+    }
 }

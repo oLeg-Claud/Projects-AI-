@@ -19,7 +19,7 @@ public sealed class ProvodkaDockFactory : Factory
 {
     private sealed record ProportionalSlotAnchor(
         string ContainerId,
-        IProportionalDock ContainerRef,
+        IProportionalDock? ContainerRef,
         Orientation ContainerOrientation,
         string ChildId,
         double ChildProportion,
@@ -34,7 +34,7 @@ public sealed class ProvodkaDockFactory : Factory
 
     private sealed record LastDockAnchor(
         string ToolDockId,
-        IToolDock ToolDockRef,
+        IToolDock? ToolDockRef,
         Alignment Alignment,
         double Proportion,
         int IndexInToolDock,
@@ -65,7 +65,6 @@ public sealed class ProvodkaDockFactory : Factory
         if (layout is IRootDock root && root.Window is null)
         {
             _mainRootDock = root;
-            _lastDockedAnchors.Clear();
         }
 
         HostWindowLocator = new Dictionary<string, Func<IHostWindow?>>
@@ -99,6 +98,17 @@ public sealed class ProvodkaDockFactory : Factory
 
             if (rootLayout.Window is null)
             {
+                if (rootLayout.Windows is { Count: > 0 })
+                {
+                    foreach (IDockWindow win in rootLayout.Windows)
+                    {
+                        if (win.Layout is not null)
+                        {
+                            RestoreFloatingPanelsOriginalOwners(rootLayout, win.Layout);
+                        }
+                    }
+                }
+
                 foreach (string closedId in _closedPanelIds)
                 {
                     if (_panels.TryGetValue(closedId, out IDockable? closedPanel))
@@ -508,6 +518,11 @@ public sealed class ProvodkaDockFactory : Factory
         // Case C: Fallback if anchor could not be matched (e.g., layout was heavily reorganized).
         if (!restored)
         {
+            restored = RestorePanelToDefaultSlot(dockable);
+        }
+
+        if (!restored)
+        {
             IToolDock? fallbackToolDock = FindFirstInTree<IToolDock>(_mainRootDock);
             if (fallbackToolDock is not null)
             {
@@ -538,6 +553,7 @@ public sealed class ProvodkaDockFactory : Factory
         OnDockableDocked(dockable, DockOperation.Fill);
         SetActiveDockable(dockable);
         SetFocusedDockable(_mainRootDock, dockable);
+        PanelsStateChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }
 
@@ -680,29 +696,229 @@ public sealed class ProvodkaDockFactory : Factory
     /// </summary>
     public DockNodeDto? CaptureLayout(IRootDock? root)
     {
-        if (root?.VisibleDockables is null || root.VisibleDockables.Count == 0)
+        if (root is null)
             return null;
 
-        IDockable? primary = root.ActiveDockable ?? root.VisibleDockables[0];
+        IDockable? primary = root.ActiveDockable ?? root.VisibleDockables?.FirstOrDefault();
         DockNodeDto? dto = primary is not null ? CaptureNode(primary) : null;
-        if (dto is null)
-            return null;
 
-        dto.LeftPinnedIds = CapturePinnedIds(root.LeftPinnedDockables);
-        dto.RightPinnedIds = CapturePinnedIds(root.RightPinnedDockables);
-        dto.TopPinnedIds = CapturePinnedIds(root.TopPinnedDockables);
-        dto.BottomPinnedIds = CapturePinnedIds(root.BottomPinnedDockables);
-        dto.ClosedPanelIds = CaptureClosedPanelIds(root);
-        dto.ClosedPinnedEdges = CaptureClosedPinnedEdges(dto.ClosedPanelIds);
+        List<string>? leftPinnedIds = CapturePinnedIds(root.LeftPinnedDockables);
+        List<string>? rightPinnedIds = CapturePinnedIds(root.RightPinnedDockables);
+        List<string>? topPinnedIds = CapturePinnedIds(root.TopPinnedDockables);
+        List<string>? bottomPinnedIds = CapturePinnedIds(root.BottomPinnedDockables);
+        List<string>? closedPanelIds = CaptureClosedPanelIds(root);
+        bool hasFloating = root.Windows is { Count: > 0 };
+
+        if (dto is null)
+        {
+            bool hasNonMainState = leftPinnedIds is not null ||
+                                   rightPinnedIds is not null ||
+                                   topPinnedIds is not null ||
+                                   bottomPinnedIds is not null ||
+                                   closedPanelIds is not null ||
+                                   hasFloating;
+            if (!hasNonMainState)
+                return null;
+
+            dto = new DockNodeDto
+            {
+                Kind = "Proportional",
+                Id = "MainSplitDock",
+                Orientation = "Horizontal",
+                Children = []
+            };
+        }
+
+        dto.LeftPinnedIds = leftPinnedIds;
+        dto.RightPinnedIds = rightPinnedIds;
+        dto.TopPinnedIds = topPinnedIds;
+        dto.BottomPinnedIds = bottomPinnedIds;
+        dto.ClosedPanelIds = closedPanelIds;
+        dto.ClosedPinnedEdges = CaptureClosedPinnedEdges(closedPanelIds);
         dto.PinnedBounds = CaptureAllPinnedBounds(root);
+        dto.LastDockedAnchors = CaptureLastDockedAnchors();
         return dto;
     }
 
     /// <summary>
-    /// Restores a previously saved Dock layout tree including Auto-Hide pinned strips, closed panels, and panel bounds.
+    /// Captures all currently open floating Dock windows (screen position, size, topmost, title, and nested dock tree).
+    /// </summary>
+    public List<DockFloatingWindowDto>? CaptureFloatingWindows(IRootDock? root)
+    {
+        if (root?.Windows is null || root.Windows.Count == 0)
+            return null;
+
+        var result = new List<DockFloatingWindowDto>();
+        foreach (IDockWindow win in root.Windows)
+        {
+            if (win.Layout is null)
+                continue;
+
+            try
+            {
+                win.Save();
+            }
+            catch
+            {
+                // Ignore HostWindow query issues when running headlessly or during teardown.
+            }
+
+            IDockable? winPrimary = win.Layout.ActiveDockable ?? win.Layout.VisibleDockables?.FirstOrDefault();
+            DockNodeDto? content = winPrimary is not null ? CaptureNode(winPrimary) : null;
+            if (content is null)
+                continue;
+
+            double x = win.X;
+            double y = win.Y;
+            double w = win.Width;
+            double h = win.Height;
+
+            if (win.Host is Avalonia.Controls.Window aw &&
+                aw.WindowState != Avalonia.Controls.WindowState.Minimized)
+            {
+                if (!double.IsFinite(x) || x <= -10000.0 || x >= 50000.0)
+                    x = aw.Position.X;
+                if (!double.IsFinite(y) || y <= -10000.0 || y >= 50000.0)
+                    y = aw.Position.Y;
+                if (!double.IsFinite(w) || w < 80.0)
+                    w = aw.Bounds.Width >= 80.0 ? aw.Bounds.Width : aw.Width;
+                if (!double.IsFinite(h) || h < 80.0)
+                    h = aw.Bounds.Height >= 80.0 ? aw.Bounds.Height : aw.Height;
+            }
+
+            double safeW = double.IsFinite(w) && w >= 120.0 ? Math.Round(w) : 420.0;
+            double safeH = double.IsFinite(h) && h >= 100.0 ? Math.Round(h) : 360.0;
+            double safeX = double.IsFinite(x) && x > -10000.0 && x < 50000.0 ? Math.Round(x) : 120.0;
+            double safeY = double.IsFinite(y) && y > -10000.0 && y < 50000.0 ? Math.Round(y) : 120.0;
+
+            string title = !string.IsNullOrWhiteSpace(win.Title)
+                ? win.Title
+                : ResolveFloatingWindowTitle(winPrimary!);
+
+            result.Add(new DockFloatingWindowDto
+            {
+                Id = nameof(IDockWindow),
+                Title = title,
+                X = safeX,
+                Y = safeY,
+                Width = safeW,
+                Height = safeH,
+                Topmost = win.Topmost,
+                Content = content
+            });
+        }
+
+        return result.Count > 0 ? result : null;
+    }
+
+    /// <summary>
+    /// Presents all restored floating windows in <paramref name="root"/> that are not yet visible,
+    /// optionally clamping their screen geometry to visible monitors.
+    /// </summary>
+    public void PresentFloatingWindows(
+        IRootDock? root,
+        Func<double, double, double, double, (double X, double Y, double Width, double Height)>? clampBounds = null)
+    {
+        if (root?.Windows is null || root.Windows.Count == 0)
+            return;
+
+        IDockWindow[] snapshot = root.Windows.ToArray();
+        foreach (IDockWindow win in snapshot)
+        {
+            if (win.Layout is null || !HasAnyLeafPanel(win.Layout))
+                continue;
+
+            if (win.Host is Avalonia.Controls.Window { IsVisible: true })
+                continue;
+
+            double x = double.IsFinite(win.X) ? win.X : 120.0;
+            double y = double.IsFinite(win.Y) ? win.Y : 120.0;
+            double w = double.IsFinite(win.Width) && win.Width >= 120.0 ? win.Width : 420.0;
+            double h = double.IsFinite(win.Height) && win.Height >= 100.0 ? win.Height : 360.0;
+
+            if (clampBounds is not null)
+            {
+                (x, y, w, h) = clampBounds(x, y, w, h);
+            }
+
+            win.Id = nameof(IDockWindow);
+            win.Owner = root;
+            win.Factory = this;
+            win.X = x;
+            win.Y = y;
+            win.Width = w;
+            win.Height = h;
+
+            if (win.Host is null)
+            {
+                InitDockWindow(win, root);
+            }
+
+            if (win.Host is Avalonia.Controls.Window hostWin)
+            {
+                if (hostWin.IsVisible)
+                    continue;
+
+                hostWin.WindowStartupLocation = Avalonia.Controls.WindowStartupLocation.Manual;
+                hostWin.Position = new PixelPoint((int)Math.Round(x), (int)Math.Round(y));
+                hostWin.Width = w;
+                hostWin.Height = h;
+                hostWin.Topmost = win.Topmost;
+                if (!string.IsNullOrWhiteSpace(win.Title))
+                {
+                    hostWin.Title = win.Title;
+                }
+                if (hostWin.Icon is null &&
+                    Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow.Icon: { } appIcon })
+                {
+                    hostWin.Icon = appIcon;
+                }
+                if (Application.Current is { } app)
+                {
+                    hostWin.RequestedThemeVariant = app.RequestedThemeVariant;
+                }
+            }
+
+            RestoreFloatingPanelsOriginalOwners(root, win.Layout);
+            win.Present(isDialog: false);
+        }
+    }
+
+    /// <summary>
+    /// Cleanly closes all floating HostWindows attached to <paramref name="root"/> (e.g. on shutdown or layout reset).
+    /// </summary>
+    public void CloseAllFloatingWindows(IRootDock? root)
+    {
+        if (root?.Windows is null || root.Windows.Count == 0)
+            return;
+
+        IDockWindow[] snapshot = root.Windows.ToArray();
+        foreach (IDockWindow win in snapshot)
+        {
+            try
+            {
+                RemoveWindow(win);
+            }
+            catch
+            {
+                // Ignore errors on already-closed floating windows
+            }
+
+            if (win.Host is Avalonia.Controls.Window { IsVisible: true } hw)
+            {
+                try { hw.Close(); } catch { /* ignore */ }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Restores a previously saved Dock layout tree including floating windows, last docked anchors,
+    /// Auto-Hide pinned strips, closed panels, and panel bounds.
     /// Any newly added panels missing from older saved files (not explicitly closed) are attached automatically.
     /// </summary>
-    public IRootDock? RestoreLayout(DockNodeDto? savedTree)
+    public IRootDock? RestoreLayout(
+        DockNodeDto? savedTree,
+        IReadOnlyList<DockFloatingWindowDto>? savedFloatingWindows = null)
     {
         if (savedTree is null)
             return null;
@@ -711,8 +927,10 @@ public sealed class ProvodkaDockFactory : Factory
         {
             _closedPanelIds.Clear();
             _closedPinnedAnchors.Clear();
+            _lastDockedAnchors.Clear();
             Dictionary<string, IDockable> pool = CreateAllPanels();
             ApplySavedPinnedBounds(savedTree.PinnedBounds, pool);
+            RestoreSavedLastDockedAnchors(savedTree.LastDockedAnchors);
 
             HashSet<string>? savedClosed = savedTree.ClosedPanelIds is { Count: > 0 }
                 ? new HashSet<string>(savedTree.ClosedPanelIds, StringComparer.Ordinal)
@@ -723,16 +941,63 @@ public sealed class ProvodkaDockFactory : Factory
             ToolDock? firstToolDock = null;
 
             IDockable? built = BuildNode(savedTree, pool, usedIds, ref firstDocDock, ref firstToolDock, isRootContent: true);
-            if (built is null)
-                return null;
 
             List<IDockable> leftPinned = ResolvePinnedPanels(savedTree.LeftPinnedIds, pool, usedIds);
             List<IDockable> rightPinned = ResolvePinnedPanels(savedTree.RightPinnedIds, pool, usedIds);
             List<IDockable> topPinned = ResolvePinnedPanels(savedTree.TopPinnedIds, pool, usedIds);
             List<IDockable> bottomPinned = ResolvePinnedPanels(savedTree.BottomPinnedIds, pool, usedIds);
 
-            if (usedIds.Count == 0)
+            var restoredWindows = new List<IDockWindow>();
+            if (savedFloatingWindows is { Count: > 0 })
+            {
+                foreach (DockFloatingWindowDto winDto in savedFloatingWindows)
+                {
+                    if (winDto?.Content is null)
+                        continue;
+
+                    DocumentDock? winFirstDoc = null;
+                    ToolDock? winFirstTool = null;
+                    IDockable? winContent = BuildNode(winDto.Content, pool, usedIds, ref winFirstDoc, ref winFirstTool, isRootContent: true);
+                    if (winContent is null)
+                        continue;
+
+                    IRootDock winRoot = CreateRootDock();
+                    winRoot.Id = GenerateUniqueDockId("FloatingRoot");
+                    winRoot.IsCollapsable = false;
+                    winRoot.ActiveDockable = winContent;
+                    winRoot.DefaultDockable = winContent;
+                    winRoot.VisibleDockables = CreateList<IDockable>(winContent);
+
+                    IDockWindow dockWin = CreateDockWindow();
+                    dockWin.Id = nameof(IDockWindow);
+                    dockWin.Title = !string.IsNullOrWhiteSpace(winDto.Title)
+                        ? winDto.Title
+                        : ResolveFloatingWindowTitle(winContent);
+                    dockWin.X = double.IsFinite(winDto.X) ? winDto.X : 120.0;
+                    dockWin.Y = double.IsFinite(winDto.Y) ? winDto.Y : 120.0;
+                    dockWin.Width = double.IsFinite(winDto.Width) && winDto.Width >= 120.0 ? winDto.Width : 420.0;
+                    dockWin.Height = double.IsFinite(winDto.Height) && winDto.Height >= 100.0 ? winDto.Height : 360.0;
+                    dockWin.Topmost = winDto.Topmost;
+                    dockWin.Layout = winRoot;
+                    winRoot.Window = dockWin;
+
+                    restoredWindows.Add(dockWin);
+                }
+            }
+
+            if (usedIds.Count == 0 && (savedClosed is null || savedClosed.Count == 0))
                 return null;
+
+            if (built is null)
+            {
+                built = new ProportionalDock
+                {
+                    Id = "MainSplitDock",
+                    Orientation = Orientation.Horizontal,
+                    IsCollapsable = false,
+                    VisibleDockables = CreateList<IDockable>()
+                };
+            }
 
             // Keep panels explicitly closed by the user closed; auto-attach genuinely new panels missing from older layout files.
             foreach ((string id, IDockable panel) in pool)
@@ -774,6 +1039,15 @@ public sealed class ProvodkaDockFactory : Factory
                     firstToolDock.VisibleDockables ??= CreateList<IDockable>();
                     firstToolDock.VisibleDockables.Add(panel);
                 }
+                else if (built is IProportionalDock rootProp)
+                {
+                    var fallbackToolDock = CreateRestoredToolDock(panel, anchor: null);
+                    rootProp.VisibleDockables ??= CreateList<IDockable>();
+                    if (rootProp.VisibleDockables.Count > 0)
+                        rootProp.VisibleDockables.Add(new ProportionalDockSplitter());
+                    rootProp.VisibleDockables.Add(fallbackToolDock);
+                    firstToolDock ??= fallbackToolDock;
+                }
             }
 
             IRootDock root = WrapRoot(built);
@@ -785,6 +1059,20 @@ public sealed class ProvodkaDockFactory : Factory
                 root.TopPinnedDockables = CreateList<IDockable>(topPinned.ToArray());
             if (bottomPinned.Count > 0)
                 root.BottomPinnedDockables = CreateList<IDockable>(bottomPinned.ToArray());
+
+            if (restoredWindows.Count > 0)
+            {
+                root.Windows = CreateList<IDockWindow>(restoredWindows.ToArray());
+                foreach (IDockWindow win in restoredWindows)
+                {
+                    win.Owner = root;
+                    if (win.Layout is not null)
+                    {
+                        RestoreFloatingPanelsOriginalOwners(root, win.Layout);
+                    }
+                }
+            }
+
             return root;
         }
         catch
@@ -873,6 +1161,12 @@ public sealed class ProvodkaDockFactory : Factory
         if (dockable.Owner is IDock owner)
         {
             owner.ActiveDockable = dockable;
+        }
+
+        if (IsFloatingInWindow(dockable) &&
+            FindRoot(dockable, _ => true)?.Window?.Host is Avalonia.Controls.Window hostWin)
+        {
+            hostWin.Activate();
         }
         return true;
     }
@@ -2006,6 +2300,178 @@ public sealed class ProvodkaDockFactory : Factory
             Proportion: leafProportion,
             IndexInToolDock: indexInToolDock,
             Ancestors: ancestors);
+    }
+
+    private Dictionary<string, DockLastAnchorDto>? CaptureLastDockedAnchors()
+    {
+        if (_lastDockedAnchors.Count == 0)
+            return null;
+
+        var result = new Dictionary<string, DockLastAnchorDto>(StringComparer.Ordinal);
+        foreach ((string panelId, LastDockAnchor anchor) in _lastDockedAnchors)
+        {
+            if (string.IsNullOrEmpty(panelId))
+                continue;
+
+            var ancestorsDto = new List<DockSlotAnchorDto>(anchor.Ancestors.Count);
+            foreach (ProportionalSlotAnchor slot in anchor.Ancestors)
+            {
+                Dictionary<string, double>? sibProps = null;
+                if (slot.SiblingProportionsById is { Count: > 0 })
+                {
+                    sibProps = new Dictionary<string, double>(StringComparer.Ordinal);
+                    foreach ((string sibId, double p) in slot.SiblingProportionsById)
+                    {
+                        if (!string.IsNullOrEmpty(sibId) && IsValidProportion(p))
+                        {
+                            sibProps[sibId] = Math.Round(p, 4);
+                        }
+                    }
+                    if (sibProps.Count == 0)
+                        sibProps = null;
+                }
+
+                ancestorsDto.Add(new DockSlotAnchorDto
+                {
+                    ContainerId = slot.ContainerId,
+                    ContainerOrientation = slot.ContainerOrientation == Orientation.Vertical ? "Vertical" : "Horizontal",
+                    ChildId = slot.ChildId,
+                    ChildProportion = IsValidProportion(slot.ChildProportion) ? Math.Round(slot.ChildProportion, 4) : double.NaN,
+                    ChildOrientation = slot.ChildOrientation == Orientation.Vertical ? "Vertical" : "Horizontal",
+                    LogicalIndex = slot.LogicalIndex,
+                    PreviousSiblingId = slot.PreviousSiblingId,
+                    NextSiblingId = slot.NextSiblingId,
+                    SiblingProportionsById = sibProps
+                });
+            }
+
+            result[panelId] = new DockLastAnchorDto
+            {
+                ToolDockId = anchor.ToolDockId,
+                Alignment = anchor.Alignment.ToString(),
+                Proportion = IsValidProportion(anchor.Proportion) ? Math.Round(anchor.Proportion, 4) : double.NaN,
+                IndexInToolDock = anchor.IndexInToolDock,
+                Ancestors = ancestorsDto.Count > 0 ? ancestorsDto : null
+            };
+        }
+
+        return result.Count > 0 ? result : null;
+    }
+
+    private void RestoreSavedLastDockedAnchors(Dictionary<string, DockLastAnchorDto>? savedAnchors)
+    {
+        if (savedAnchors is null || savedAnchors.Count == 0)
+            return;
+
+        foreach ((string panelId, DockLastAnchorDto dto) in savedAnchors)
+        {
+            if (string.IsNullOrEmpty(panelId) || dto is null)
+                continue;
+
+            Alignment alignment = Enum.TryParse(dto.Alignment, ignoreCase: true, out Alignment parsedAlign)
+                ? parsedAlign
+                : Alignment.Unset;
+
+            var ancestors = new List<ProportionalSlotAnchor>();
+            if (dto.Ancestors is { Count: > 0 })
+            {
+                foreach (DockSlotAnchorDto slotDto in dto.Ancestors)
+                {
+                    if (slotDto is null)
+                        continue;
+
+                    Orientation containerOrient = string.Equals(slotDto.ContainerOrientation, "Vertical", StringComparison.OrdinalIgnoreCase)
+                        ? Orientation.Vertical
+                        : Orientation.Horizontal;
+                    Orientation childOrient = string.Equals(slotDto.ChildOrientation, "Vertical", StringComparison.OrdinalIgnoreCase)
+                        ? Orientation.Vertical
+                        : Orientation.Horizontal;
+
+                    Dictionary<string, double>? sibProps = null;
+                    if (slotDto.SiblingProportionsById is { Count: > 0 })
+                    {
+                        sibProps = new Dictionary<string, double>(StringComparer.Ordinal);
+                        foreach ((string sibId, double p) in slotDto.SiblingProportionsById)
+                        {
+                            if (!string.IsNullOrEmpty(sibId) && IsValidProportion(p))
+                                sibProps[sibId] = p;
+                        }
+                        if (sibProps.Count == 0)
+                            sibProps = null;
+                    }
+
+                    ancestors.Add(new ProportionalSlotAnchor(
+                        ContainerId: slotDto.ContainerId ?? string.Empty,
+                        ContainerRef: null,
+                        ContainerOrientation: containerOrient,
+                        ChildId: slotDto.ChildId ?? string.Empty,
+                        ChildProportion: SanitizeProportion(slotDto.ChildProportion),
+                        ChildOrientation: childOrient,
+                        LogicalIndex: Math.Max(0, slotDto.LogicalIndex),
+                        PreviousSiblingId: slotDto.PreviousSiblingId,
+                        NextSiblingId: slotDto.NextSiblingId,
+                        PreviousSiblingRef: null,
+                        NextSiblingRef: null,
+                        SiblingProportionsByRef: null,
+                        SiblingProportionsById: sibProps));
+                }
+            }
+
+            _lastDockedAnchors[panelId] = new LastDockAnchor(
+                ToolDockId: dto.ToolDockId ?? string.Empty,
+                ToolDockRef: null,
+                Alignment: alignment,
+                Proportion: SanitizeProportion(dto.Proportion),
+                IndexInToolDock: Math.Max(0, dto.IndexInToolDock),
+                Ancestors: ancestors);
+        }
+    }
+
+    private void RestoreFloatingPanelsOriginalOwners(IRootDock mainRoot, IRootDock floatingRoot)
+    {
+        var leaves = new List<IDockable>();
+        CollectLeafPanels(floatingRoot, leaves);
+        foreach (IDockable panel in leaves)
+        {
+            IToolDock? resolvedOwner = null;
+            if (!string.IsNullOrEmpty(panel.Id) &&
+                _lastDockedAnchors.TryGetValue(panel.Id, out LastDockAnchor? anchor))
+            {
+                resolvedOwner = FindInTreeStrict<IToolDock>(mainRoot, anchor.ToolDockRef, anchor.ToolDockId)
+                    ?? new ToolDock
+                    {
+                        Id = anchor.ToolDockId,
+                        Alignment = anchor.Alignment,
+                        Factory = this
+                    };
+            }
+            else
+            {
+                resolvedOwner = new ToolDock
+                {
+                    Id = string.Empty,
+                    Alignment = ResolvePinEdgeForDock(null, panel),
+                    Factory = this
+                };
+            }
+
+            panel.OriginalOwner = resolvedOwner;
+        }
+    }
+
+    private static string ResolveFloatingWindowTitle(IDockable content)
+    {
+        if (content is IToolDock td)
+        {
+            string? activeTitle = td.ActiveDockable?.Title ?? td.VisibleDockables?.FirstOrDefault(d => d is not IProportionalDockSplitter)?.Title;
+            if (!string.IsNullOrWhiteSpace(activeTitle))
+                return activeTitle;
+        }
+
+        var leaves = new List<IDockable>();
+        CollectLeafPanels(content, leaves);
+        string? firstTitle = leaves.FirstOrDefault(l => !string.IsNullOrWhiteSpace(l.Title))?.Title;
+        return !string.IsNullOrWhiteSpace(firstTitle) ? firstTitle : "ПРОВОДКА NG";
     }
 
     private bool RestoreIntoCollapsedHierarchy(IDockable dockable, LastDockAnchor anchor)

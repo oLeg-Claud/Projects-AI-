@@ -92,6 +92,29 @@ public sealed class DockNodeDto
     public List<string>? ClosedPanelIds { get; set; }
     public Dictionary<string, string>? ClosedPinnedEdges { get; set; }
     public Dictionary<string, DockPinnedBoundsDto>? PinnedBounds { get; set; }
+    public Dictionary<string, DockLastAnchorDto>? LastDockedAnchors { get; set; }
+}
+
+public sealed class DockLastAnchorDto
+{
+    public string ToolDockId { get; set; } = string.Empty;
+    public string? Alignment { get; set; }
+    public double Proportion { get; set; } = double.NaN;
+    public int IndexInToolDock { get; set; }
+    public List<DockSlotAnchorDto>? Ancestors { get; set; }
+}
+
+public sealed class DockSlotAnchorDto
+{
+    public string ContainerId { get; set; } = string.Empty;
+    public string? ContainerOrientation { get; set; }
+    public string ChildId { get; set; } = string.Empty;
+    public double ChildProportion { get; set; } = double.NaN;
+    public string? ChildOrientation { get; set; }
+    public int LogicalIndex { get; set; }
+    public string? PreviousSiblingId { get; set; }
+    public string? NextSiblingId { get; set; }
+    public Dictionary<string, double>? SiblingProportionsById { get; set; }
 }
 
 public sealed class DockPinnedBoundsDto
@@ -104,10 +127,13 @@ public sealed class DockPinnedBoundsDto
 
 public sealed class DockFloatingWindowDto
 {
+    public string? Id { get; set; }
+    public string? Title { get; set; }
     public double X { get; set; }
     public double Y { get; set; }
     public double Width { get; set; } = 420;
     public double Height { get; set; } = 360;
+    public bool Topmost { get; set; }
     public DockNodeDto? Content { get; set; }
 }
 
