@@ -90,6 +90,7 @@ public sealed class DockNodeDto
     public List<string>? TopPinnedIds { get; set; }
     public List<string>? BottomPinnedIds { get; set; }
     public List<string>? ClosedPanelIds { get; set; }
+    public Dictionary<string, string>? ClosedPinnedEdges { get; set; }
     public Dictionary<string, DockPinnedBoundsDto>? PinnedBounds { get; set; }
 }
 

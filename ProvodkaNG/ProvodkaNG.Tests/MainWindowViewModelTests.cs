@@ -2001,7 +2001,7 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void AutoHidePinnedPanel_TogglingOffAndOn_ClosesAndReopensOnFirstClickEvenWithDetachedOwner()
+    public void AutoHidePinnedPanel_TogglingOffAndOn_HidesAndRestoresAutoHideHeaderOnFirstClick_AndPersistsAcrossRestart()
     {
         using var vm = new MainWindowViewModel(
             engineFactory: _ => new FakeDspEngine(),
@@ -2016,7 +2016,7 @@ public sealed class MainWindowViewModelTests
         var leftDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
         IDockable usoTool = Assert.Single(leftDock.VisibleDockables!);
 
-        // Pin panel into Auto-Hide strip
+        // Pin panel into Auto-Hide strip (collapsed: header visible on left edge)
         factory.PinDockable(usoTool);
         Assert.Contains(usoTool, root.LeftPinnedDockables!);
         Assert.True(factory.IsPanelOpen("UsoControlTool"));
@@ -2024,14 +2024,53 @@ public sealed class MainWindowViewModelTests
         // Simulate Dock leaving Owner pointing at the collapsed ToolDock (where FindRoot returns null)
         usoTool.Owner = leftDock;
 
-        // 1st click (uncheck): must immediately remove from Auto-Hide strip and mark closed
+        // 1st click (uncheck): Auto-Hide header must immediately disappear on 1st click
         Assert.True(factory.SetPanelOpen("UsoControlTool", false));
         Assert.False(factory.IsPanelOpen("UsoControlTool"));
-        Assert.DoesNotContain(usoTool, root.LeftPinnedDockables!);
+        Assert.True(root.LeftPinnedDockables is null || root.LeftPinnedDockables.Count == 0);
+        Assert.Null(root.PinnedDock);
 
-        // 2nd click (check): must immediately reopen docked at LeftToolDock index 0
+        // 2nd click (check): Auto-Hide header must immediately reappear collapsed on LeftPinnedDockables (NOT unpinned!)
         Assert.True(factory.SetPanelOpen("UsoControlTool", true));
         Assert.True(factory.IsPanelOpen("UsoControlTool"));
+        Assert.NotNull(root.LeftPinnedDockables);
+        Assert.Contains(usoTool, root.LeftPinnedDockables!);
+        Assert.Null(root.PinnedDock);
+        Assert.Same(root, usoTool.Owner);
+        Assert.DoesNotContain(mainSplit.VisibleDockables!, d => d is IToolDock td && td.Id == "LeftToolDock");
+
+        // Repeated toggle cycle (3rd & 4th clicks) must also work on 1st click every time
+        Assert.True(factory.SetPanelOpen("UsoControlTool", false));
+        Assert.False(factory.IsPanelOpen("UsoControlTool"));
+        Assert.Empty(root.LeftPinnedDockables!);
+
+        // Capture layout while closed from Auto-Hide -> persists ClosedPanelIds + ClosedPinnedEdges across restart
+        DockNodeDto? snapshot = factory.CaptureLayout(root);
+        Assert.NotNull(snapshot);
+        Assert.NotNull(snapshot!.ClosedPanelIds);
+        Assert.Contains("UsoControlTool", snapshot.ClosedPanelIds!);
+        Assert.NotNull(snapshot.ClosedPinnedEdges);
+        Assert.Equal("Left", snapshot.ClosedPinnedEdges!["UsoControlTool"]);
+
+        // Restore in a fresh factory -> stays closed, and checking it restores Auto-Hide header on left edge
+        var factory2 = new ProvodkaDockFactory(vm);
+        IRootDock? root2 = factory2.RestoreLayout(snapshot);
+        Assert.NotNull(root2);
+        factory2.InitLayout(root2!);
+        Assert.False(factory2.IsPanelOpen("UsoControlTool"));
+
+        Assert.True(factory2.SetPanelOpen("UsoControlTool", true));
+        Assert.True(factory2.IsPanelOpen("UsoControlTool"));
+        Assert.NotNull(root2!.LeftPinnedDockables);
+        Assert.Single(root2.LeftPinnedDockables!, d => d.Id == "UsoControlTool");
+        Assert.Null(root2.PinnedDock);
+
+        // Back in original session: re-check restores Auto-Hide header, and subsequent unpin restores LeftToolDock
+        Assert.True(factory.SetPanelOpen("UsoControlTool", true));
+        Assert.Contains(usoTool, root.LeftPinnedDockables!);
+
+        factory.PinDockable(usoTool);
+        Assert.Empty(root.LeftPinnedDockables!);
         var restoredDocks = mainSplit.VisibleDockables!
             .Where(d => d is IDock && d is not IProportionalDockSplitter)
             .Cast<IDock>()

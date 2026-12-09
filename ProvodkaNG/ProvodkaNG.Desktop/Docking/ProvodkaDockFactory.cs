@@ -40,9 +40,15 @@ public sealed class ProvodkaDockFactory : Factory
         int IndexInToolDock,
         List<ProportionalSlotAnchor> Ancestors);
 
+    private sealed record ClosedPinnedAnchor(
+        Alignment Edge,
+        int Index,
+        IDockable? OriginalOwner);
+
     private readonly MainWindowViewModel _main;
     private readonly Dictionary<string, IDockable> _panels = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LastDockAnchor> _lastDockedAnchors = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ClosedPinnedAnchor> _closedPinnedAnchors = new(StringComparer.Ordinal);
     private readonly HashSet<string> _closedPanelIds = new(StringComparer.Ordinal);
     private IRootDock? _mainRootDock;
     private int _generatedDockIdCounter;
@@ -110,24 +116,34 @@ public sealed class ProvodkaDockFactory : Factory
         if (!dockable.CanClose)
             return;
 
-        if (_mainRootDock is not null && IsPanelPinned(dockable))
+        IRootDock? pinnedRoot = FindPinnedRoot(dockable);
+        if (pinnedRoot is not null)
         {
-            TryRemoveFromPinnedCollections(_mainRootDock, dockable, out _);
-            if (_mainRootDock.PinnedDock is { } previewDock)
+            IDockable? savedOriginalOwner = dockable.OriginalOwner;
+            bool removedFromStrip = TryRemoveFromPinnedCollections(
+                pinnedRoot,
+                dockable,
+                out Alignment pinnedEdge,
+                out int pinnedIndex);
+
+            if (!removedFromStrip)
             {
-                previewDock.VisibleDockables?.Remove(dockable);
-                if (previewDock.VisibleDockables is null || previewDock.VisibleDockables.Count == 0)
-                {
-                    previewDock.ActiveDockable = null;
-                    _mainRootDock.PinnedDock = null;
-                }
+                pinnedEdge = ResolvePinnedEdgeFallback(dockable);
+                pinnedIndex = int.MaxValue;
             }
+
+            ClosePinnedPreviewIfContains(pinnedRoot, dockable);
 
             dockable.Owner = null;
             dockable.OriginalOwner = null;
+            dockable.Factory = this;
             if (!string.IsNullOrEmpty(dockable.Id) && _panels.ContainsKey(dockable.Id))
             {
                 _closedPanelIds.Add(dockable.Id);
+                _closedPinnedAnchors[dockable.Id] = new ClosedPinnedAnchor(
+                    pinnedEdge,
+                    pinnedIndex,
+                    savedOriginalOwner);
             }
 
             OnDockableClosed(dockable);
@@ -359,6 +375,7 @@ public sealed class ProvodkaDockFactory : Factory
             if (!string.IsNullOrEmpty(dockable.Id))
             {
                 _lastDockedAnchors.Remove(dockable.Id);
+                _closedPinnedAnchors.Remove(dockable.Id);
             }
 
             if (!IsPanelPinned(dockable))
@@ -473,6 +490,7 @@ public sealed class ProvodkaDockFactory : Factory
     public override IRootDock CreateLayout()
     {
         _closedPanelIds.Clear();
+        _closedPinnedAnchors.Clear();
         _lastDockedAnchors.Clear();
         Dictionary<string, IDockable> pool = CreateAllPanels();
 
@@ -609,6 +627,7 @@ public sealed class ProvodkaDockFactory : Factory
         dto.TopPinnedIds = CapturePinnedIds(root.TopPinnedDockables);
         dto.BottomPinnedIds = CapturePinnedIds(root.BottomPinnedDockables);
         dto.ClosedPanelIds = CaptureClosedPanelIds(root);
+        dto.ClosedPinnedEdges = CaptureClosedPinnedEdges(dto.ClosedPanelIds);
         dto.PinnedBounds = CaptureAllPinnedBounds(root);
         return dto;
     }
@@ -625,6 +644,7 @@ public sealed class ProvodkaDockFactory : Factory
         try
         {
             _closedPanelIds.Clear();
+            _closedPinnedAnchors.Clear();
             Dictionary<string, IDockable> pool = CreateAllPanels();
             ApplySavedPinnedBounds(savedTree.PinnedBounds, pool);
 
@@ -658,6 +678,13 @@ public sealed class ProvodkaDockFactory : Factory
                 {
                     _closedPanelIds.Add(id);
                     panel.Factory = this;
+                    if (savedTree.ClosedPinnedEdges is not null &&
+                        savedTree.ClosedPinnedEdges.TryGetValue(id, out string? savedEdgeName) &&
+                        Enum.TryParse(savedEdgeName, ignoreCase: true, out Alignment savedEdge) &&
+                        savedEdge != Alignment.Unset)
+                    {
+                        _closedPinnedAnchors[id] = new ClosedPinnedAnchor(savedEdge, int.MaxValue, null);
+                    }
                     continue;
                 }
 
@@ -718,11 +745,7 @@ public sealed class ProvodkaDockFactory : Factory
 
         bool currentlyOpen = IsPanelOpen(panelId);
         if (isOpen == currentlyOpen)
-        {
-            if (isOpen)
-                TryActivatePanel(panelId);
             return true;
-        }
 
         if (isOpen)
             return ReopenPanel(panel, notify: true);
@@ -793,6 +816,12 @@ public sealed class ProvodkaDockFactory : Factory
         if (_mainRootDock is null)
             return false;
 
+        if (!string.IsNullOrEmpty(dockable.Id) &&
+            _closedPinnedAnchors.TryGetValue(dockable.Id, out ClosedPinnedAnchor? pinnedAnchor))
+        {
+            return ReopenAsPinnedPanel(dockable, pinnedAnchor, notify);
+        }
+
         SyncTreeProportionsFromVisibleBounds(_mainRootDock);
         bool restored = false;
 
@@ -859,6 +888,52 @@ public sealed class ProvodkaDockFactory : Factory
             PanelsStateChanged?.Invoke(this, EventArgs.Empty);
         }
         return true;
+    }
+
+    private bool ReopenAsPinnedPanel(IDockable dockable, ClosedPinnedAnchor pinnedAnchor, bool notify)
+    {
+        if (_mainRootDock is null)
+            return false;
+
+        Alignment edge = pinnedAnchor.Edge == Alignment.Unset ? Alignment.Left : pinnedAnchor.Edge;
+
+        InitDockable(dockable, _mainRootDock);
+        dockable.Owner = _mainRootDock;
+        dockable.Factory = this;
+        dockable.OriginalOwner = ResolveRestoredPinnedOriginalOwner(pinnedAnchor, edge);
+
+        InsertIntoPinnedCollection(_mainRootDock, edge, dockable, pinnedAnchor.Index);
+
+        if (!string.IsNullOrEmpty(dockable.Id))
+        {
+            _closedPanelIds.Remove(dockable.Id);
+            _closedPinnedAnchors.Remove(dockable.Id);
+        }
+
+        // Keep Auto-Hide collapsed (edge header visible only) and preserve _lastDockedAnchors for future unpinning.
+        OnDockableAdded(dockable);
+
+        if (notify)
+        {
+            PanelsStateChanged?.Invoke(this, EventArgs.Empty);
+        }
+        return true;
+    }
+
+    private IDockable ResolveRestoredPinnedOriginalOwner(ClosedPinnedAnchor anchor, Alignment edge)
+    {
+        if (anchor.OriginalOwner is IToolDock originalToolDock &&
+            originalToolDock.Alignment != Alignment.Unset)
+        {
+            return originalToolDock;
+        }
+
+        return new ToolDock
+        {
+            Id = string.Empty,
+            Alignment = edge,
+            Factory = this
+        };
     }
 
     private bool RestorePanelToDefaultSlot(IDockable dockable)
@@ -1130,8 +1205,11 @@ public sealed class ProvodkaDockFactory : Factory
             {
                 if (excludingWindow is not null && ReferenceEquals(win, excludingWindow))
                     continue;
-                if (win.Layout is not null && ContainsReference(win.Layout, panel))
+                if (win.Layout is not null &&
+                    (ContainsReference(win.Layout, panel) || IsInPinnedCollections(win.Layout, panel)))
+                {
                     return true;
+                }
             }
         }
 
@@ -1139,18 +1217,35 @@ public sealed class ProvodkaDockFactory : Factory
     }
 
     private bool IsPanelPinned(IDockable dockable)
-        => IsInPinnedCollections(_mainRootDock, dockable) || IsDockablePinned(dockable);
+        => FindPinnedRoot(dockable) is not null || IsDockablePinned(dockable);
+
+    private IRootDock? FindPinnedRoot(IDockable dockable)
+    {
+        if (_mainRootDock is not null && IsInPinnedCollections(_mainRootDock, dockable))
+            return _mainRootDock;
+
+        if (_mainRootDock?.Windows is not null)
+        {
+            foreach (IDockWindow win in _mainRootDock.Windows)
+            {
+                if (win.Layout is { } winRoot && IsInPinnedCollections(winRoot, dockable))
+                    return winRoot;
+            }
+        }
+
+        return null;
+    }
 
     private static bool IsInPinnedCollections(IRootDock? root, IDockable dockable)
     {
         if (root is null)
             return false;
 
-        return root.LeftPinnedDockables?.Contains(dockable) == true ||
-               root.RightPinnedDockables?.Contains(dockable) == true ||
-               root.TopPinnedDockables?.Contains(dockable) == true ||
-               root.BottomPinnedDockables?.Contains(dockable) == true ||
-               root.PinnedDock?.VisibleDockables?.Contains(dockable) == true;
+        return FindIndexInList(root.LeftPinnedDockables, dockable) >= 0 ||
+               FindIndexInList(root.RightPinnedDockables, dockable) >= 0 ||
+               FindIndexInList(root.TopPinnedDockables, dockable) >= 0 ||
+               FindIndexInList(root.BottomPinnedDockables, dockable) >= 0 ||
+               FindIndexInList(root.PinnedDock?.VisibleDockables, dockable) >= 0;
     }
 
     private List<string>? CaptureClosedPanelIds(IRootDock root)
@@ -1159,15 +1254,16 @@ public sealed class ProvodkaDockFactory : Factory
         foreach ((string id, IDockable panel) in _panels)
         {
             bool inMain = ContainsReference(root, panel) ||
-                          root.LeftPinnedDockables?.Contains(panel) == true ||
-                          root.RightPinnedDockables?.Contains(panel) == true ||
-                          root.TopPinnedDockables?.Contains(panel) == true ||
-                          root.BottomPinnedDockables?.Contains(panel) == true;
+                          FindIndexInList(root.LeftPinnedDockables, panel) >= 0 ||
+                          FindIndexInList(root.RightPinnedDockables, panel) >= 0 ||
+                          FindIndexInList(root.TopPinnedDockables, panel) >= 0 ||
+                          FindIndexInList(root.BottomPinnedDockables, panel) >= 0;
             if (!inMain && root.Windows is not null)
             {
                 foreach (IDockWindow win in root.Windows)
                 {
-                    if (win.Layout is not null && ContainsReference(win.Layout, panel))
+                    if (win.Layout is not null &&
+                        (ContainsReference(win.Layout, panel) || IsInPinnedCollections(win.Layout, panel)))
                     {
                         inMain = true;
                         break;
@@ -1181,6 +1277,23 @@ public sealed class ProvodkaDockFactory : Factory
             }
         }
         return closed.Count > 0 ? closed : null;
+    }
+
+    private Dictionary<string, string>? CaptureClosedPinnedEdges(List<string>? closedPanelIds)
+    {
+        if (closedPanelIds is null || closedPanelIds.Count == 0 || _closedPinnedAnchors.Count == 0)
+            return null;
+
+        var edges = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string id in closedPanelIds)
+        {
+            if (_closedPinnedAnchors.TryGetValue(id, out ClosedPinnedAnchor? anchor) &&
+                anchor.Edge != Alignment.Unset)
+            {
+                edges[id] = anchor.Edge.ToString();
+            }
+        }
+        return edges.Count > 0 ? edges : null;
     }
 
     private static bool ContainsReference(IDockable node, IDockable target)
@@ -1255,19 +1368,11 @@ public sealed class ProvodkaDockFactory : Factory
             return false;
         }
 
-        if (!TryRemoveFromPinnedCollections(_mainRootDock, dockable, out Alignment pinnedEdge))
+        if (!TryRemoveFromPinnedCollections(_mainRootDock, dockable, out Alignment pinnedEdge, out _))
             return false;
 
         // Close any active auto-hide preview flyout referencing this dockable.
-        if (_mainRootDock.PinnedDock is { } previewDock)
-        {
-            previewDock.VisibleDockables?.Remove(dockable);
-            if (previewDock.VisibleDockables is null || previewDock.VisibleDockables.Count == 0)
-            {
-                previewDock.ActiveDockable = null;
-                _mainRootDock.PinnedDock = null;
-            }
-        }
+        ClosePinnedPreviewIfContains(_mainRootDock, dockable);
 
         SyncTreeProportionsFromVisibleBounds(_mainRootDock);
         bool restored = false;
@@ -1371,32 +1476,142 @@ public sealed class ProvodkaDockFactory : Factory
         return true;
     }
 
-    private static bool TryRemoveFromPinnedCollections(IRootDock root, IDockable dockable, out Alignment edge)
+    private bool TryRemoveFromPinnedCollections(IRootDock root, IDockable dockable, out Alignment edge, out int removedIndex)
     {
-        if (root.LeftPinnedDockables is not null && root.LeftPinnedDockables.Remove(dockable))
+        Alignment[] edges = [Alignment.Left, Alignment.Right, Alignment.Top, Alignment.Bottom];
+        foreach (Alignment candidate in edges)
         {
-            edge = Alignment.Left;
-            return true;
-        }
-        if (root.RightPinnedDockables is not null && root.RightPinnedDockables.Remove(dockable))
-        {
-            edge = Alignment.Right;
-            return true;
-        }
-        if (root.TopPinnedDockables is not null && root.TopPinnedDockables.Remove(dockable))
-        {
-            edge = Alignment.Top;
-            return true;
-        }
-        if (root.BottomPinnedDockables is not null && root.BottomPinnedDockables.Remove(dockable))
-        {
-            edge = Alignment.Bottom;
-            return true;
+            IList<IDockable>? list = GetPinnedCollection(root, candidate);
+            int idx = FindIndexInList(list, dockable);
+            if (idx >= 0 && list is not null)
+            {
+                list.RemoveAt(idx);
+                var remaining = new List<IDockable>(list.Count);
+                foreach (IDockable item in list)
+                {
+                    if (!IsSameDockable(item, dockable))
+                        remaining.Add(item);
+                }
+
+                // Reassign a fresh observable collection so RootDock/ToolPinnedControl updates immediately in all Dock themes.
+                SetPinnedCollection(root, candidate, CreateList<IDockable>(remaining.ToArray()));
+                edge = candidate;
+                removedIndex = idx;
+                return true;
+            }
         }
 
         edge = Alignment.Left;
+        removedIndex = 0;
         return false;
     }
+
+    private void InsertIntoPinnedCollection(IRootDock root, Alignment edge, IDockable dockable, int targetIndex)
+    {
+        IList<IDockable>? existing = GetPinnedCollection(root, edge);
+        var items = new List<IDockable>((existing?.Count ?? 0) + 1);
+        if (existing is not null)
+        {
+            foreach (IDockable item in existing)
+            {
+                if (!IsSameDockable(item, dockable))
+                    items.Add(item);
+            }
+        }
+
+        int insertIndex = Math.Clamp(targetIndex, 0, items.Count);
+        items.Insert(insertIndex, dockable);
+
+        // Assign a fresh observable collection so RootDock fires PropertyChanged and ToolPinnedControl renders the header immediately.
+        SetPinnedCollection(root, edge, CreateList<IDockable>(items.ToArray()));
+    }
+
+    private static IList<IDockable>? GetPinnedCollection(IRootDock root, Alignment edge)
+        => edge switch
+        {
+            Alignment.Left => root.LeftPinnedDockables,
+            Alignment.Right => root.RightPinnedDockables,
+            Alignment.Top => root.TopPinnedDockables,
+            Alignment.Bottom => root.BottomPinnedDockables,
+            _ => root.LeftPinnedDockables
+        };
+
+    private static void SetPinnedCollection(IRootDock root, Alignment edge, IList<IDockable> collection)
+    {
+        switch (edge)
+        {
+            case Alignment.Right:
+                root.RightPinnedDockables = collection;
+                break;
+            case Alignment.Top:
+                root.TopPinnedDockables = collection;
+                break;
+            case Alignment.Bottom:
+                root.BottomPinnedDockables = collection;
+                break;
+            default:
+                root.LeftPinnedDockables = collection;
+                break;
+        }
+    }
+
+    private static void ClosePinnedPreviewIfContains(IRootDock root, IDockable dockable)
+    {
+        if (root.PinnedDock is not { } previewDock)
+            return;
+
+        if (previewDock.VisibleDockables is not null)
+        {
+            for (int i = previewDock.VisibleDockables.Count - 1; i >= 0; i--)
+            {
+                if (IsSameDockable(previewDock.VisibleDockables[i], dockable))
+                {
+                    previewDock.VisibleDockables.RemoveAt(i);
+                }
+            }
+        }
+
+        bool isEmpty = previewDock.VisibleDockables is null || previewDock.VisibleDockables.Count == 0;
+        if (isEmpty)
+        {
+            previewDock.ActiveDockable = null;
+            root.PinnedDock = null;
+        }
+        else if (previewDock.ActiveDockable is not null && IsSameDockable(previewDock.ActiveDockable, dockable))
+        {
+            previewDock.ActiveDockable = previewDock.VisibleDockables![0];
+        }
+    }
+
+    private static Alignment ResolvePinnedEdgeFallback(IDockable dockable)
+    {
+        if (dockable.OriginalOwner is IToolDock originalToolDock && originalToolDock.Alignment != Alignment.Unset)
+            return originalToolDock.Alignment;
+
+        if (dockable.Owner is IToolDock ownerToolDock && ownerToolDock.Alignment != Alignment.Unset)
+            return ownerToolDock.Alignment;
+
+        return Alignment.Left;
+    }
+
+    private static int FindIndexInList(IList<IDockable>? list, IDockable target)
+    {
+        if (list is null)
+            return -1;
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (IsSameDockable(list[i], target))
+                return i;
+        }
+        return -1;
+    }
+
+    private static bool IsSameDockable(IDockable a, IDockable b)
+        => ReferenceEquals(a, b) ||
+           (!string.IsNullOrEmpty(a.Id) &&
+            !string.IsNullOrEmpty(b.Id) &&
+            string.Equals(a.Id, b.Id, StringComparison.Ordinal));
 
     private static List<string>? CapturePinnedIds(IList<IDockable>? pinned)
     {

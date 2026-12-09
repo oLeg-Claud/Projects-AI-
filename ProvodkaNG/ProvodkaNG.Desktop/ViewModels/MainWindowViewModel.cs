@@ -1837,12 +1837,26 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         set => SetPanelOpen("VectorsTool", value);
     }
 
+    private bool _isUpdatingPanelOpenState;
+
     public void SetPanelOpen(string panelId, bool isOpen)
     {
-        if (string.IsNullOrWhiteSpace(panelId))
+        if (string.IsNullOrWhiteSpace(panelId) || _isUpdatingPanelOpenState)
             return;
 
-        _dockFactory.SetPanelOpen(panelId, isOpen);
+        if (_dockFactory.IsPanelOpen(panelId) == isOpen)
+            return;
+
+        _isUpdatingPanelOpenState = true;
+        try
+        {
+            _dockFactory.SetPanelOpen(panelId, isOpen);
+        }
+        finally
+        {
+            _isUpdatingPanelOpenState = false;
+        }
+
         NotifyPanelOpenFlags();
     }
 
@@ -1855,7 +1869,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void OnDockPanelsStateChanged()
     {
-        NotifyPanelOpenFlags();
+        if (!_isUpdatingPanelOpenState)
+        {
+            NotifyPanelOpenFlags();
+        }
         SaveSettingsIfReady();
     }
 
