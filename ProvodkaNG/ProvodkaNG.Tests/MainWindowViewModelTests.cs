@@ -3,6 +3,7 @@ using Dock.Model.Core;
 using ProvodkaNG.Core;
 using ProvodkaNG.Core.Models;
 using ProvodkaNG.Core.Native;
+using ProvodkaNG.Desktop.Controls;
 using ProvodkaNG.Desktop.Docking;
 using ProvodkaNG.Desktop.Services;
 using ProvodkaNG.Desktop.ViewModels;
@@ -2204,5 +2205,58 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("InclinometryTool", bottomDock.VisibleDockables![0].Id);
         Assert.Equal("VectorsTool", bottomDock.VisibleDockables![1].Id);
         Assert.Same(bottomDock, inclTool.Owner);
+    }
+
+    [Fact]
+    public void SpectrumControl_ClampLabelX_DoesNotThrowWhenPlotNarrowerThanLabel()
+    {
+        // Previously Math.Clamp threw ArgumentException when width < labelWidth (e.g. spectrogram squeezed to 60..93px).
+        double lxNarrow = SpectrumControl.ClampLabelX(centerX: 48.0, labelWidth: 20.0, left: 38.0, width: 10.0);
+        Assert.Equal(38.0, lxNarrow);
+
+        double lxZero = SpectrumControl.ClampLabelX(centerX: 38.0, labelWidth: 16.0, left: 38.0, width: 0.0);
+        Assert.Equal(38.0, lxZero);
+
+        double lxNan = SpectrumControl.ClampLabelX(centerX: double.NaN, labelWidth: 14.0, left: 38.0, width: 100.0);
+        Assert.Equal(38.0, lxNan);
+
+        double lxNormalLeft = SpectrumControl.ClampLabelX(centerX: 38.0, labelWidth: 14.0, left: 38.0, width: 200.0);
+        Assert.Equal(38.0, lxNormalLeft);
+
+        double lxNormalRight = SpectrumControl.ClampLabelX(centerX: 238.0, labelWidth: 14.0, left: 38.0, width: 200.0);
+        Assert.Equal(224.0, lxNormalRight);
+
+        double lxNormalMid = SpectrumControl.ClampLabelX(centerX: 138.0, labelWidth: 14.0, left: 38.0, width: 200.0);
+        Assert.Equal(131.0, lxNormalMid);
+    }
+
+    [Fact]
+    public void SpectrumControl_ShouldShowColorbar_HidesWhenNarrowOrPlainSpectrum()
+    {
+        Assert.False(SpectrumControl.ShouldShowColorbar(SpectrumDisplayMode.Spectrum, 400.0));
+        Assert.False(SpectrumControl.ShouldShowColorbar(SpectrumDisplayMode.Spectrogram, 90.0));
+        Assert.False(SpectrumControl.ShouldShowColorbar(SpectrumDisplayMode.Combined, 139.0));
+        Assert.True(SpectrumControl.ShouldShowColorbar(SpectrumDisplayMode.Spectrogram, 140.0));
+        Assert.True(SpectrumControl.ShouldShowColorbar(SpectrumDisplayMode.Combined, 320.0));
+    }
+
+    [Fact]
+    public void SpectrumControl_ComputeCombinedHeights_NeverOverflowsPlotHeight()
+    {
+        double[] testHeights = [0.0, 2.0, 10.0, 24.0, 48.0, 64.0, 80.0, 150.0, 320.0];
+        foreach (double h in testHeights)
+        {
+            (double topH, double gap, double botH) = SpectrumControl.ComputeCombinedHeights(h);
+            if (h <= 2.0)
+            {
+                Assert.Equal(0.0, topH);
+                Assert.Equal(0.0, botH);
+                continue;
+            }
+
+            Assert.True(topH >= 1.0, $"topH={topH} for h={h}");
+            Assert.True(botH >= 1.0, $"botH={botH} for h={h}");
+            Assert.True(topH + gap + botH <= h + 1e-6, $"topH({topH})+gap({gap})+botH({botH}) overflowed h={h}");
+        }
     }
 }
