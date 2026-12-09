@@ -1602,4 +1602,211 @@ public sealed class MainWindowViewModelTests
         vm.ClearToolfaceHistoryCommand.Execute(null);
         Assert.Empty(vm.ToolfaceHistory);
     }
+
+    [Fact]
+    public async Task SpSyncLoss_ClearsVectorsAndCodeScores_AndSetsSyncLostStatus()
+    {
+        var fake = new FakeDspEngine
+        {
+            NextSpStatus = new SpSearchStatusSnapshot(
+                DspSpSearchState.Tracking,
+                DspSpBranch.Fast,
+                UsableFrames: 6,
+                SpanFrames: 6,
+                Polarity: 1,
+                VerifyHits: 3,
+                VerifyMisses: 0,
+                PeriodFrozen: false,
+                NominalPeriodSec: 137.6,
+                EstimatedPeriodSec: 137.6,
+                DriftPpm: 0.0,
+                DeltaTMaxSec: 0.01,
+                ProfileZScore: 8.5,
+                ProfileCosine: 0.96,
+                CompetitorRatio: 0.25,
+                AccumMeanPeak: 0.91,
+                LastRejectReason: DspSpRejectReason.None)
+        };
+
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => fake,
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM4", true, 206, DspStatusCode.Ok),
+            autoStart: true);
+
+        for (int i = 0; i < 40 && !vm.IsConnected; i++)
+            await Task.Delay(25);
+
+        Assert.True(vm.IsConnected);
+
+        vm.FlushPlotsToUi();
+        Assert.True(vm.IsSpSynchronized);
+        Assert.False(vm.IsSpSyncLost);
+
+        int[] scores = new int[16];
+        scores[3] = 91;
+        fake.EmitVector(new VectorReading(1, 0, 39, 0x03, 91, 0, 1, scores));
+        fake.EmitVector(new VectorReading(1, 1, 39, 0x15, 84, 0, 1, scores));
+
+        Assert.Equal(2, vm.DecodedVectors.Count);
+        Assert.Equal(0x15, vm.LatestWinningCode5Bit);
+        Assert.NotNull(vm.LatestCodeScoresPct);
+        Assert.False(vm.ShowVectorsEmptyState);
+
+        // Simulate SP sync loss -> Recovery (SignalLost)
+        fake.NextSpStatus = new SpSearchStatusSnapshot(
+            DspSpSearchState.Recovery,
+            DspSpBranch.Fast,
+            UsableFrames: 6,
+            SpanFrames: 7,
+            Polarity: 1,
+            VerifyHits: 3,
+            VerifyMisses: 2,
+            PeriodFrozen: true,
+            NominalPeriodSec: 137.6,
+            EstimatedPeriodSec: 137.6,
+            DriftPpm: 0.0,
+            DeltaTMaxSec: 0.01,
+            ProfileZScore: 2.1,
+            ProfileCosine: 0.30,
+            CompetitorRatio: 0.85,
+            AccumMeanPeak: 0.22,
+            LastRejectReason: DspSpRejectReason.SignalLost);
+
+        vm.FlushPlotsToUi();
+
+        Assert.False(vm.IsSpSynchronized);
+        Assert.True(vm.IsSpSyncLost);
+        Assert.Empty(vm.DecodedVectors);
+        Assert.Null(vm.LatestCodeScoresPct);
+        Assert.Equal(-1, vm.LatestWinningCode5Bit);
+        Assert.True(vm.ShowVectorsEmptyState);
+        Assert.Contains("потеряна", vm.VectorsStatusMessage, StringComparison.OrdinalIgnoreCase);
+
+        // Re-lock and decode vector -> clears lost state
+        fake.NextSpStatus = fake.NextSpStatus with
+        {
+            State = DspSpSearchState.Tracking,
+            LastRejectReason = DspSpRejectReason.None,
+            PeriodFrozen = false
+        };
+        vm.FlushPlotsToUi();
+        fake.EmitVector(new VectorReading(2, 0, 39, 0x09, 89, 0, 1, scores));
+
+        Assert.True(vm.IsSpSynchronized);
+        Assert.False(vm.IsSpSyncLost);
+        Assert.Single(vm.DecodedVectors);
+        Assert.False(vm.ShowVectorsEmptyState);
+
+        // Manual CancelSync also clears vectors & code correlations
+        vm.CancelSyncCommand.Execute(null);
+        Assert.False(vm.IsSpSynchronized);
+        Assert.True(vm.IsSpSyncLost);
+        Assert.Empty(vm.DecodedVectors);
+        Assert.Null(vm.LatestCodeScoresPct);
+        Assert.Equal(-1, vm.LatestWinningCode5Bit);
+    }
+
+    [Fact]
+    public async Task ToolfaceElapsedInterval_UpdatesLiveSinceLastReceivedToolface()
+    {
+        double nowSec = 100.0;
+        var fake = new FakeDspEngine();
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => fake,
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM4", true, 206, DspStatusCode.Ok),
+            autoStart: true,
+            clockSeconds: () => nowSec);
+
+        for (int i = 0; i < 40 && !vm.IsConnected; i++)
+            await Task.Delay(25);
+
+        Assert.True(vm.IsConnected);
+        Assert.Null(vm.ToolfaceElapsedSec);
+        Assert.Equal("—", vm.ToolfaceElapsedText);
+
+        fake.EmitToolface(new ToolfaceReading(1000, DspToolfaceChannel.Gravity, 0, 120.0, 90, 0.2));
+        Assert.Equal(0.0, vm.ToolfaceElapsedSec!.Value, precision: 3);
+        Assert.Equal("0.0 с", vm.ToolfaceElapsedText);
+
+        nowSec = 104.3;
+        vm.FlushPlotsToUi();
+        Assert.Equal(4.3, vm.ToolfaceElapsedSec!.Value, precision: 2);
+        Assert.Equal("4.3 с", vm.ToolfaceElapsedText);
+
+        nowSec = 165.0;
+        vm.FlushPlotsToUi();
+        Assert.Equal("1м 05с", vm.ToolfaceElapsedText);
+
+        // Next received toolface resets elapsed interval back to 0
+        fake.EmitToolface(new ToolfaceReading(2000, DspToolfaceChannel.Gravity, 1, 130.0, 92, 0.2));
+        Assert.Equal(0.0, vm.ToolfaceElapsedSec!.Value, precision: 3);
+        Assert.Equal("0.0 с", vm.ToolfaceElapsedText);
+    }
+
+    [Fact]
+    public async Task ToolfaceHistory_ContinuesShiftingAndExpiringAtSynchronizedCadence_AndPausesWhenFrozen()
+    {
+        double nowSec = 0.0;
+        var fake = new FakeDspEngine();
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => fake,
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM4", true, 206, DspStatusCode.Ok),
+            autoStart: true,
+            clockSeconds: () => nowSec);
+
+        for (int i = 0; i < 40 && !vm.IsConnected; i++)
+            await Task.Delay(25);
+
+        Assert.True(vm.IsConnected);
+        vm.SetToolfaceHistoryLength(6);
+
+        // Synchronized readings every 5.0 s -> learns cadence = 5.0 s
+        fake.EmitToolface(new ToolfaceReading(1000, DspToolfaceChannel.Gravity, 0, 45.0, 90, 0.2));
+        nowSec = 5.0;
+        fake.EmitToolface(new ToolfaceReading(2000, DspToolfaceChannel.Gravity, 1, 90.0, 91, 0.2));
+        nowSec = 10.0;
+        fake.EmitToolface(new ToolfaceReading(3000, DspToolfaceChannel.Magnetic, 2, 135.0, 92, 0.2));
+
+        Assert.Equal(3, vm.ToolfaceHistory.Count);
+        Assert.Equal(3, vm.ToolfaceHistoryFreshness.Count);
+        Assert.Equal(4.0 / 6.0, vm.ToolfaceHistoryFreshness[0], precision: 3);
+        Assert.Equal(5.0 / 6.0, vm.ToolfaceHistoryFreshness[1], precision: 3);
+        Assert.Equal(1.0, vm.ToolfaceHistoryFreshness[2], precision: 3);
+
+        // Sync lost: no new OTK for 5.0 s -> all 3 dots shift inward by exactly 1 synchronized slot
+        nowSec = 15.0;
+        vm.FlushPlotsToUi();
+
+        Assert.Equal(3, vm.ToolfaceHistory.Count);
+        Assert.Equal(3.0 / 6.0, vm.ToolfaceHistoryFreshness[0], precision: 3);
+        Assert.Equal(4.0 / 6.0, vm.ToolfaceHistoryFreshness[1], precision: 3);
+        Assert.Equal(5.0 / 6.0, vm.ToolfaceHistoryFreshness[2], precision: 3);
+
+        // While frozen, trail does NOT shift or expire
+        vm.ToolfaceIsFrozen = true;
+        nowSec = 35.0;
+        vm.FlushPlotsToUi();
+        Assert.Equal(3, vm.ToolfaceHistory.Count);
+        Assert.Equal(3.0 / 6.0, vm.ToolfaceHistoryFreshness[0], precision: 3);
+
+        // Unfreeze -> resumes aging from current clock without losing frozen points in a jump
+        vm.ToolfaceIsFrozen = false;
+        nowSec = 50.0; // +15.0 s = +3 synchronized intervals -> oldest point reaches age 6 and expires
+        vm.FlushPlotsToUi();
+
+        Assert.Equal(2, vm.ToolfaceHistory.Count);
+        Assert.Equal(new ToolfaceHistoryPoint(90.0, DspToolfaceChannel.Gravity), vm.ToolfaceHistory[0]);
+        Assert.Equal(new ToolfaceHistoryPoint(135.0, DspToolfaceChannel.Magnetic), vm.ToolfaceHistory[1]);
+        Assert.Equal(1.0 / 6.0, vm.ToolfaceHistoryFreshness[0], precision: 3);
+        Assert.Equal(2.0 / 6.0, vm.ToolfaceHistoryFreshness[1], precision: 3);
+
+        // +10.0 s more (+2 synchronized intervals) -> remaining 2 points expire cleanly
+        nowSec = 60.0;
+        vm.FlushPlotsToUi();
+        Assert.Empty(vm.ToolfaceHistory);
+        Assert.Empty(vm.ToolfaceHistoryFreshness);
+    }
 }

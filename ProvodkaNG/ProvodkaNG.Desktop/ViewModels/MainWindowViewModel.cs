@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Media;
@@ -65,6 +66,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly Action<Action> _dispatchToUi;
     private readonly Func<DspSettings, IDspEngineClient> _engineFactory;
     private readonly Func<UsoProbeResult> _usoScanner;
+    private readonly Func<double> _clockSeconds;
     private readonly object _signalLock = new();
     private double[] _rawRing = new double[DefaultSignalWindowLength];
     private double[] _firRing = new double[DefaultSignalWindowLength];
@@ -373,8 +375,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isToolfaceAngleValid;
     [ObservableProperty] private int _toolfaceReliabilityPct;
     [ObservableProperty] private double _toolfaceLatencyMs;
+    [ObservableProperty] private double? _toolfaceElapsedSec;
+    [ObservableProperty] private string _toolfaceElapsedText = "—";
     [ObservableProperty] private DspToolfaceChannel _toolfaceChannel = DspToolfaceChannel.Gravity;
     [ObservableProperty] private IReadOnlyList<ToolfaceHistoryPoint> _toolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
+    [ObservableProperty] private IReadOnlyList<double> _toolfaceHistoryFreshness = Array.Empty<double>();
     [ObservableProperty] private int _toolfaceUpdatesCount;
     [ObservableProperty] private ToolfaceChannelFilter _toolfaceChannelFilter = ToolfaceChannelFilter.Auto;
     [ObservableProperty] private ToolfaceAngleFormat _toolfaceAngleFormat = ToolfaceAngleFormat.Range0To360;
@@ -391,6 +396,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool _hadValidToolfaceInCurrentFrame;
     private readonly Dictionary<DspToolfaceChannel, ToolfaceReading> _lastValidToolfaceByChannel = new();
     private ToolfaceReading? _lastValidToolfaceAny;
+    private readonly List<ToolfaceTrailEntry> _toolfaceTrail = [];
+    private double? _lastToolfaceReceivedClockSec;
+    private double? _lastToolfaceAgingClockSec;
+    private double _measuredToolfaceCadenceSec;
+    private int _lastSpeedMultiplierForCadence = 1;
+    private int _hasToolfaceClockWork;
+
+    private sealed class ToolfaceTrailEntry
+    {
+        public required double AngleDeg { get; init; }
+        public required DspToolfaceChannel Channel { get; init; }
+        public double AgeSlots { get; set; }
+    }
 
     // --- Oscilloscope, Spectrum & Correlation State ---
     [ObservableProperty] private double[]? _oscRawSamples;
@@ -664,6 +682,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _hasSpRejectReason;
     [ObservableProperty] private bool _isSpPeriodFrozen;
     [ObservableProperty] private string _spHeaderBadge = string.Empty;
+    [ObservableProperty] private bool _isSpSynchronized;
+    [ObservableProperty] private bool _isSpSyncLost;
+    [ObservableProperty] private string _vectorsStatusMessage = "Ожидание синхронизации СП...";
+    [ObservableProperty] private bool _showVectorsEmptyState = true;
+    private bool _wasSpTracking;
+    private bool _hadSpSyncInSession;
+    private double _lastSpPeriodSec;
 
     // --- Latest Decoded Frame Telemetry ---
     [ObservableProperty] private int _frameNumber;
@@ -741,11 +766,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Func<UsoProbeResult>? usoScanner = null,
         bool autoStart = true,
         string? stateFilePath = null,
-        bool initialSystemIsDark = true)
+        bool initialSystemIsDark = true,
+        Func<double>? clockSeconds = null)
     {
         _engineFactory = engineFactory ?? (cfg => new DspEngineClient(cfg));
         _dispatchToUi = uiDispatcher ?? (action => Dispatcher.UIThread.Post(action, DispatcherPriority.Render));
         _usoScanner = usoScanner ?? DspEngineClient.ScanLegacyUso;
+        _clockSeconds = clockSeconds ?? (() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
         _stateFilePath = stateFilePath
             ?? (engineFactory is null && usoScanner is null ? WorkspaceStateStore.DefaultFilePath : null);
         _systemIsDark = initialSystemIsDark;
@@ -887,6 +914,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     partial void OnSelectedSpeedChanged(SpeedOption value)
     {
         if (value is null) return;
+        int nextMult = value.Multiplier > 0 ? value.Multiplier : 1;
+        if (_measuredToolfaceCadenceSec > 0.0 && _lastSpeedMultiplierForCadence > 0 && nextMult != _lastSpeedMultiplierForCadence)
+        {
+            _measuredToolfaceCadenceSec = Math.Clamp(
+                _measuredToolfaceCadenceSec * _lastSpeedMultiplierForCadence / nextMult,
+                0.1,
+                300.0);
+        }
+        _lastSpeedMultiplierForCadence = nextMult;
         NotifyPlaybackSpeedSelectionFlags();
         SaveSettingsIfReady();
         if (_isSmpMode && !string.IsNullOrEmpty(_pendingSmpPath))
@@ -1283,7 +1319,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (!value)
         {
+            _lastToolfaceAgingClockSec = _clockSeconds();
             ApplyCachedToolfaceForCurrentFilter(clearIfMissing: false);
+            UpdateToolfaceElapsedAndTrail();
         }
     }
 
@@ -1318,15 +1356,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ToolfaceHistoryLength = normalized;
         if (normalized == 0)
         {
+            _toolfaceTrail.Clear();
             ToolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
+            ToolfaceHistoryFreshness = Array.Empty<double>();
         }
-        else if (ToolfaceHistory.Count > normalized)
+        else
         {
-            var trimmed = new List<ToolfaceHistoryPoint>(normalized);
-            int start = ToolfaceHistory.Count - normalized;
-            for (int i = start; i < ToolfaceHistory.Count; i++)
-                trimmed.Add(ToolfaceHistory[i]);
-            ToolfaceHistory = trimmed;
+            _toolfaceTrail.RemoveAll(e => e.AgeSlots >= normalized);
+            if (_toolfaceTrail.Count > normalized)
+                _toolfaceTrail.RemoveRange(0, _toolfaceTrail.Count - normalized);
+            PublishToolfaceTrailSnapshot(normalized, rebuildPoints: true);
         }
         SaveSettingsIfReady();
     }
@@ -1375,7 +1414,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ClearToolfaceHistory()
     {
-        _dispatchToUi(() => ToolfaceHistory = Array.Empty<ToolfaceHistoryPoint>());
+        _dispatchToUi(() =>
+        {
+            _toolfaceTrail.Clear();
+            ToolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
+            ToolfaceHistoryFreshness = Array.Empty<double>();
+        });
     }
 
     private void ApplyCachedToolfaceForCurrentFilter(bool clearIfMissing)
@@ -1888,6 +1932,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _dispatchToUi(() =>
         {
             LockedProfile = null;
+            ClearSyncDependentVectorsAndCodes();
             ApplySpSearchStatus(updated);
             StatusBanner = rc == DspStatusCode.Ok
                 ? "Синхронизация отменена (текущая гипотеза временно исключена)."
@@ -1922,6 +1967,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _lastSpLockCount = 0;
             LockedProfile = null;
             SyncCorrHistory = Array.Empty<int>();
+            ClearSyncDependentVectorsAndCodes();
             ApplySpSearchStatus(updated);
             StatusBanner = rc == DspStatusCode.Ok
                 ? "История накопления СП полностью сброшена."
@@ -2047,7 +2093,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (!hasSignal && !hasSpecSignal && spTrace is null && spStatus is null)
+        bool hasToolfaceClock = Volatile.Read(ref _hasToolfaceClockWork) != 0;
+        if (!hasSignal && !hasSpecSignal && spTrace is null && spStatus is null && !hasToolfaceClock)
             return;
 
         SpectrumSnapshot? spec = null;
@@ -2152,6 +2199,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (spStatus is not null)
             {
                 ApplySpSearchStatus(spStatus);
+            }
+
+            if (hasToolfaceClock)
+            {
+                UpdateToolfaceElapsedAndTrail();
             }
         });
     }
@@ -2517,10 +2569,34 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         return anyNonZero ? result : null;
     }
 
+    private void ClearSyncDependentVectorsAndCodes()
+    {
+        if (DecodedVectors.Count > 0)
+            DecodedVectors.Clear();
+        LatestCodeScoresPct = null;
+        LatestWinningCode5Bit = -1;
+    }
+
+    private static string BuildSyncLostStatusMessage(DspSpSearchState state, string rejectReason)
+    {
+        string stage = state switch
+        {
+            DspSpSearchState.Recovery => "восстановление СП...",
+            DspSpSearchState.Verifying => "проверка гипотезы СП...",
+            DspSpSearchState.Candidate => "кандидат СП...",
+            _ => "поиск СП..."
+        };
+        return string.IsNullOrEmpty(rejectReason)
+            ? $"Синхронизация СП потеряна — {stage}"
+            : $"Синхронизация СП потеряна ({rejectReason}) — {stage}";
+    }
+
     private void ApplySpSearchStatus(SpSearchStatusSnapshot? status)
     {
         if (status is null)
         {
+            bool wasTracking = _wasSpTracking;
+            _wasSpTracking = false;
             SpSearchState = DspSpSearchState.Search;
             SpSearchStateLabel = "Поиск";
             SpSearchBranchLabel = "—";
@@ -2531,8 +2607,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             HasSpRejectReason = false;
             IsSpPeriodFrozen = false;
             SpHeaderBadge = string.Empty;
+            IsSpSynchronized = false;
+            if (wasTracking)
+            {
+                ClearSyncDependentVectorsAndCodes();
+                IsSpSyncLost = true;
+            }
+            ShowVectorsEmptyState = DecodedVectors.Count == 0;
+            VectorsStatusMessage = IsSpSyncLost
+                ? "Синхронизация СП потеряна — поиск СП..."
+                : "Ожидание синхронизации СП...";
             return;
         }
+
+        if (status.EstimatedPeriodSec > 0.5 && double.IsFinite(status.EstimatedPeriodSec))
+            _lastSpPeriodSec = status.EstimatedPeriodSec;
+        else if (status.NominalPeriodSec > 0.5 && double.IsFinite(status.NominalPeriodSec))
+            _lastSpPeriodSec = status.NominalPeriodSec;
 
         SpSearchState = status.State;
         SpSearchStateLabel = FormatSpSearchState(status.State);
@@ -2547,6 +2638,46 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         HasSpRejectReason = !string.IsNullOrEmpty(reject);
         IsSpPeriodFrozen = status.PeriodFrozen;
         SpHeaderBadge = FormatSpHeaderBadge(status);
+
+        bool isTracking = status.State == DspSpSearchState.Tracking;
+        if (isTracking)
+        {
+            _wasSpTracking = true;
+            _hadSpSyncInSession = true;
+            IsSpSynchronized = true;
+            IsSpSyncLost = false;
+            ShowVectorsEmptyState = DecodedVectors.Count == 0;
+            VectorsStatusMessage = DecodedVectors.Count == 0 ? "Ожидание первого вектора..." : string.Empty;
+        }
+        else
+        {
+            bool justLost = _wasSpTracking;
+            bool lostByReason = status.State == DspSpSearchState.Recovery
+                || status.LastRejectReason is DspSpRejectReason.SignalLost
+                    or DspSpRejectReason.BadCodes
+                    or DspSpRejectReason.ManualCancel
+                    or DspSpRejectReason.Outlier
+                    or DspSpRejectReason.GapReset;
+            _wasSpTracking = false;
+            IsSpSynchronized = false;
+            bool syncLost = _hadSpSyncInSession || lostByReason;
+            IsSpSyncLost = syncLost;
+
+            if (justLost || lostByReason)
+            {
+                ClearSyncDependentVectorsAndCodes();
+            }
+
+            ShowVectorsEmptyState = DecodedVectors.Count == 0;
+            VectorsStatusMessage = syncLost
+                ? BuildSyncLostStatusMessage(status.State, reject)
+                : status.State switch
+                {
+                    DspSpSearchState.Verifying => "Проверка синхронизации СП...",
+                    DspSpSearchState.Candidate => "Найден кандидат СП — ожидание захвата...",
+                    _ => "Ожидание синхронизации СП..."
+                };
+        }
     }
 
     private void WakeSupervisor()
@@ -2645,6 +2776,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             LiveSyncCorrTrace = null;
             LiveSyncCorrSignedPct = 0;
             LiveSyncPeakPct = 0;
+            _wasSpTracking = false;
+            _hadSpSyncInSession = false;
+            _lastSpPeriodSec = 0.0;
+            IsSpSyncLost = false;
+            ClearSyncDependentVectorsAndCodes();
             ClearTelemetryReliabilityState();
             ApplySpSearchStatus(null);
         });
@@ -2742,6 +2878,96 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    private double GetNominalToolfaceCadenceSec()
+    {
+        DspFrameFormat format = SelectedFormat?.Format ?? DspFrameFormat.StdGk;
+        int speedMult = _isSmpMode ? Math.Max(1, SelectedSpeed?.Multiplier ?? 1) : 1;
+        double? knownPeriod = _lastSpPeriodSec > 0.5 ? _lastSpPeriodSec : null;
+        return ToolfaceSettingsHelper.EstimateNominalOtkIntervalSec(format, CarrierFreqHz, knownPeriod, speedMult);
+    }
+
+    private double GetEffectiveToolfaceCadenceSec()
+    {
+        if (_measuredToolfaceCadenceSec > 0.05 && double.IsFinite(_measuredToolfaceCadenceSec))
+            return Math.Clamp(_measuredToolfaceCadenceSec, 0.1, 300.0);
+        return GetNominalToolfaceCadenceSec();
+    }
+
+    private void PublishToolfaceTrailSnapshot(int maxTrail, bool rebuildPoints)
+    {
+        int count = _toolfaceTrail.Count;
+        if (count == 0 || maxTrail <= 0)
+        {
+            if (ToolfaceHistory.Count > 0)
+                ToolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
+            if (ToolfaceHistoryFreshness.Count > 0)
+                ToolfaceHistoryFreshness = Array.Empty<double>();
+            return;
+        }
+
+        if (rebuildPoints || ToolfaceHistory.Count != count)
+        {
+            var points = new ToolfaceHistoryPoint[count];
+            for (int i = 0; i < count; i++)
+                points[i] = new ToolfaceHistoryPoint(_toolfaceTrail[i].AngleDeg, _toolfaceTrail[i].Channel);
+            ToolfaceHistory = points;
+        }
+
+        var freshness = new double[count];
+        for (int i = 0; i < count; i++)
+            freshness[i] = Math.Clamp(1.0 - (_toolfaceTrail[i].AgeSlots / maxTrail), 0.0, 1.0);
+        ToolfaceHistoryFreshness = freshness;
+    }
+
+    private bool AdvanceToolfaceTrailTo(double nowSec, int maxTrail)
+    {
+        double prevSec = _lastToolfaceAgingClockSec ?? nowSec;
+        _lastToolfaceAgingClockSec = nowSec;
+
+        if (_toolfaceTrail.Count == 0 || maxTrail <= 0)
+            return false;
+
+        double dt = nowSec - prevSec;
+        if (dt <= 0.0 || !double.IsFinite(dt))
+            return false;
+
+        double cadenceSec = GetEffectiveToolfaceCadenceSec();
+        double deltaSlots = dt / cadenceSec;
+        if (deltaSlots <= 0.0)
+            return false;
+
+        bool removedAny = false;
+        for (int i = _toolfaceTrail.Count - 1; i >= 0; i--)
+        {
+            _toolfaceTrail[i].AgeSlots += deltaSlots;
+            if (_toolfaceTrail[i].AgeSlots >= maxTrail)
+            {
+                _toolfaceTrail.RemoveAt(i);
+                removedAny = true;
+            }
+        }
+
+        PublishToolfaceTrailSnapshot(maxTrail, rebuildPoints: removedAny);
+        return true;
+    }
+
+    private void UpdateToolfaceElapsedAndTrail()
+    {
+        double nowSec = _clockSeconds();
+        if (_lastToolfaceReceivedClockSec.HasValue)
+        {
+            double elapsed = Math.Max(0.0, nowSec - _lastToolfaceReceivedClockSec.Value);
+            ToolfaceElapsedSec = elapsed;
+            ToolfaceElapsedText = ToolfaceSettingsHelper.FormatElapsedInterval(elapsed);
+        }
+
+        if (ToolfaceIsFrozen)
+            return;
+
+        int maxTrail = ToolfaceSettingsHelper.NormalizeHistoryLength(ToolfaceHistoryLength);
+        AdvanceToolfaceTrailTo(nowSec, maxTrail);
+    }
+
     private void OnToolfaceReceived(object? sender, ToolfaceReading reading)
     {
         _dispatchToUi(() =>
@@ -2768,6 +2994,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 if (lowRelBlocked)
                     return;
 
+                double nowSec = _clockSeconds();
+                double nominalCadence = GetNominalToolfaceCadenceSec();
+                if (_lastToolfaceReceivedClockSec.HasValue)
+                {
+                    double dtFromLast = nowSec - _lastToolfaceReceivedClockSec.Value;
+                    double maxLearnInterval = Math.Max(15.0, nominalCadence * 3.0);
+                    if (dtFromLast >= 0.05 && dtFromLast <= maxLearnInterval)
+                    {
+                        _measuredToolfaceCadenceSec = _measuredToolfaceCadenceSec <= 0.0
+                            ? dtFromLast
+                            : (_measuredToolfaceCadenceSec * 0.65 + dtFromLast * 0.35);
+                    }
+                }
+                _lastToolfaceReceivedClockSec = nowSec;
+                Volatile.Write(ref _hasToolfaceClockWork, 1);
+                ToolfaceElapsedSec = 0.0;
+                ToolfaceElapsedText = ToolfaceSettingsHelper.FormatElapsedInterval(0.0);
+
                 _hadValidToolfaceInCurrentFrame = true;
                 IsToolfaceAngleValid = true;
                 ToolfaceAngleDeg = reading.AngleDeg;
@@ -2779,17 +3023,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 int maxTrail = ToolfaceSettingsHelper.NormalizeHistoryLength(ToolfaceHistoryLength);
                 if (maxTrail > 0)
                 {
-                    var trail = new List<ToolfaceHistoryPoint>(ToolfaceHistory)
+                    AdvanceToolfaceTrailTo(nowSec, maxTrail);
+                    _toolfaceTrail.Add(new ToolfaceTrailEntry
                     {
-                        new(reading.AngleDeg, reading.Channel)
-                    };
-                    while (trail.Count > maxTrail)
-                        trail.RemoveAt(0);
-                    ToolfaceHistory = trail;
+                        AngleDeg = reading.AngleDeg,
+                        Channel = reading.Channel,
+                        AgeSlots = 0.0
+                    });
+                    while (_toolfaceTrail.Count > maxTrail)
+                        _toolfaceTrail.RemoveAt(0);
+                    PublishToolfaceTrailSnapshot(maxTrail, rebuildPoints: true);
                 }
-                else if (ToolfaceHistory.Count > 0)
+                else if (_toolfaceTrail.Count > 0 || ToolfaceHistory.Count > 0)
                 {
+                    _toolfaceTrail.Clear();
                     ToolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
+                    ToolfaceHistoryFreshness = Array.Empty<double>();
                 }
             }
             else if (!IsToolfaceAngleValid)
@@ -2808,6 +3057,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _dispatchToUi(() =>
         {
+            _wasSpTracking = true;
+            _hadSpSyncInSession = true;
+            IsSpSynchronized = true;
+            IsSpSyncLost = false;
+            ShowVectorsEmptyState = false;
+            VectorsStatusMessage = string.Empty;
+
             if (reading.VectorIndex == 0)
                 DecodedVectors.Clear();
 
@@ -3033,8 +3289,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _hadValidToolfaceInCurrentFrame = false;
         _lastValidToolfaceByChannel.Clear();
         _lastValidToolfaceAny = null;
+        _toolfaceTrail.Clear();
+        _lastToolfaceReceivedClockSec = null;
+        _lastToolfaceAgingClockSec = null;
+        _measuredToolfaceCadenceSec = 0.0;
+        Volatile.Write(ref _hasToolfaceClockWork, 0);
+        ToolfaceElapsedSec = null;
+        ToolfaceElapsedText = "—";
         IsToolfaceAngleValid = false;
         ToolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
+        ToolfaceHistoryFreshness = Array.Empty<double>();
         _toolfaceMinRel = null;
         _zuMinRel = null;
         _azimuthMinRel = null;

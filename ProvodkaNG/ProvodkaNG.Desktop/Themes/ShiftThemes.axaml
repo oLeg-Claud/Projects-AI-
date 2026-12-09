@@ -89,6 +89,14 @@
     <Setter Property="Opacity" Value="0.68" />
   </Style>
 
+  <Style Selector="TextBlock.sync-lost">
+    <Setter Property="Foreground" Value="{DynamicResource StatusAlarmBrush}" />
+  </Style>
+
+  <Style Selector="Border.sync-lost">
+    <Setter Property="BorderBrush" Value="{DynamicResource StatusAlarmBrush}" />
+  </Style>
+
   <Style Selector="TextBlock.section-title">
     <Setter Property="FontSize" Value="12" />
     <Setter Property="FontWeight" Value="Bold" />

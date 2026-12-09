@@ -43,6 +43,15 @@ public sealed class CorrelationControl : Control
     public static readonly StyledProperty<string> SpStatusBadgeProperty =
         AvaloniaProperty.Register<CorrelationControl, string>(nameof(SpStatusBadge), string.Empty);
 
+    public static readonly StyledProperty<bool> IsSpSynchronizedProperty =
+        AvaloniaProperty.Register<CorrelationControl, bool>(nameof(IsSpSynchronized), false);
+
+    public static readonly StyledProperty<bool> IsSpSyncLostProperty =
+        AvaloniaProperty.Register<CorrelationControl, bool>(nameof(IsSpSyncLost), false);
+
+    public static readonly StyledProperty<string> SyncStatusTextProperty =
+        AvaloniaProperty.Register<CorrelationControl, string>(nameof(SyncStatusText), string.Empty);
+
     static CorrelationControl()
     {
         AffectsRender<CorrelationControl>(
@@ -55,7 +64,10 @@ public sealed class CorrelationControl : Control
             LatestSyncCorrPctProperty,
             LastPikDriftProperty,
             IsDarkThemeProperty,
-            SpStatusBadgeProperty);
+            SpStatusBadgeProperty,
+            IsSpSynchronizedProperty,
+            IsSpSyncLostProperty,
+            SyncStatusTextProperty);
     }
 
     public CorrelationControl()
@@ -125,6 +137,24 @@ public sealed class CorrelationControl : Control
         set => SetValue(SpStatusBadgeProperty, value);
     }
 
+    public bool IsSpSynchronized
+    {
+        get => GetValue(IsSpSynchronizedProperty);
+        set => SetValue(IsSpSynchronizedProperty, value);
+    }
+
+    public bool IsSpSyncLost
+    {
+        get => GetValue(IsSpSyncLostProperty);
+        set => SetValue(IsSpSyncLostProperty, value);
+    }
+
+    public string SyncStatusText
+    {
+        get => GetValue(SyncStatusTextProperty);
+        set => SetValue(SyncStatusTextProperty, value);
+    }
+
     public override void Render(DrawingContext context)
     {
         base.Render(context);
@@ -140,6 +170,8 @@ public sealed class CorrelationControl : Control
         var zeroPen = new Pen(new SolidColorBrush(dark ? Color.Parse("#334155") : Color.Parse("#94A3B8")), 1.2);
         var mutedBrush = new SolidColorBrush(dark ? Color.Parse("#94A3B8") : Color.Parse("#475569"));
         var okBrush = new SolidColorBrush(dark ? Color.Parse("#10B981") : Color.Parse("#047857"));
+        var warnBrush = new SolidColorBrush(dark ? Color.Parse("#F59E0B") : Color.Parse("#B45309"));
+        var alarmBrush = new SolidColorBrush(dark ? Color.Parse("#EF4444") : Color.Parse("#B91C1C"));
         var barIdleBrush = new SolidColorBrush(dark ? Color.Parse("#334155") : Color.Parse("#94A3B8"));
         var barWinPosBrush = new SolidColorBrush(dark ? Color.Parse("#10B981") : Color.Parse("#047857"));
         var barWinNegBrush = new SolidColorBrush(dark ? Color.Parse("#22D3EE") : Color.Parse("#0284C7"));
@@ -151,19 +183,29 @@ public sealed class CorrelationControl : Control
         double padR = 10;
         double plotW = Math.Max(10, w - padL - padR);
 
+        bool synced = IsSpSynchronized || WinningCode5Bit >= 0;
+        bool syncLost = !synced && IsSpSyncLost;
+
         // --- TOP ZONE (38%): Live |СП| Correlation + Locked Peaks ---
         double topY = 22;
         double topH = Math.Max(32, (h - 46) * 0.38);
         int thr = Math.Clamp(DcpThreshold, 0, 100);
 
         string badge = string.IsNullOrWhiteSpace(SpStatusBadge) ? string.Empty : $"   [{SpStatusBadge}]";
+        string spHeaderStr = syncLost
+            ? $"СП: ПОТЕРЯ СИНХРОНИЗАЦИИ   Пик: {LiveSyncPeakPct}%   Порог: {thr}%{badge}"
+            : !synced
+                ? $"СП: нет синхронизации   Пик: {LiveSyncPeakPct}%   Порог: {thr}%{badge}"
+                : $"СП: захв. {LatestSyncCorrPct}%   Пик: {LiveSyncPeakPct}%   Порог: {thr}%   Дрейф: {LastPikDrift:+#;-#;0}{badge}";
+        IBrush spHeaderBrush = syncLost ? alarmBrush : (synced ? okBrush : warnBrush);
+
         var spHeader = new FormattedText(
-            $"СП: захв. {LatestSyncCorrPct}%   Пик: {LiveSyncPeakPct}%   Порог: {thr}%   Дрейф: {LastPikDrift:+#;-#;0}{badge}",
+            spHeaderStr,
             CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight,
             typeface,
             10.5,
-            okBrush);
+            spHeaderBrush);
         context.DrawText(spHeader, new Point(padL, 4));
 
         context.DrawRectangle(null, gridPen, new Rect(padL, topY, plotW, topH));
@@ -190,16 +232,31 @@ public sealed class CorrelationControl : Control
         double botHeaderY = topY + topH + 6;
         string winLabel = WinningCode5Bit >= 0
             ? $"Коды (16)   Победитель: C{WinningCode5Bit & 0x0F} ({WinningCode5Bit:X2}, {(WinningCode5Bit >= 16 ? "-" : "+")})"
-            : "Коды (16) — ожидание вектора...";
+            : syncLost
+                ? "Коды (16) — ПОТЕРЯ СИНХРОНИЗАЦИИ СП"
+                : !synced
+                    ? "Коды (16) — нет синхронизации СП"
+                    : "Коды (16) — ожидание вектора...";
+        IBrush rmHeaderBrush = syncLost ? alarmBrush : (WinningCode5Bit >= 0 ? mutedBrush : (!synced ? warnBrush : mutedBrush));
 
-        var rmHeader = new FormattedText(winLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 10.5, mutedBrush);
+        var rmHeader = new FormattedText(winLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 10.5, rmHeaderBrush);
         context.DrawText(rmHeader, new Point(padL, botHeaderY));
 
         double botY = botHeaderY + 16;
         double botH = Math.Max(28, h - botY - 18);
         double midY = botY + botH * 0.5;
 
-        context.DrawRectangle(null, gridPen, new Rect(padL, botY, plotW, botH));
+        var botRect = new Rect(padL, botY, plotW, botH);
+        if (syncLost)
+        {
+            Color tint = dark ? Color.FromArgb(26, 0xEF, 0x44, 0x44) : Color.FromArgb(20, 0xB9, 0x1C, 0x1C);
+            context.FillRectangle(new SolidColorBrush(tint), botRect);
+            context.DrawRectangle(null, new Pen(alarmBrush, 1.0), botRect);
+        }
+        else
+        {
+            context.DrawRectangle(null, gridPen, botRect);
+        }
         context.DrawLine(zeroPen, new Point(padL, midY), new Point(padL + plotW, midY));
 
         // +100% / 0 / -100% axis ticks
@@ -230,6 +287,32 @@ public sealed class CorrelationControl : Control
 
             var cLbl = new FormattedText(c.ToString("X", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 9.0, c == winBase ? okBrush : mutedBrush);
             context.DrawText(cLbl, new Point(padL + c * slotW + (slotW - cLbl.Width) * 0.5, botY + botH + 2));
+        }
+
+        if (WinningCode5Bit < 0 && !synced)
+        {
+            string overlayMsg = !string.IsNullOrWhiteSpace(SyncStatusText)
+                ? SyncStatusText
+                : (syncLost ? "Синхронизация СП потеряна — поиск СП..." : "Ожидание синхронизации СП...");
+            var overlayFt = new FormattedText(
+                overlayMsg,
+                CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight,
+                typeface,
+                11.0,
+                syncLost ? alarmBrush : mutedBrush);
+
+            using (context.PushClip(botRect))
+            {
+                double ox = padL + Math.Max(6, (plotW - overlayFt.Width) * 0.5);
+                double oy = botY + Math.Max(4, (botH - overlayFt.Height) * 0.5);
+                var pillRect = new Rect(ox - 8, oy - 3, overlayFt.Width + 16, overlayFt.Height + 6);
+                Color pillBg = dark ? Color.FromArgb(215, 0x0F, 0x15, 0x1D) : Color.FromArgb(230, 0xF8, 0xFA, 0xFC);
+                context.FillRectangle(new SolidColorBrush(pillBg), pillRect, 4.0f);
+                if (syncLost)
+                    context.DrawRectangle(null, new Pen(alarmBrush, 1.0), pillRect, 4.0f, 4.0f);
+                context.DrawText(overlayFt, new Point(ox, oy));
+            }
         }
     }
 }

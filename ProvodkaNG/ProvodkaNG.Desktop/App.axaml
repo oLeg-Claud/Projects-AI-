@@ -385,6 +385,9 @@
                                  LatestSyncCorrPct="{Binding Main.SyncCorrPct}"
                                  LastPikDrift="{Binding Main.LastPikDrift}"
                                  SpStatusBadge="{Binding Main.SpHeaderBadge}"
+                                 IsSpSynchronized="{Binding Main.IsSpSynchronized}"
+                                 IsSpSyncLost="{Binding Main.IsSpSyncLost}"
+                                 SyncStatusText="{Binding Main.VectorsStatusMessage}"
                                  IsDarkTheme="{Binding Main.IsDarkTheme}" />
       </Border>
     </DataTemplate>
@@ -472,31 +475,57 @@
     <!-- 7. Окно: Векторы RM(1,4) — перенос по строкам при заполнении ширины окна -->
     <DataTemplate x:DataType="dp:VectorsTool">
       <Border Background="{DynamicResource BgPanelBrush}" Padding="8">
-        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-          <ItemsControl ItemsSource="{Binding Main.DecodedVectors}">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate>
-                <WrapPanel Orientation="Horizontal" />
-              </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:VectorCellViewModel">
-                <Border Background="{DynamicResource BgCardBrush}"
-                        BorderBrush="{Binding StatusBrush}"
-                        BorderThickness="1"
-                        CornerRadius="3"
-                        Margin="0,0,4,4"
-                        Padding="6,3">
-                  <StackPanel HorizontalAlignment="Center">
-                    <TextBlock Text="{Binding Index, StringFormat='V{0}'}" FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" />
-                    <TextBlock Text="{Binding CodeHex}" FontSize="12" FontWeight="Bold" FontFamily="Consolas, monospace" HorizontalAlignment="Center" />
-                    <TextBlock Text="{Binding ReliabilityPct, StringFormat='{}{0}%'}" FontSize="9" Foreground="{Binding StatusBrush}" HorizontalAlignment="Center" />
-                  </StackPanel>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-        </ScrollViewer>
+        <Grid>
+          <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding Main.DecodedVectors}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:VectorCellViewModel">
+                  <Border Background="{DynamicResource BgCardBrush}"
+                          BorderBrush="{Binding StatusBrush}"
+                          BorderThickness="1"
+                          CornerRadius="3"
+                          Margin="0,0,4,4"
+                          Padding="6,3">
+                    <StackPanel HorizontalAlignment="Center">
+                      <TextBlock Text="{Binding Index, StringFormat='V{0}'}" FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" />
+                      <TextBlock Text="{Binding CodeHex}" FontSize="12" FontWeight="Bold" FontFamily="Consolas, monospace" HorizontalAlignment="Center" />
+                      <TextBlock Text="{Binding ReliabilityPct, StringFormat='{}{0}%'}" FontSize="9" Foreground="{Binding StatusBrush}" HorizontalAlignment="Center" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+
+          <Border IsVisible="{Binding Main.ShowVectorsEmptyState}"
+                  Classes="kpi-card"
+                  Classes.sync-lost="{Binding Main.IsSpSyncLost}"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Center"
+                  Padding="14,10">
+            <StackPanel Spacing="3" HorizontalAlignment="Center">
+              <TextBlock Text="{Binding Main.VectorsStatusMessage}"
+                         Classes="text-secondary"
+                         Classes.sync-lost="{Binding Main.IsSpSyncLost}"
+                         FontSize="12"
+                         FontWeight="SemiBold"
+                         FontFamily="Consolas, monospace"
+                         TextWrapping="Wrap"
+                         HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding Main.SpHeaderBadge}"
+                         IsVisible="{Binding Main.IsSpSyncLost}"
+                         Classes="text-secondary"
+                         FontSize="10.5"
+                         FontFamily="Consolas, monospace"
+                         HorizontalAlignment="Center" />
+            </StackPanel>
+          </Border>
+        </Grid>
       </Border>
     </DataTemplate>
 
@@ -510,8 +539,10 @@
                                     IsAngleValid="{Binding Main.IsToolfaceAngleValid}"
                                     ReliabilityPct="{Binding Main.ToolfaceReliabilityPct}"
                                     LatencyMs="{Binding Main.ToolfaceLatencyMs}"
+                                    ElapsedText="{Binding Main.ToolfaceElapsedText}"
                                     Channel="{Binding Main.ToolfaceChannel}"
                                     HistoryAngles="{Binding Main.ToolfaceHistory}"
+                                    HistoryFreshness="{Binding Main.ToolfaceHistoryFreshness}"
                                     IsLowReliability="{Binding Main.IsToolfaceLowReliability}"
                                     AngleFormat="{Binding Main.ToolfaceAngleFormat}"
                                     OffsetDeg="{Binding Main.ToolfaceOffsetDeg}"
@@ -536,8 +567,13 @@
             </Border>
             <Border Grid.Row="0" Grid.Column="1" Classes="kpi-card">
               <StackPanel>
-                <TextBlock Text="ЗАДЕРЖКА ЦОС" Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.ToolfaceLatencyMs, StringFormat='{}{0:0.00} мс'}" FontSize="16" FontWeight="Bold" FontFamily="Consolas, monospace" Foreground="{DynamicResource StatusOkBrush}" />
+                <TextBlock Text="ИНТЕРВАЛ ОТК" Classes="kpi-label" />
+                <TextBlock Text="{Binding Main.ToolfaceElapsedText}"
+                           Classes="status-ok"
+                           Classes.sync-lost="{Binding Main.IsSpSyncLost}"
+                           FontSize="16"
+                           FontWeight="Bold"
+                           FontFamily="Consolas, monospace" />
               </StackPanel>
             </Border>
             <Border Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Classes="kpi-card">

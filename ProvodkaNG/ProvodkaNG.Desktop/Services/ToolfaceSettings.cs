@@ -134,4 +134,60 @@ public static class ToolfaceSettingsHelper
 
         return string.Create(CultureInfo.InvariantCulture, $"{a:0.0}°");
     }
+
+    public static string FormatElapsedInterval(double? elapsedSec)
+    {
+        if (!elapsedSec.HasValue || !double.IsFinite(elapsedSec.Value) || elapsedSec.Value < 0.0)
+            return "—";
+
+        double sec = elapsedSec.Value;
+        if (sec < 60.0)
+            return string.Create(CultureInfo.InvariantCulture, $"{sec:0.0} с");
+
+        int totalSeconds = (int)Math.Floor(sec);
+        if (totalSeconds < 3600)
+        {
+            int mins = totalSeconds / 60;
+            int remSec = totalSeconds % 60;
+            return string.Create(CultureInfo.InvariantCulture, $"{mins}м {remSec:00}с");
+        }
+
+        int hours = totalSeconds / 3600;
+        int remMins = (totalSeconds % 3600) / 60;
+        return string.Create(CultureInfo.InvariantCulture, $"{hours}ч {remMins:00}м");
+    }
+
+    public static double EstimateNominalOtkIntervalSec(
+        DspFrameFormat format,
+        double carrierFreqHz,
+        double? knownFramePeriodSec = null,
+        int playbackSpeedMultiplier = 1)
+    {
+        double frameSec;
+        if (knownFramePeriodSec.HasValue && double.IsFinite(knownFramePeriodSec.Value) && knownFramePeriodSec.Value > 0.5)
+        {
+            frameSec = knownFramePeriodSec.Value;
+        }
+        else
+        {
+            double carrier = double.IsFinite(carrierFreqHz) && carrierFreqHz > 0.1 ? carrierFreqHz : 5.0;
+            int physVectors = format switch
+            {
+                DspFrameFormat.NdmGkRetr => 111,
+                DspFrameFormat.GkRetr => 47,
+                DspFrameFormat.Std => 33,
+                DspFrameFormat.StdRetr => 41,
+                DspFrameFormat.Geomash => 34,
+                DspFrameFormat.GeomashRetr => 36,
+                _ => 39
+            };
+            double totalChips = DspConstants.SyncChips + physVectors * DspConstants.VecChips;
+            frameSec = totalChips / (2.0 * carrier);
+        }
+
+        double otkSlotsPerFrame = format == DspFrameFormat.NdmGkRetr ? 7.0 : 4.0;
+        double speedMult = playbackSpeedMultiplier > 0 ? playbackSpeedMultiplier : 1.0;
+        double nominal = (frameSec / otkSlotsPerFrame) / speedMult;
+        return Math.Clamp(nominal, 0.25, 120.0);
+    }
 }

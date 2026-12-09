@@ -66,6 +66,12 @@ public sealed class ToolfaceDialControl : Control
     public static readonly StyledProperty<bool> IsFrozenProperty =
         AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(IsFrozen), false);
 
+    public static readonly StyledProperty<string> ElapsedTextProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, string>(nameof(ElapsedText), "—");
+
+    public static readonly StyledProperty<IReadOnlyList<double>?> HistoryFreshnessProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, IReadOnlyList<double>?>(nameof(HistoryFreshness));
+
     static ToolfaceDialControl()
     {
         AffectsRender<ToolfaceDialControl>(
@@ -84,7 +90,9 @@ public sealed class ToolfaceDialControl : Control
             ToleranceDegProperty,
             ShowCrosshairsProperty,
             HistoryMatchChannelProperty,
-            IsFrozenProperty);
+            IsFrozenProperty,
+            ElapsedTextProperty,
+            HistoryFreshnessProperty);
     }
 
     public ToolfaceDialControl()
@@ -188,6 +196,18 @@ public sealed class ToolfaceDialControl : Control
         set => SetValue(IsFrozenProperty, value);
     }
 
+    public string ElapsedText
+    {
+        get => GetValue(ElapsedTextProperty);
+        set => SetValue(ElapsedTextProperty, value);
+    }
+
+    public IReadOnlyList<double>? HistoryFreshness
+    {
+        get => GetValue(HistoryFreshnessProperty);
+        set => SetValue(HistoryFreshnessProperty, value);
+    }
+
     public override void Render(DrawingContext context)
     {
         base.Render(context);
@@ -288,25 +308,30 @@ public sealed class ToolfaceDialControl : Control
             }
         }
 
-        // History trail dots (each dot keeps its own channel color; optionally filtered to active channel)
-        if (hasValidAngle && HistoryAngles is { Count: > 0 } trail)
+        // History trail dots (each dot keeps its own channel color and ages smoothly at synchronized OTK cadence)
+        if (HistoryAngles is { Count: > 0 } trail)
         {
+            IReadOnlyList<double>? freshness = HistoryFreshness;
+            bool useFreshness = freshness is not null && freshness.Count == trail.Count;
             bool matchOnly = HistoryMatchChannel;
             int visibleCount = 0;
-            if (matchOnly)
+            if (!useFreshness)
             {
-                for (int i = 0; i < trail.Count; i++)
+                if (matchOnly)
                 {
-                    if (trail[i].Channel == Channel)
-                        visibleCount++;
+                    for (int i = 0; i < trail.Count; i++)
+                    {
+                        if (trail[i].Channel == Channel)
+                            visibleCount++;
+                    }
+                }
+                else
+                {
+                    visibleCount = trail.Count;
                 }
             }
-            else
-            {
-                visibleCount = trail.Count;
-            }
 
-            if (visibleCount > 0)
+            if (useFreshness || visibleCount > 0)
             {
                 int idx = 0;
                 for (int i = 0; i < trail.Count; i++)
@@ -317,11 +342,13 @@ public sealed class ToolfaceDialControl : Control
 
                     double ptAngle = ToolfaceSettingsHelper.NormalizeAngle360(pt.AngleDeg + offset);
                     double rad = (ptAngle - 90.0) * Math.PI / 180.0;
-                    double t = (double)(idx + 1) / (visibleCount + 1);
+                    double t = useFreshness
+                        ? Math.Clamp(freshness![i], 0.0, 1.0)
+                        : (double)(idx + 1) / (visibleCount + 1);
                     idx++;
-                    double dotR = outerRadius * (0.72 + 0.14 * t);
-                    double dotSize = 2.5 + 3.0 * t;
-                    byte alpha = (byte)(60 + 170 * t);
+                    double dotR = outerRadius * (0.70 + 0.16 * t);
+                    double dotSize = 2.0 + 3.5 * t;
+                    byte alpha = (byte)Math.Clamp((int)Math.Round(24.0 + 206.0 * t), 0, 255);
 
                     Color dotColor = ResolveChannelAccentColor(pt.Channel, dark);
                     var dotBrush = new SolidColorBrush(Color.FromArgb(alpha, dotColor.R, dotColor.G, dotColor.B));
@@ -379,7 +406,8 @@ public sealed class ToolfaceDialControl : Control
             hasValidAngle ? readoutBrush : (lowRel ? readoutBrush : textMuted));
         context.DrawText(angleText, new Point(center.X - angleText.Width * 0.5, center.Y - angleText.Height * 0.5));
 
-        string metaStr = $"ДСП {ReliabilityPct}%  •  {LatencyMs:0.00} мс";
+        string elapsedStr = string.IsNullOrWhiteSpace(ElapsedText) ? "—" : ElapsedText;
+        string metaStr = $"ДСП {ReliabilityPct}%  •  {elapsedStr}";
         var metaText = new FormattedText(
             metaStr,
             CultureInfo.InvariantCulture,
