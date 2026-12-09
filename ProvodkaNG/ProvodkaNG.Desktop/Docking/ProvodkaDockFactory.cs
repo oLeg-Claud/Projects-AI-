@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
 using Dock.Avalonia.Controls;
 using Dock.Model.Controls;
 using Dock.Model.Core;
@@ -64,6 +65,10 @@ public sealed class ProvodkaDockFactory : Factory
                 {
                     RequestedThemeVariant = app.RequestedThemeVariant
                 };
+                if (app.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow.Icon: { } appIcon })
+                {
+                    host.Icon = appIcon;
+                }
                 OscilloscopeContextMenuHelper.AttachToWindow(host, _main);
                 return host;
             }
