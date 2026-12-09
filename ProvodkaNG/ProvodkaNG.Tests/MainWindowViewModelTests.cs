@@ -1809,4 +1809,36 @@ public sealed class MainWindowViewModelTests
         Assert.Empty(vm.ToolfaceHistory);
         Assert.Empty(vm.ToolfaceHistoryFreshness);
     }
+
+    [Fact]
+    public void ToolfaceDial_TryComputeAngleFromPoint_ResolvesCompassAnglesAndRejectsCenterOrOutside()
+    {
+        var size = new Avalonia.Size(200, 200);
+
+        // Top (12 o'clock) = 0°
+        Assert.True(ProvodkaNG.Desktop.Controls.ToolfaceDialControl.TryComputeAngleFromPoint(size, new Avalonia.Point(100, 20), out double topDeg));
+        Assert.Equal(0.0, topDeg, precision: 3);
+
+        // Right (3 o'clock) = 90°
+        Assert.True(ProvodkaNG.Desktop.Controls.ToolfaceDialControl.TryComputeAngleFromPoint(size, new Avalonia.Point(180, 100), out double rightDeg));
+        Assert.Equal(90.0, rightDeg, precision: 3);
+
+        // Bottom (6 o'clock) = 180°
+        Assert.True(ProvodkaNG.Desktop.Controls.ToolfaceDialControl.TryComputeAngleFromPoint(size, new Avalonia.Point(100, 180), out double botDeg));
+        Assert.Equal(180.0, botDeg, precision: 3);
+
+        // Left (9 o'clock) = 270°
+        Assert.True(ProvodkaNG.Desktop.Controls.ToolfaceDialControl.TryComputeAngleFromPoint(size, new Avalonia.Point(20, 100), out double leftDeg));
+        Assert.Equal(270.0, leftDeg, precision: 3);
+
+        // Upper-right diagonal = 45°, upper-left diagonal = 315°
+        Assert.True(ProvodkaNG.Desktop.Controls.ToolfaceDialControl.TryComputeAngleFromPoint(size, new Avalonia.Point(150, 50), out double urDeg));
+        Assert.Equal(45.0, urDeg, precision: 3);
+        Assert.True(ProvodkaNG.Desktop.Controls.ToolfaceDialControl.TryComputeAngleFromPoint(size, new Avalonia.Point(50, 50), out double ulDeg));
+        Assert.Equal(315.0, ulDeg, precision: 3);
+
+        // Dead center (< 4 px) and outside bounds are rejected
+        Assert.False(ProvodkaNG.Desktop.Controls.ToolfaceDialControl.TryComputeAngleFromPoint(size, new Avalonia.Point(100, 100), out _));
+        Assert.False(ProvodkaNG.Desktop.Controls.ToolfaceDialControl.TryComputeAngleFromPoint(size, new Avalonia.Point(100, 220), out _));
+    }
 }

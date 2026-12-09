@@ -72,6 +72,9 @@ public sealed class ToolfaceDialControl : Control
     public static readonly StyledProperty<IReadOnlyList<double>?> HistoryFreshnessProperty =
         AvaloniaProperty.Register<ToolfaceDialControl, IReadOnlyList<double>?>(nameof(HistoryFreshness));
 
+    public static readonly StyledProperty<double?> PreviewTargetAngleDegProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, double?>(nameof(PreviewTargetAngleDeg));
+
     static ToolfaceDialControl()
     {
         AffectsRender<ToolfaceDialControl>(
@@ -92,7 +95,8 @@ public sealed class ToolfaceDialControl : Control
             HistoryMatchChannelProperty,
             IsFrozenProperty,
             ElapsedTextProperty,
-            HistoryFreshnessProperty);
+            HistoryFreshnessProperty,
+            PreviewTargetAngleDegProperty);
     }
 
     public ToolfaceDialControl()
@@ -208,6 +212,36 @@ public sealed class ToolfaceDialControl : Control
         set => SetValue(HistoryFreshnessProperty, value);
     }
 
+    public double? PreviewTargetAngleDeg
+    {
+        get => GetValue(PreviewTargetAngleDegProperty);
+        set => SetValue(PreviewTargetAngleDegProperty, value);
+    }
+
+    /// <summary>
+    /// Converts a pointer position relative to the dial control into a compass angle (0° at top, clockwise).
+    /// Returns false if the point lies outside the dial bounds or right on the dead center (&lt; 4 px).
+    /// </summary>
+    public static bool TryComputeAngleFromPoint(Size boundsSize, Point point, out double angleDeg)
+    {
+        angleDeg = 0.0;
+        if (boundsSize.Width < 60.0 || boundsSize.Height < 60.0)
+            return false;
+        if (point.X < 0.0 || point.Y < 0.0 || point.X > boundsSize.Width || point.Y > boundsSize.Height)
+            return false;
+
+        double dx = point.X - boundsSize.Width * 0.5;
+        double dy = point.Y - boundsSize.Height * 0.5;
+        if (dx * dx + dy * dy < 16.0)
+            return false;
+
+        double deg = Math.Atan2(dy, dx) * 180.0 / Math.PI + 90.0;
+        double normalized = ToolfaceSettingsHelper.NormalizeAngle360(deg);
+        double rounded = Math.Round(normalized, 0, MidpointRounding.AwayFromZero);
+        angleDeg = rounded >= 360.0 ? 0.0 : rounded;
+        return true;
+    }
+
     public override void Render(DrawingContext context)
     {
         base.Render(context);
@@ -255,6 +289,19 @@ public sealed class ToolfaceDialControl : Control
         if (TargetEnabled)
         {
             DrawTargetSector(context, center, innerRadius, outerRadius, TargetAngleDeg, ToleranceDeg, displayedAngle, hasValidAngle, dark);
+        }
+
+        // Preview target direction ray while mouse right-click context menu is open
+        if (PreviewTargetAngleDeg is { } previewDeg && double.IsFinite(previewDeg))
+        {
+            double pRad = (ToolfaceSettingsHelper.NormalizeAngle360(previewDeg) - 90.0) * Math.PI / 180.0;
+            Color previewColor = dark ? Color.Parse("#34D399") : Color.Parse("#059669");
+            var previewBrush = new SolidColorBrush(Color.FromArgb(220, previewColor.R, previewColor.G, previewColor.B));
+            var previewPen = new Pen(previewBrush, 1.8, DashStyle.Dash);
+            Point pIn = new(center.X + Math.Cos(pRad) * (innerRadius * 0.88), center.Y + Math.Sin(pRad) * (innerRadius * 0.88));
+            Point pOut = new(center.X + Math.Cos(pRad) * outerRadius, center.Y + Math.Sin(pRad) * outerRadius);
+            context.DrawLine(previewPen, pIn, pOut);
+            context.DrawEllipse(faceBg, new Pen(previewBrush, 2.0), pOut, 4.5, 4.5);
         }
 
         if (ShowCrosshairs)

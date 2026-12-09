@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using Dock.Avalonia.Controls;
 using Dock.Model.Controls;
+using ProvodkaNG.Desktop.Controls;
 using ProvodkaNG.Desktop.Services;
 using ProvodkaNG.Desktop.ViewModels;
 
@@ -25,7 +26,7 @@ public static class OscilloscopeContextMenuHelper
     {
         window.AddHandler(
             Control.ContextRequestedEvent,
-            (_, e) => HandleTargetElement(e.Source, vm),
+            (_, e) => HandleContextRequested(e, vm),
             RoutingStrategies.Tunnel,
             handledEventsToo: true);
 
@@ -42,6 +43,141 @@ public static class OscilloscopeContextMenuHelper
             },
             RoutingStrategies.Tunnel,
             handledEventsToo: true);
+    }
+
+    private static void HandleContextRequested(ContextRequestedEventArgs e, MainWindowViewModel vm)
+    {
+        if (e.Source is Visual visual &&
+            FindAncestor<ToolTabStripItem>(visual) is null &&
+            TryFindToolfaceClientTarget(visual, out Control? clientRoot, out ToolfaceDialControl? dial))
+        {
+            double? mouseAngleDeg = null;
+            if (e.TryGetPosition(dial, out Point mousePos) &&
+                ToolfaceDialControl.TryComputeAngleFromPoint(dial.Bounds.Size, mousePos, out double computedDeg))
+            {
+                mouseAngleDeg = computedDeg;
+            }
+
+            dial.PreviewTargetAngleDeg = mouseAngleDeg;
+            ContextMenu menu = BuildToolfaceClientContextMenu(vm, dial, clientRoot, mouseAngleDeg);
+            clientRoot.ContextMenu = menu;
+            return;
+        }
+
+        HandleTargetElement(e.Source, vm);
+    }
+
+    private static bool TryFindToolfaceClientTarget(
+        Visual start,
+        out Control clientRoot,
+        out ToolfaceDialControl dial)
+    {
+        clientRoot = null!;
+        dial = null!;
+
+        Visual? current = start;
+        while (current is not null)
+        {
+            if (current is ToolChromeControl)
+                return false;
+
+            if (current is Control ctrl && ctrl.DataContext is ToolfaceTool)
+            {
+                ToolfaceDialControl? foundDial = FindDescendant<ToolfaceDialControl>(ctrl);
+                if (foundDial is not null)
+                {
+                    clientRoot = ctrl;
+                    dial = foundDial;
+                    return true;
+                }
+            }
+
+            current = current.GetVisualParent();
+        }
+
+        return false;
+    }
+
+    private static T? FindDescendant<T>(Visual root) where T : Visual
+    {
+        if (root is T self)
+            return self;
+
+        foreach (Visual child in root.GetVisualChildren())
+        {
+            T? match = FindDescendant<T>(child);
+            if (match is not null)
+                return match;
+        }
+        return null;
+    }
+
+    private static ContextMenu BuildToolfaceClientContextMenu(
+        MainWindowViewModel vm,
+        ToolfaceDialControl dial,
+        Control clientRoot,
+        double? mouseAngleDeg)
+    {
+        var menu = new ContextMenu();
+
+        if (mouseAngleDeg is { } targetByMouse)
+        {
+            string formatted = ToolfaceSettingsHelper.FormatAngle(targetByMouse, vm.ToolfaceAngleFormat);
+            var setMouseTargetItem = new MenuItem
+            {
+                Header = $"Задать целевой угол: {formatted}"
+            };
+            setMouseTargetItem.Click += (_, _) => vm.SetToolfaceTargetDeg(targetByMouse, enableTarget: true);
+            menu.Items.Add(setMouseTargetItem);
+        }
+
+        var snapCurrentItem = new MenuItem
+        {
+            Header = "Задать текущий угол как целевой",
+            IsEnabled = vm.IsToolfaceAngleValid
+        };
+        snapCurrentItem.Click += (_, _) => vm.SetCurrentToolfaceAsTargetCommand.Execute(null);
+        menu.Items.Add(snapCurrentItem);
+
+        menu.Items.Add(CreateCheckItem(
+            "Показать целевой сектор",
+            vm.ToolfaceTargetEnabled,
+            v => vm.ToolfaceTargetEnabled = v));
+
+        var tolSub = new MenuItem { Header = "Допуск сектора" };
+        double[] tolerances = [5.0, 10.0, 15.0, 30.0];
+        foreach (double tol in tolerances)
+        {
+            double targetTol = tol;
+            tolSub.Items.Add(CreateRadioItem(
+                $"±{targetTol:0}°",
+                "TfClientTol",
+                Math.Abs(vm.ToolfaceToleranceDeg - targetTol) < 0.1,
+                () => vm.SetToolfaceToleranceDeg(targetTol)));
+        }
+        menu.Items.Add(tolSub);
+
+        menu.Items.Add(new Separator());
+
+        menu.Items.Add(CreateCheckItem(
+            "Пауза (стоп-кадр)",
+            vm.ToolfaceIsFrozen,
+            v => vm.ToolfaceIsFrozen = v));
+
+        var clearItem = new MenuItem { Header = "Очистить историю точек" };
+        clearItem.Click += (_, _) => vm.ClearToolfaceHistoryCommand.Execute(null);
+        menu.Items.Add(clearItem);
+
+        menu.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(clientRoot.ContextMenu, menu))
+            {
+                dial.PreviewTargetAngleDeg = null;
+                clientRoot.ContextMenu = null;
+            }
+        };
+
+        return menu;
     }
 
     private static void HandleTargetElement(object? source, MainWindowViewModel vm)
