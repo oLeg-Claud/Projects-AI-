@@ -1927,4 +1927,76 @@ public sealed class MainWindowViewModelTests
         Assert.False(factory.IsPanelOpen("UsoControlTool"));
         Assert.True(root.LeftPinnedDockables is null || root.LeftPinnedDockables.Count == 0);
     }
+
+    [Fact]
+    public void TogglePanelOffAndOn_PreservesLiveVisibleBoundsProportions_AndRepeatedCycles()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            autoStart: false,
+            stateFilePath: null);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
+        var mainDocks = mainSplit.VisibleDockables!
+            .Where(d => d is IDock && d is not IProportionalDockSplitter)
+            .Cast<IDock>()
+            .ToList();
+        Assert.Equal(3, mainDocks.Count);
+
+        // Simulate user dragging splitters in Avalonia: VisibleBounds updated to 15% / 50% / 35%, while Proportion is NaN/stale
+        mainDocks[0].SetVisibleBounds(0, 0, 150, 800);
+        mainDocks[1].SetVisibleBounds(150, 0, 500, 800);
+        mainDocks[2].SetVisibleBounds(650, 0, 350, 800);
+        mainDocks[0].Proportion = double.NaN;
+        mainDocks[1].Proportion = double.NaN;
+        mainDocks[2].Proportion = double.NaN;
+
+        // 1. Uncheck Toolface (RightToolDock) -> remaining Left & Center must preserve 15:50 ratio (not reset to 50/50!)
+        Assert.True(factory.SetPanelOpen("ToolfaceTool", false));
+        Assert.False(factory.IsPanelOpen("ToolfaceTool"));
+
+        var afterCloseDocks = mainSplit.VisibleDockables!
+            .Where(d => d is IDock && d is not IProportionalDockSplitter)
+            .Cast<IDock>()
+            .ToList();
+        Assert.Equal(2, afterCloseDocks.Count);
+        Assert.InRange(afterCloseDocks[0].Proportion, 15.0 / 65.0 - 0.005, 15.0 / 65.0 + 0.005);
+        Assert.InRange(afterCloseDocks[1].Proportion, 50.0 / 65.0 - 0.005, 50.0 / 65.0 + 0.005);
+
+        // 2. Recheck Toolface -> exact 15% / 50% / 35% proportions and slot order must be restored!
+        Assert.True(factory.SetPanelOpen("ToolfaceTool", true));
+        Assert.True(factory.IsPanelOpen("ToolfaceTool"));
+
+        var restoredDocks = mainSplit.VisibleDockables!
+            .Where(d => d is IDock && d is not IProportionalDockSplitter)
+            .Cast<IDock>()
+            .ToList();
+        Assert.Equal(3, restoredDocks.Count);
+        Assert.Equal("LeftToolDock", restoredDocks[0].Id);
+        Assert.Equal("CenterDock", restoredDocks[1].Id);
+        Assert.Equal("RightToolDock", restoredDocks[2].Id);
+        Assert.InRange(restoredDocks[0].Proportion, 0.145, 0.155);
+        Assert.InRange(restoredDocks[1].Proportion, 0.495, 0.505);
+        Assert.InRange(restoredDocks[2].Proportion, 0.345, 0.355);
+
+        // Verify Owner chain is intact so a second close/reopen cycle works identically
+        IDockable reopenedToolface = Assert.Single(restoredDocks[2].VisibleDockables!);
+        Assert.Same(restoredDocks[2], reopenedToolface.Owner);
+        Assert.Same(mainSplit, restoredDocks[2].Owner);
+
+        // 3. Second cycle: collapse entire AnalyticsSplitDock (all 3 panels), then reopen Spectrum -> sole child has Proportion 1.0
+        Assert.True(factory.SetPanelOpen("SpectrumDoc", false));
+        Assert.True(factory.SetPanelOpen("SyncCorrelationDoc", false));
+        Assert.True(factory.SetPanelOpen("CorrelationDoc", false));
+        Assert.True(factory.SetPanelOpen("SpectrumDoc", true));
+
+        var centerDock = Assert.IsAssignableFrom<IProportionalDock>(restoredDocks[1]);
+        var analyticsSplit = centerDock.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
+        var soleChild = Assert.IsAssignableFrom<IToolDock>(Assert.Single(analyticsSplit.VisibleDockables!));
+        Assert.Equal(1.0, soleChild.Proportion, precision: 3);
+    }
 }

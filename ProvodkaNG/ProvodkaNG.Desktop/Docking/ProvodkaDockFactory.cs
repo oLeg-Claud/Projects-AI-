@@ -26,7 +26,11 @@ public sealed class ProvodkaDockFactory : Factory
         Orientation ChildOrientation,
         int LogicalIndex,
         string? PreviousSiblingId,
-        string? NextSiblingId);
+        string? NextSiblingId,
+        IDock? PreviousSiblingRef = null,
+        IDock? NextSiblingRef = null,
+        Dictionary<IDock, double>? SiblingProportionsByRef = null,
+        Dictionary<string, double>? SiblingProportionsById = null);
 
     private sealed record LastDockAnchor(
         string ToolDockId,
@@ -41,6 +45,7 @@ public sealed class ProvodkaDockFactory : Factory
     private readonly Dictionary<string, LastDockAnchor> _lastDockedAnchors = new(StringComparer.Ordinal);
     private readonly HashSet<string> _closedPanelIds = new(StringComparer.Ordinal);
     private IRootDock? _mainRootDock;
+    private int _generatedDockIdCounter;
 
     public event EventHandler? PanelsStateChanged;
 
@@ -130,6 +135,8 @@ public sealed class ProvodkaDockFactory : Factory
             return;
         }
 
+        SyncTreeProportionsFromVisibleBounds(_mainRootDock);
+
         var closingLeaves = new List<IDockable>();
         CollectLeafPanels(dockable, closingLeaves);
         foreach (IDockable leaf in closingLeaves)
@@ -199,6 +206,7 @@ public sealed class ProvodkaDockFactory : Factory
 
         if (!IsFloatingInWindow(dockable))
         {
+            SyncTreeProportionsFromVisibleBounds(_mainRootDock);
             if (dockable is IToolDock draggedToolDock && draggedToolDock.VisibleDockables is not null)
             {
                 // Dragging an entire ToolDock by its header grip out into a floating HostWindow
@@ -251,6 +259,7 @@ public sealed class ProvodkaDockFactory : Factory
             dockable.Owner is IToolDock sourceToolDock &&
             sourceToolDock.VisibleDockables is not null)
         {
+            SyncTreeProportionsFromVisibleBounds(_mainRootDock);
             foreach (IDockable child in sourceToolDock.VisibleDockables)
             {
                 if (child is IProportionalDockSplitter)
@@ -298,6 +307,7 @@ public sealed class ProvodkaDockFactory : Factory
         // Pinning (Auto-Hide) a currently docked panel: remember its exact slot and docked width so Auto-Hide & Unpin keep it.
         if (dockable.Owner is IToolDock sourceToolDock && !string.IsNullOrEmpty(dockable.Id))
         {
+            SyncTreeProportionsFromVisibleBounds(_mainRootDock);
             LastDockAnchor? anchor = CaptureLastDockAnchor(dockable, sourceToolDock);
             if (anchor is not null)
             {
@@ -380,17 +390,19 @@ public sealed class ProvodkaDockFactory : Factory
         // 2. Restore into the exact last docked position inside _mainRootDock.
         bool restored = false;
 
+        SyncTreeProportionsFromVisibleBounds(_mainRootDock);
+
         if (anchor is not null)
         {
             // Case A: Original ToolDock is still alive in the main layout (e.g., had sibling tabs).
-            IToolDock? liveToolDock = FindInTree<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
+            IToolDock? liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
             if (liveToolDock is not null)
             {
                 liveToolDock.VisibleDockables ??= CreateList<IDockable>();
                 int insertIndex = Math.Clamp(anchor.IndexInToolDock, 0, liveToolDock.VisibleDockables.Count);
+                InitDockable(dockable, liveToolDock);
                 liveToolDock.VisibleDockables.Insert(insertIndex, dockable);
                 liveToolDock.ActiveDockable = dockable;
-                InitDockable(dockable, liveToolDock);
                 restored = true;
             }
             else if (anchor.Ancestors.Count > 0)
@@ -407,16 +419,15 @@ public sealed class ProvodkaDockFactory : Factory
             if (fallbackToolDock is not null)
             {
                 fallbackToolDock.VisibleDockables ??= CreateList<IDockable>();
+                InitDockable(dockable, fallbackToolDock);
                 fallbackToolDock.VisibleDockables.Add(dockable);
                 fallbackToolDock.ActiveDockable = dockable;
-                InitDockable(dockable, fallbackToolDock);
                 restored = true;
             }
             else if (_mainRootDock.VisibleDockables?.OfType<IProportionalDock>().FirstOrDefault() is { } rootSplit)
             {
                 var newToolDock = CreateRestoredToolDock(dockable, anchor);
                 InsertIntoProportionalDock(rootSplit, newToolDock, slot: null);
-                InitDockable(newToolDock, rootSplit);
                 restored = true;
             }
         }
@@ -772,19 +783,20 @@ public sealed class ProvodkaDockFactory : Factory
         if (_mainRootDock is null)
             return false;
 
+        SyncTreeProportionsFromVisibleBounds(_mainRootDock);
         bool restored = false;
 
         if (!string.IsNullOrEmpty(dockable.Id) &&
             _lastDockedAnchors.TryGetValue(dockable.Id, out LastDockAnchor? anchor))
         {
-            IToolDock? liveToolDock = FindInTree<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
+            IToolDock? liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
             if (liveToolDock is not null)
             {
                 liveToolDock.VisibleDockables ??= CreateList<IDockable>();
                 int insertIndex = Math.Clamp(anchor.IndexInToolDock, 0, liveToolDock.VisibleDockables.Count);
+                InitDockable(dockable, liveToolDock);
                 liveToolDock.VisibleDockables.Insert(insertIndex, dockable);
                 liveToolDock.ActiveDockable = dockable;
-                InitDockable(dockable, liveToolDock);
                 restored = true;
             }
             else if (anchor.Ancestors.Count > 0)
@@ -804,16 +816,15 @@ public sealed class ProvodkaDockFactory : Factory
             if (fallbackToolDock is not null)
             {
                 fallbackToolDock.VisibleDockables ??= CreateList<IDockable>();
+                InitDockable(dockable, fallbackToolDock);
                 fallbackToolDock.VisibleDockables.Add(dockable);
                 fallbackToolDock.ActiveDockable = dockable;
-                InitDockable(dockable, fallbackToolDock);
                 restored = true;
             }
             else if (_mainRootDock.VisibleDockables?.OfType<IProportionalDock>().FirstOrDefault() is { } rootSplit)
             {
                 var newToolDock = CreateRestoredToolDock(dockable, anchor: null);
                 InsertIntoProportionalDock(rootSplit, newToolDock, slot: null);
-                InitDockable(newToolDock, rootSplit);
                 restored = true;
             }
         }
@@ -973,7 +984,6 @@ public sealed class ProvodkaDockFactory : Factory
             NextSiblingId: "RightToolDock");
 
         InsertIntoProportionalDock(mainSplit, centerDock, slot);
-        InitDockable(centerDock, mainSplit);
         return centerDock;
     }
 
@@ -1010,7 +1020,6 @@ public sealed class ProvodkaDockFactory : Factory
             NextSiblingId: "BottomToolDock");
 
         InsertIntoProportionalDock(centerDock, analyticsSplit, slot);
-        InitDockable(analyticsSplit, centerDock);
         return analyticsSplit;
     }
 
@@ -1031,9 +1040,9 @@ public sealed class ProvodkaDockFactory : Factory
         if (existingDock is not null)
         {
             existingDock.VisibleDockables ??= CreateList<IDockable>();
+            InitDockable(dockable, existingDock);
             existingDock.VisibleDockables.Add(dockable);
             existingDock.ActiveDockable = dockable;
-            InitDockable(dockable, existingDock);
             return true;
         }
 
@@ -1062,7 +1071,6 @@ public sealed class ProvodkaDockFactory : Factory
             NextSiblingId: nextSiblingId);
 
         InsertIntoProportionalDock(parentContainer, toolDock, slot);
-        InitDockable(toolDock, parentContainer);
         return true;
     }
 
@@ -1239,19 +1247,20 @@ public sealed class ProvodkaDockFactory : Factory
             }
         }
 
+        SyncTreeProportionsFromVisibleBounds(_mainRootDock);
         bool restored = false;
 
         if (!string.IsNullOrEmpty(dockable.Id) &&
             _lastDockedAnchors.TryGetValue(dockable.Id, out LastDockAnchor? anchor))
         {
-            IToolDock? liveToolDock = FindInTree<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
+            IToolDock? liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
             if (liveToolDock is not null)
             {
                 liveToolDock.VisibleDockables ??= CreateList<IDockable>();
                 int insertIndex = Math.Clamp(anchor.IndexInToolDock, 0, liveToolDock.VisibleDockables.Count);
+                InitDockable(dockable, liveToolDock);
                 liveToolDock.VisibleDockables.Insert(insertIndex, dockable);
                 liveToolDock.ActiveDockable = dockable;
-                InitDockable(dockable, liveToolDock);
                 restored = true;
             }
             else if (anchor.Ancestors.Count > 0)
@@ -1299,7 +1308,7 @@ public sealed class ProvodkaDockFactory : Factory
                 Alignment.Right => "RightToolDock",
                 Alignment.Bottom => "BottomToolDock",
                 Alignment.Top => "TopToolDock",
-                _ => "ToolDock"
+                _ => GenerateUniqueDockId("ToolDock")
             };
             double proportion = ResolveUnpinnedProportion(dockable, verticalTarget, edge);
 
@@ -1326,7 +1335,6 @@ public sealed class ProvodkaDockFactory : Factory
                 NextSiblingId: null);
 
             InsertIntoProportionalDock(verticalTarget, toolDock, edgeSlot);
-            InitDockable(toolDock, verticalTarget);
             return true;
         }
 
@@ -1522,6 +1530,8 @@ public sealed class ProvodkaDockFactory : Factory
 
     private LastDockAnchor? CaptureLastDockAnchor(IDockable dockable, IToolDock sourceToolDock)
     {
+        EnsureUniqueDockId(sourceToolDock, "ToolDock");
+
         int indexInToolDock = 0;
         if (sourceToolDock.VisibleDockables is not null)
         {
@@ -1530,17 +1540,50 @@ public sealed class ProvodkaDockFactory : Factory
                 indexInToolDock = idx;
         }
 
+        double leafProportion = SanitizeProportion(sourceToolDock.Proportion);
         var ancestors = new List<ProportionalSlotAnchor>();
         IDock current = sourceToolDock;
         while (current.Owner is IProportionalDock parentProp)
         {
+            EnsureUniqueDockId(parentProp, "SplitDock");
+
             List<IDock> siblings = GetNonSplitterChildren(parentProp);
             int logicalIdx = siblings.IndexOf(current);
             if (logicalIdx < 0)
                 logicalIdx = 0;
 
-            string? prevId = logicalIdx > 0 ? siblings[logicalIdx - 1].Id : null;
-            string? nextId = logicalIdx + 1 < siblings.Count ? siblings[logicalIdx + 1].Id : null;
+            double[] effectiveProps = ComputeEffectiveSiblingProportions(parentProp, siblings);
+            double currentEffectiveProp = logicalIdx < effectiveProps.Length
+                ? effectiveProps[logicalIdx]
+                : SanitizeProportion(current.Proportion);
+
+            if (ReferenceEquals(current, sourceToolDock) && IsValidProportion(currentEffectiveProp))
+            {
+                leafProportion = currentEffectiveProp;
+            }
+
+            var siblingPropsByRef = new Dictionary<IDock, double>();
+            var siblingPropsById = new Dictionary<string, double>(StringComparer.Ordinal);
+            for (int i = 0; i < siblings.Count; i++)
+            {
+                IDock sib = siblings[i];
+                if (ReferenceEquals(sib, current))
+                    continue;
+
+                EnsureUniqueDockId(sib, sib is IProportionalDock ? "SplitDock" : "ToolDock");
+                double sibProp = i < effectiveProps.Length ? effectiveProps[i] : SanitizeProportion(sib.Proportion);
+                if (IsValidProportion(sibProp))
+                {
+                    siblingPropsByRef[sib] = sibProp;
+                    if (!string.IsNullOrEmpty(sib.Id))
+                        siblingPropsById[sib.Id] = sibProp;
+                }
+            }
+
+            IDock? prevRef = logicalIdx > 0 ? siblings[logicalIdx - 1] : null;
+            IDock? nextRef = logicalIdx + 1 < siblings.Count ? siblings[logicalIdx + 1] : null;
+            string? prevId = prevRef?.Id;
+            string? nextId = nextRef?.Id;
             Orientation childOrientation = current is IProportionalDock childProp
                 ? childProp.Orientation
                 : Orientation.Horizontal;
@@ -1550,20 +1593,24 @@ public sealed class ProvodkaDockFactory : Factory
                 ContainerRef: parentProp,
                 ContainerOrientation: parentProp.Orientation,
                 ChildId: current.Id ?? string.Empty,
-                ChildProportion: SanitizeProportion(current.Proportion),
+                ChildProportion: SanitizeProportion(currentEffectiveProp),
                 ChildOrientation: childOrientation,
                 LogicalIndex: logicalIdx,
                 PreviousSiblingId: prevId,
-                NextSiblingId: nextId));
+                NextSiblingId: nextId,
+                PreviousSiblingRef: prevRef,
+                NextSiblingRef: nextRef,
+                SiblingProportionsByRef: siblingPropsByRef,
+                SiblingProportionsById: siblingPropsById));
 
             current = parentProp;
         }
 
         return new LastDockAnchor(
-            ToolDockId: sourceToolDock.Id ?? "ToolDock",
+            ToolDockId: sourceToolDock.Id ?? GenerateUniqueDockId("ToolDock"),
             ToolDockRef: sourceToolDock,
             Alignment: sourceToolDock.Alignment,
-            Proportion: SanitizeProportion(sourceToolDock.Proportion),
+            Proportion: leafProportion,
             IndexInToolDock: indexInToolDock,
             Ancestors: ancestors);
     }
@@ -1579,7 +1626,7 @@ public sealed class ProvodkaDockFactory : Factory
         for (int i = 0; i < anchor.Ancestors.Count; i++)
         {
             ProportionalSlotAnchor slot = anchor.Ancestors[i];
-            IProportionalDock? match = FindInTree<IProportionalDock>(_mainRootDock, slot.ContainerRef, slot.ContainerId);
+            IProportionalDock? match = FindInTreeStrict<IProportionalDock>(_mainRootDock, slot.ContainerRef, slot.ContainerId);
             if (match is not null)
             {
                 survivingParent = match;
@@ -1595,10 +1642,15 @@ public sealed class ProvodkaDockFactory : Factory
         IDock subtree = CreateRestoredToolDock(dockable, anchor);
         for (int i = 0; i < survivingIdx; i++)
         {
+            // Inside a recreated single-child ProportionalDock, the sole child must fill 100% of it.
+            subtree.Proportion = 1.0;
+
             ProportionalSlotAnchor collapsedLevel = anchor.Ancestors[i];
             var recreatedProp = new ProportionalDock
             {
-                Id = string.IsNullOrWhiteSpace(collapsedLevel.ContainerId) ? "SplitDock" : collapsedLevel.ContainerId,
+                Id = IsGenericDockId(collapsedLevel.ContainerId)
+                    ? GenerateUniqueDockId("SplitDock")
+                    : collapsedLevel.ContainerId,
                 Orientation = collapsedLevel.ContainerOrientation,
                 IsCollapsable = true,
                 VisibleDockables = CreateList<IDockable>(subtree)
@@ -1616,7 +1668,6 @@ public sealed class ProvodkaDockFactory : Factory
 
         ProportionalSlotAnchor targetSlot = anchor.Ancestors[survivingIdx];
         InsertIntoProportionalDock(survivingParent, subtree, targetSlot);
-        InitDockable(subtree, survivingParent);
         return true;
     }
 
@@ -1624,7 +1675,9 @@ public sealed class ProvodkaDockFactory : Factory
     {
         var toolDock = new ToolDock
         {
-            Id = string.IsNullOrWhiteSpace(anchor?.ToolDockId) ? "ToolDock" : anchor!.ToolDockId,
+            Id = IsGenericDockId(anchor?.ToolDockId)
+                ? GenerateUniqueDockId("ToolDock")
+                : anchor!.ToolDockId,
             Alignment = anchor?.Alignment ?? Alignment.Unset,
             IsCollapsable = true,
             VisibleDockables = CreateList<IDockable>(dockable),
@@ -1642,11 +1695,11 @@ public sealed class ProvodkaDockFactory : Factory
     private void InsertIntoProportionalDock(IProportionalDock parent, IDock newChild, ProportionalSlotAnchor? slot)
     {
         parent.VisibleDockables ??= CreateList<IDockable>();
+        SanitizeSplittersInPlace(parent);
         List<IDock> existingSiblings = GetNonSplitterChildren(parent);
 
         int targetLogicalIndex = ResolveLogicalInsertIndex(existingSiblings, slot);
 
-        // Compute balanced proportions: give newChild its saved proportion (clamped) and scale existing siblings to (1 - p).
         double targetProp = (slot is not null && IsValidProportion(slot.ChildProportion))
             ? slot.ChildProportion
             : (IsValidProportion(newChild.Proportion) ? newChild.Proportion : (1.0 / (existingSiblings.Count + 1)));
@@ -1655,54 +1708,151 @@ public sealed class ProvodkaDockFactory : Factory
         {
             newChild.Proportion = 1.0;
             parent.VisibleDockables.Clear();
+            InitSubtree(newChild, parent);
             parent.VisibleDockables.Add(newChild);
             return;
         }
 
-        targetProp = Math.Clamp(targetProp, 0.10, 0.85);
-        double remainingProp = 1.0 - targetProp;
-
-        double existingSum = 0.0;
-        int validExisting = 0;
-        foreach (IDock sib in existingSiblings)
+        // If all surviving siblings match the exact pre-close snapshot, restore every sibling and newChild to exact saved proportions.
+        bool restoredExactProportions = false;
+        if (slot is not null &&
+            (slot.SiblingProportionsByRef is { Count: > 0 } || slot.SiblingProportionsById is { Count: > 0 }) &&
+            IsValidProportion(targetProp))
         {
-            if (IsValidProportion(sib.Proportion))
+            double[] matchedSibProps = new double[existingSiblings.Count];
+            double sum = targetProp;
+            bool allMatched = true;
+            for (int i = 0; i < existingSiblings.Count; i++)
             {
-                existingSum += sib.Proportion;
-                validExisting++;
+                IDock sib = existingSiblings[i];
+                double savedSibProp = double.NaN;
+                if (slot.SiblingProportionsByRef is not null &&
+                    slot.SiblingProportionsByRef.TryGetValue(sib, out double byRef))
+                {
+                    savedSibProp = byRef;
+                }
+                else if (slot.SiblingProportionsById is not null &&
+                         !IsGenericDockId(sib.Id) &&
+                         slot.SiblingProportionsById.TryGetValue(sib.Id!, out double byId))
+                {
+                    savedSibProp = byId;
+                }
+
+                if (!IsValidProportion(savedSibProp))
+                {
+                    allMatched = false;
+                    break;
+                }
+
+                matchedSibProps[i] = savedSibProp;
+                sum += savedSibProp;
+            }
+
+            if (allMatched && sum > 0.0001)
+            {
+                for (int i = 0; i < existingSiblings.Count; i++)
+                {
+                    existingSiblings[i].Proportion = matchedSibProps[i] / sum;
+                }
+                newChild.Proportion = targetProp / sum;
+                restoredExactProportions = true;
             }
         }
 
-        if (validExisting == existingSiblings.Count && existingSum > 0.0001)
+        if (!restoredExactProportions)
         {
-            foreach (IDock sib in existingSiblings)
+            targetProp = Math.Clamp(targetProp, 0.08, 0.88);
+            double remainingProp = 1.0 - targetProp;
+            double[] currentSibProps = ComputeEffectiveSiblingProportions(parent, existingSiblings);
+            double existingSum = 0.0;
+            for (int i = 0; i < currentSibProps.Length; i++)
+                existingSum += currentSibProps[i];
+
+            if (existingSum > 0.0001)
             {
-                sib.Proportion = (sib.Proportion / existingSum) * remainingProp;
+                for (int i = 0; i < existingSiblings.Count; i++)
+                {
+                    existingSiblings[i].Proportion = (currentSibProps[i] / existingSum) * remainingProp;
+                }
             }
+            else
+            {
+                double each = remainingProp / existingSiblings.Count;
+                foreach (IDock sib in existingSiblings)
+                {
+                    sib.Proportion = each;
+                }
+            }
+
+            newChild.Proportion = targetProp;
+        }
+
+        // Recursively initialize newChild & splitter BEFORE inserting so Dock controls bind to valid Factory/Owner immediately,
+        // and insert IN-PLACE without calling Clear() so existing sibling controls stay mounted in the visual tree.
+        InitSubtree(newChild, parent);
+        var splitter = new ProportionalDockSplitter();
+        InitDockable(splitter, parent);
+
+        if (targetLogicalIndex <= 0)
+        {
+            int firstIdx = parent.VisibleDockables.IndexOf(existingSiblings[0]);
+            if (firstIdx < 0) firstIdx = 0;
+            parent.VisibleDockables.Insert(firstIdx, splitter);
+            parent.VisibleDockables.Insert(firstIdx, newChild);
+        }
+        else if (targetLogicalIndex >= existingSiblings.Count)
+        {
+            int lastIdx = parent.VisibleDockables.IndexOf(existingSiblings[^1]);
+            int insertPos = lastIdx >= 0 ? lastIdx + 1 : parent.VisibleDockables.Count;
+            parent.VisibleDockables.Insert(insertPos, splitter);
+            parent.VisibleDockables.Insert(insertPos + 1, newChild);
         }
         else
         {
-            double each = remainingProp / existingSiblings.Count;
-            foreach (IDock sib in existingSiblings)
+            int nextRawIdx = parent.VisibleDockables.IndexOf(existingSiblings[targetLogicalIndex]);
+            if (nextRawIdx < 0) nextRawIdx = parent.VisibleDockables.Count;
+            parent.VisibleDockables.Insert(nextRawIdx, splitter);
+            parent.VisibleDockables.Insert(nextRawIdx, newChild);
+        }
+    }
+
+    private void InitSubtree(IDockable node, IDockable? owner)
+    {
+        InitDockable(node, owner);
+        if (node is IDock dock && dock.VisibleDockables is not null)
+        {
+            foreach (IDockable child in dock.VisibleDockables)
             {
-                sib.Proportion = each;
+                InitSubtree(child, dock);
             }
         }
+    }
 
-        newChild.Proportion = targetProp;
+    private static void SanitizeSplittersInPlace(IProportionalDock parent)
+    {
+        if (parent.VisibleDockables is null || parent.VisibleDockables.Count == 0)
+            return;
 
-        // Rebuild VisibleDockables cleanly with alternating ProportionalDockSplitters so there are never duplicate/orphan splitters.
-        existingSiblings.Insert(targetLogicalIndex, newChild);
-        parent.VisibleDockables.Clear();
-        for (int i = 0; i < existingSiblings.Count; i++)
+        // Remove leading splitters
+        while (parent.VisibleDockables.Count > 0 && parent.VisibleDockables[0] is IProportionalDockSplitter)
         {
-            if (i > 0)
+            parent.VisibleDockables.RemoveAt(0);
+        }
+
+        // Remove trailing splitters
+        while (parent.VisibleDockables.Count > 0 && parent.VisibleDockables[^1] is IProportionalDockSplitter)
+        {
+            parent.VisibleDockables.RemoveAt(parent.VisibleDockables.Count - 1);
+        }
+
+        // Remove consecutive duplicate splitters
+        for (int i = parent.VisibleDockables.Count - 1; i >= 1; i--)
+        {
+            if (parent.VisibleDockables[i] is IProportionalDockSplitter &&
+                parent.VisibleDockables[i - 1] is IProportionalDockSplitter)
             {
-                var splitter = new ProportionalDockSplitter();
-                InitDockable(splitter, parent);
-                parent.VisibleDockables.Add(splitter);
+                parent.VisibleDockables.RemoveAt(i);
             }
-            parent.VisibleDockables.Add(existingSiblings[i]);
         }
     }
 
@@ -1711,14 +1861,28 @@ public sealed class ProvodkaDockFactory : Factory
         if (existingSiblings.Count == 0 || slot is null)
             return existingSiblings.Count;
 
-        if (!string.IsNullOrEmpty(slot.PreviousSiblingId))
+        if (slot.PreviousSiblingRef is not null)
+        {
+            int prevRefIdx = existingSiblings.IndexOf(slot.PreviousSiblingRef);
+            if (prevRefIdx >= 0)
+                return prevRefIdx + 1;
+        }
+
+        if (slot.NextSiblingRef is not null)
+        {
+            int nextRefIdx = existingSiblings.IndexOf(slot.NextSiblingRef);
+            if (nextRefIdx >= 0)
+                return nextRefIdx;
+        }
+
+        if (!IsGenericDockId(slot.PreviousSiblingId))
         {
             int prevIdx = existingSiblings.FindIndex(d => string.Equals(d.Id, slot.PreviousSiblingId, StringComparison.Ordinal));
             if (prevIdx >= 0)
                 return prevIdx + 1;
         }
 
-        if (!string.IsNullOrEmpty(slot.NextSiblingId))
+        if (!IsGenericDockId(slot.NextSiblingId))
         {
             int nextIdx = existingSiblings.FindIndex(d => string.Equals(d.Id, slot.NextSiblingId, StringComparison.Ordinal));
             if (nextIdx >= 0)
@@ -1726,6 +1890,164 @@ public sealed class ProvodkaDockFactory : Factory
         }
 
         return Math.Clamp(slot.LogicalIndex, 0, existingSiblings.Count);
+    }
+
+    private string GenerateUniqueDockId(string prefix)
+        => $"{prefix}_{++_generatedDockIdCounter}";
+
+    private void EnsureUniqueDockId(IDock dock, string prefix)
+    {
+        if (IsGenericDockId(dock.Id))
+        {
+            dock.Id = GenerateUniqueDockId(prefix);
+        }
+    }
+
+    private static bool IsGenericDockId(string? id)
+        => string.IsNullOrWhiteSpace(id) ||
+           string.Equals(id, "ToolDock", StringComparison.Ordinal) ||
+           string.Equals(id, "SplitDock", StringComparison.Ordinal);
+
+    private static T? FindInTreeStrict<T>(IDockable root, T? preferredRef, string? id) where T : class, IDockable
+        => FindInTree(root, preferredRef, IsGenericDockId(id) ? null : id);
+
+    private static void SyncTreeProportionsFromVisibleBounds(IDockable? node)
+    {
+        if (node is null)
+            return;
+
+        if (node is IProportionalDock prop)
+        {
+            List<IDock> children = GetNonSplitterChildren(prop);
+            if (children.Count >= 2)
+            {
+                bool vertical = prop.Orientation == Orientation.Vertical;
+                double[] sizes = new double[children.Count];
+                double total = 0.0;
+                bool allValid = true;
+                for (int i = 0; i < children.Count; i++)
+                {
+                    children[i].GetVisibleBounds(out _, out _, out double cw, out double ch);
+                    double dim = vertical ? ch : cw;
+                    if (!double.IsFinite(dim) || dim <= 10.0)
+                    {
+                        allValid = false;
+                        break;
+                    }
+                    sizes[i] = dim;
+                    total += dim;
+                }
+
+                if (allValid && total > 20.0)
+                {
+                    double clampedSum = 0.0;
+                    for (int i = 0; i < children.Count; i++)
+                    {
+                        sizes[i] = Math.Clamp(sizes[i] / total, 0.02, 0.98);
+                        clampedSum += sizes[i];
+                    }
+                    for (int i = 0; i < children.Count; i++)
+                    {
+                        children[i].Proportion = sizes[i] / clampedSum;
+                    }
+                }
+            }
+            else if (children.Count == 1)
+            {
+                children[0].Proportion = 1.0;
+            }
+        }
+
+        if (node is IDock dock && dock.VisibleDockables is not null)
+        {
+            foreach (IDockable child in dock.VisibleDockables)
+            {
+                if (child is not IProportionalDockSplitter)
+                {
+                    SyncTreeProportionsFromVisibleBounds(child);
+                }
+            }
+        }
+    }
+
+    private static double[] ComputeEffectiveSiblingProportions(IProportionalDock parent, List<IDock> siblings)
+    {
+        int n = siblings.Count;
+        double[] result = new double[n];
+        if (n == 0)
+            return result;
+        if (n == 1)
+        {
+            result[0] = 1.0;
+            return result;
+        }
+
+        bool vertical = parent.Orientation == Orientation.Vertical;
+        double totalBounds = 0.0;
+        bool allBoundsValid = true;
+        for (int i = 0; i < n; i++)
+        {
+            siblings[i].GetVisibleBounds(out _, out _, out double cw, out double ch);
+            double dim = vertical ? ch : cw;
+            if (!double.IsFinite(dim) || dim <= 10.0)
+            {
+                allBoundsValid = false;
+                break;
+            }
+            result[i] = dim;
+            totalBounds += dim;
+        }
+
+        if (allBoundsValid && totalBounds > 20.0)
+        {
+            for (int i = 0; i < n; i++)
+                result[i] /= totalBounds;
+            return result;
+        }
+
+        double validSum = 0.0;
+        int missingCount = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (IsValidProportion(siblings[i].Proportion))
+            {
+                result[i] = siblings[i].Proportion;
+                validSum += result[i];
+            }
+            else
+            {
+                result[i] = double.NaN;
+                missingCount++;
+            }
+        }
+
+        if (missingCount == n)
+        {
+            double equal = 1.0 / n;
+            for (int i = 0; i < n; i++)
+                result[i] = equal;
+            return result;
+        }
+
+        if (missingCount > 0)
+        {
+            double remaining = validSum < 0.95 ? (1.0 - validSum) : (validSum / (n - missingCount)) * missingCount;
+            double fillEach = Math.Max(0.05, remaining / missingCount);
+            double grandTotal = validSum + fillEach * missingCount;
+            for (int i = 0; i < n; i++)
+            {
+                double v = double.IsNaN(result[i]) ? fillEach : result[i];
+                result[i] = v / grandTotal;
+            }
+            return result;
+        }
+
+        if (validSum > 0.0001)
+        {
+            for (int i = 0; i < n; i++)
+                result[i] /= validSum;
+        }
+        return result;
     }
 
     private static List<IDock> GetNonSplitterChildren(IProportionalDock proportionalDock)
@@ -2009,7 +2331,7 @@ public sealed class ProvodkaDockFactory : Factory
 
                 var prop = new ProportionalDock
                 {
-                    Id = string.IsNullOrWhiteSpace(dto.Id) ? "SplitDock" : dto.Id,
+                    Id = IsGenericDockId(dto.Id) ? GenerateUniqueDockId("SplitDock") : dto.Id,
                     Orientation = string.Equals(dto.Orientation, "Vertical", StringComparison.OrdinalIgnoreCase)
                         ? Orientation.Vertical
                         : Orientation.Horizontal,
@@ -2034,7 +2356,7 @@ public sealed class ProvodkaDockFactory : Factory
 
                 var toolDock = new ToolDock
                 {
-                    Id = string.IsNullOrWhiteSpace(dto.Id) ? "ToolDock" : dto.Id,
+                    Id = IsGenericDockId(dto.Id) ? GenerateUniqueDockId("ToolDock") : dto.Id,
                     Alignment = align,
                     IsCollapsable = !isRootContent,
                     VisibleDockables = CreateList<IDockable>(items.ToArray()),
@@ -2101,31 +2423,10 @@ public sealed class ProvodkaDockFactory : Factory
             return;
         }
 
-        double total = 0.0;
-        int validCount = 0;
-        foreach (IDock sibling in siblings)
+        double[] props = ComputeEffectiveSiblingProportions(proportionalDock, siblings);
+        for (int i = 0; i < siblings.Count; i++)
         {
-            if (IsValidProportion(sibling.Proportion))
-            {
-                total += sibling.Proportion;
-                validCount++;
-            }
-        }
-
-        if (validCount == siblings.Count && total > 0.0001)
-        {
-            foreach (IDock sibling in siblings)
-            {
-                sibling.Proportion = sibling.Proportion / total;
-            }
-        }
-        else
-        {
-            double equal = 1.0 / siblings.Count;
-            foreach (IDock sibling in siblings)
-            {
-                sibling.Proportion = equal;
-            }
+            siblings[i].Proportion = props[i];
         }
     }
 
