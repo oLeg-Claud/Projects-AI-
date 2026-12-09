@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Styling;
+using ProvodkaNG.Core.Models;
 using ProvodkaNG.Core.Native;
 
 namespace ProvodkaNG.Desktop.Controls;
@@ -25,8 +26,8 @@ public sealed class ToolfaceDialControl : Control
     public static readonly StyledProperty<DspToolfaceChannel> ChannelProperty =
         AvaloniaProperty.Register<ToolfaceDialControl, DspToolfaceChannel>(nameof(Channel), DspToolfaceChannel.Gravity);
 
-    public static readonly StyledProperty<IReadOnlyList<double>?> HistoryAnglesProperty =
-        AvaloniaProperty.Register<ToolfaceDialControl, IReadOnlyList<double>?>(nameof(HistoryAngles));
+    public static readonly StyledProperty<IReadOnlyList<ToolfaceHistoryPoint>?> HistoryAnglesProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, IReadOnlyList<ToolfaceHistoryPoint>?>(nameof(HistoryAngles));
 
     public static readonly StyledProperty<bool> IsDarkThemeProperty =
         AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(IsDarkTheme), true);
@@ -79,7 +80,7 @@ public sealed class ToolfaceDialControl : Control
         set => SetValue(ChannelProperty, value);
     }
 
-    public IReadOnlyList<double>? HistoryAngles
+    public IReadOnlyList<ToolfaceHistoryPoint>? HistoryAngles
     {
         get => GetValue(HistoryAnglesProperty);
         set => SetValue(HistoryAnglesProperty, value);
@@ -125,12 +126,7 @@ public sealed class ToolfaceDialControl : Control
         var textPrimary = new SolidColorBrush(dark ? Color.Parse("#F8FAFC") : Color.Parse("#0F172A"));
         var textMuted = new SolidColorBrush(dark ? Color.Parse("#94A3B8") : Color.Parse("#475569"));
 
-        Color accentColor = Channel switch
-        {
-            DspToolfaceChannel.Magnetic => dark ? Color.Parse("#22D3EE") : Color.Parse("#0284C7"),
-            DspToolfaceChannel.Static => dark ? Color.Parse("#10B981") : Color.Parse("#047857"),
-            _ => dark ? Color.Parse("#F59E0B") : Color.Parse("#B45309")
-        };
+        Color accentColor = ResolveChannelAccentColor(Channel, dark);
 
         bool lowRel = IsLowReliability;
         Color lowRelColor = dark ? Color.FromArgb(174, 0xE5, 0x6B, 0x6F) : Color.FromArgb(174, 0xA3, 0x2D, 0x2D);
@@ -199,13 +195,15 @@ public sealed class ToolfaceDialControl : Control
             int count = trail.Count;
             for (int i = 0; i < count; i++)
             {
-                double rad = (trail[i] - 90.0) * Math.PI / 180.0;
+                ToolfaceHistoryPoint pt = trail[i];
+                double rad = (pt.AngleDeg - 90.0) * Math.PI / 180.0;
                 double t = (double)(i + 1) / (count + 1);
                 double dotR = outerRadius * (0.72 + 0.14 * t);
                 double dotSize = 2.5 + 3.0 * t;
                 byte alpha = (byte)(60 + 170 * t);
 
-                var dotBrush = new SolidColorBrush(Color.FromArgb(alpha, accentColor.R, accentColor.G, accentColor.B));
+                Color dotColor = ResolveChannelAccentColor(pt.Channel, dark);
+                var dotBrush = new SolidColorBrush(Color.FromArgb(alpha, dotColor.R, dotColor.G, dotColor.B));
                 Point dp = new(center.X + Math.Cos(rad) * dotR, center.Y + Math.Sin(rad) * dotR);
                 context.DrawEllipse(dotBrush, null, dp, dotSize, dotSize);
             }
@@ -261,4 +259,11 @@ public sealed class ToolfaceDialControl : Control
             metaBrush);
         context.DrawText(metaText, new Point(center.X - metaText.Width * 0.5, center.Y + 22.0));
     }
+
+    private static Color ResolveChannelAccentColor(DspToolfaceChannel channel, bool dark) => channel switch
+    {
+        DspToolfaceChannel.Magnetic => dark ? Color.Parse("#22D3EE") : Color.Parse("#0284C7"),
+        DspToolfaceChannel.Static => dark ? Color.Parse("#10B981") : Color.Parse("#047857"),
+        _ => dark ? Color.Parse("#F59E0B") : Color.Parse("#B45309")
+    };
 }

@@ -98,6 +98,10 @@ public sealed record ToolfaceReading(
         new(evt.TimestampUs, evt.Channel, evt.VectorIndex, evt.AngleDeg, evt.ReliabilityPct, evt.LatencyMs);
 }
 
+public sealed record ToolfaceHistoryPoint(
+    double AngleDeg,
+    DspToolfaceChannel Channel);
+
 public sealed record VectorReading(
     int FrameNumber,
     int VectorIndex,

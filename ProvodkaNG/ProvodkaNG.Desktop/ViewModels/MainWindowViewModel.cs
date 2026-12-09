@@ -375,7 +375,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _toolfaceReliabilityPct;
     [ObservableProperty] private double _toolfaceLatencyMs;
     [ObservableProperty] private DspToolfaceChannel _toolfaceChannel = DspToolfaceChannel.Gravity;
-    [ObservableProperty] private IReadOnlyList<double> _toolfaceHistory = Array.Empty<double>();
+    [ObservableProperty] private IReadOnlyList<ToolfaceHistoryPoint> _toolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
     [ObservableProperty] private int _toolfaceUpdatesCount;
     private bool _hadValidToolfaceInCurrentFrame;
 
@@ -2588,7 +2588,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 _toolfaceMinRel = reading.ReliabilityPct;
                 OnPropertyChanged(nameof(IsToolfaceLowReliability));
 
-                var trail = new List<double>(ToolfaceHistory) { reading.AngleDeg };
+                var trail = new List<ToolfaceHistoryPoint>(ToolfaceHistory)
+                {
+                    new(reading.AngleDeg, reading.Channel)
+                };
                 while (trail.Count > MaxToolfaceTrail)
                     trail.RemoveAt(0);
                 ToolfaceHistory = trail;
@@ -2833,6 +2836,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _hadValidToolfaceInCurrentFrame = false;
         IsToolfaceAngleValid = false;
+        ToolfaceHistory = Array.Empty<ToolfaceHistoryPoint>();
         _toolfaceMinRel = null;
         _zuMinRel = null;
         _azimuthMinRel = null;

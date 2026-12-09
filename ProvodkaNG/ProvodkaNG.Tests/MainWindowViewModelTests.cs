@@ -1459,4 +1459,30 @@ public sealed class MainWindowViewModelTests
         Assert.Empty(vm.SpectrogramHistory);
         Assert.Null(vm.SpectrumPeakHoldDb);
     }
+
+    [Fact]
+    public async Task ToolfaceHistory_PreservesChannelPerPoint_WhenSwitchingGtfAndMtf()
+    {
+        var fake = new FakeDspEngine();
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => fake,
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM4", true, 206, DspStatusCode.Ok),
+            autoStart: true);
+
+        for (int i = 0; i < 40 && !vm.IsConnected; i++)
+            await Task.Delay(25);
+
+        Assert.True(vm.IsConnected);
+
+        fake.EmitToolface(new ToolfaceReading(1000, DspToolfaceChannel.Gravity, 0, 45.0, 90, 0.2));
+        fake.EmitToolface(new ToolfaceReading(2000, DspToolfaceChannel.Magnetic, 1, 135.0, 88, 0.2));
+        fake.EmitToolface(new ToolfaceReading(3000, DspToolfaceChannel.Static, 2, 225.0, 92, 0.2));
+
+        Assert.Equal(DspToolfaceChannel.Static, vm.ToolfaceChannel);
+        Assert.Equal(3, vm.ToolfaceHistory.Count);
+        Assert.Equal(new ToolfaceHistoryPoint(45.0, DspToolfaceChannel.Gravity), vm.ToolfaceHistory[0]);
+        Assert.Equal(new ToolfaceHistoryPoint(135.0, DspToolfaceChannel.Magnetic), vm.ToolfaceHistory[1]);
+        Assert.Equal(new ToolfaceHistoryPoint(225.0, DspToolfaceChannel.Static), vm.ToolfaceHistory[2]);
+    }
 }
