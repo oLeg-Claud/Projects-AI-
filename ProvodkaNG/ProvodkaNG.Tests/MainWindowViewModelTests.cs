@@ -2078,4 +2078,88 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("LeftToolDock", restoredDocks[0].Id);
         Assert.Contains(usoTool, restoredDocks[0].VisibleDockables!);
     }
+
+    [Fact]
+    public void AutoHideToggleOnOff_PreservesPanelForUnsetCenterAndMultiTabDocks_AndDisablesDockAsDocument()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            autoStart: false,
+            stateFilePath: null);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        // 1. All 8 tool panels must disable "Dock as Tabbed Document" because there is no DocumentDock in this layout
+        var allPanels = new List<IDockable>();
+        void CollectPanels(IDockable node)
+        {
+            if (node is IDock dock && dock.VisibleDockables is not null)
+            {
+                foreach (IDockable child in dock.VisibleDockables)
+                    CollectPanels(child);
+            }
+            else if (node is not IProportionalDockSplitter)
+            {
+                allPanels.Add(node);
+            }
+        }
+        CollectPanels(root);
+        Assert.Equal(8, allPanels.Count);
+        Assert.All(allPanels, panel => Assert.False(panel.CanDockAsDocument));
+
+        var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
+        var centerDock = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
+
+        // 2. Center panel with Alignment.Unset (OscilloscopeDoc): Auto-Hide ON -> pins to Top; Auto-Hide OFF -> returns to CenterDock[0]
+        var oscDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "OscilloscopeDock");
+        Assert.Equal(Alignment.Unset, oscDock.Alignment);
+        IDockable oscDoc = Assert.Single(oscDock.VisibleDockables!);
+
+        factory.PinDockable(oscDoc);
+        Assert.True(factory.IsPanelOpen("OscilloscopeDoc"));
+        Assert.NotNull(root.TopPinnedDockables);
+        Assert.Contains(oscDoc, root.TopPinnedDockables!);
+
+        factory.PinDockable(oscDoc);
+        Assert.True(factory.IsPanelOpen("OscilloscopeDoc"));
+        Assert.Empty(root.TopPinnedDockables!);
+        var centerChildren = centerDock.VisibleDockables!
+            .Where(d => d is IDock && d is not IProportionalDockSplitter)
+            .Cast<IDock>()
+            .ToList();
+        Assert.Equal("OscilloscopeDock", centerChildren[0].Id);
+        Assert.Contains(oscDoc, centerChildren[0].VisibleDockables!);
+
+        // 3. Multi-tab live dock (BottomToolDock: InclinometryTool + VectorsTool) with PinnedDock flyout open:
+        //    Auto-Hide ON -> BottomPinnedDockables; Auto-Hide OFF -> returns cleanly to BottomToolDock[0] without vanishing
+        var bottomDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "BottomToolDock");
+        IDockable inclTool = bottomDock.VisibleDockables!.Single(d => d.Id == "InclinometryTool");
+
+        factory.PinDockable(inclTool);
+        Assert.True(factory.IsPanelOpen("InclinometryTool"));
+        Assert.NotNull(root.BottomPinnedDockables);
+        Assert.Contains(inclTool, root.BottomPinnedDockables!);
+        Assert.Single(bottomDock.VisibleDockables!);
+
+        // Simulate user opening the Auto-Hide flyout and clicking Pin on the flyout chrome
+        root.PinnedDock = new Dock.Model.Mvvm.Controls.ToolDock
+        {
+            Alignment = Alignment.Bottom,
+            VisibleDockables = factory.CreateList<IDockable>(inclTool),
+            ActiveDockable = inclTool,
+            Owner = root,
+            Factory = factory
+        };
+
+        factory.PinDockable(root.PinnedDock);
+        Assert.True(factory.IsPanelOpen("InclinometryTool"));
+        Assert.Empty(root.BottomPinnedDockables!);
+        Assert.Null(root.PinnedDock);
+        Assert.Equal(2, bottomDock.VisibleDockables!.Count);
+        Assert.Equal("InclinometryTool", bottomDock.VisibleDockables![0].Id);
+        Assert.Equal("VectorsTool", bottomDock.VisibleDockables![1].Id);
+        Assert.Same(bottomDock, inclTool.Owner);
+    }
 }
