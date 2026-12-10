@@ -6,7 +6,9 @@ using CommunityToolkit.Mvvm.Input;
 using ProvodkaNG.Core.Depth;
 using ProvodkaNG.Core.Export;
 using ProvodkaNG.Core.Models;
+using ProvodkaNG.Core.Native;
 using ProvodkaNG.Core.Witsml;
+using ProvodkaNG.Desktop.Services;
 
 namespace ProvodkaNG.Desktop.ViewModels;
 

@@ -371,32 +371,37 @@ public sealed class LeuzaDepthProvider : TcpDepthProviderBase
             for (int i = 0; i < n; i++)
                 acc.Add(readBuf[i]);
 
-            while (acc.Count >= RequiredFrameBytes)
+            DrainAccumulator(acc);
+        }
+    }
+
+    private void DrainAccumulator(List<byte> acc)
+    {
+        while (acc.Count >= RequiredFrameBytes)
+        {
+            var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(acc);
+            int sigIdx = span.IndexOf(Signature);
+            if (sigIdx < 0)
             {
-                var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(acc);
-                int sigIdx = span.IndexOf(Signature);
-                if (sigIdx < 0)
-                {
-                    int keep = Math.Min(Signature.Length - 1, acc.Count);
-                    acc.RemoveRange(0, acc.Count - keep);
-                    break;
-                }
+                int keep = Math.Min(Signature.Length - 1, acc.Count);
+                acc.RemoveRange(0, acc.Count - keep);
+                break;
+            }
 
-                if (sigIdx + RequiredFrameBytes > acc.Count)
-                {
-                    if (sigIdx > 0) acc.RemoveRange(0, sigIdx);
-                    break;
-                }
+            if (sigIdx + RequiredFrameBytes > acc.Count)
+            {
+                if (sigIdx > 0) acc.RemoveRange(0, sigIdx);
+                break;
+            }
 
-                if (TryParseBinaryFrame(span, out double bh, out double bit, out int consumed))
-                {
-                    PublishReading(bh, bit, "Леуза TCP");
-                    acc.RemoveRange(0, consumed);
-                }
-                else
-                {
-                    acc.RemoveRange(0, sigIdx + Signature.Length);
-                }
+            if (TryParseBinaryFrame(span, out double bh, out double bit, out int consumed))
+            {
+                PublishReading(bh, bit, "Леуза TCP");
+                acc.RemoveRange(0, consumed);
+            }
+            else
+            {
+                acc.RemoveRange(0, sigIdx + Signature.Length);
             }
         }
     }
