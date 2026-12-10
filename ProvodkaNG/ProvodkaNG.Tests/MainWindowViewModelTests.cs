@@ -1077,7 +1077,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(420, restoredW, precision: 1);
         Assert.Equal(780, restoredH, precision: 1);
 
-        // 4. Unpin after restart -> restores UsoControlTool cleanly to LeftToolDock at index 0 with proportional width
+        // 4. Unpin after restart with persisted LastDockedAnchors -> restores exact original docked proportion (0.21)
         var mainSplit2 = Assert.IsAssignableFrom<IProportionalDock>(root2.VisibleDockables![0]);
         mainSplit2.SetVisibleBounds(0, 0, 1200, 800);
 
@@ -1092,8 +1092,25 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("LeftToolDock", restoredDocks[0].Id);
         var restoredLeft = Assert.IsAssignableFrom<IToolDock>(restoredDocks[0]);
         Assert.Equal(Alignment.Left, restoredLeft.Alignment);
-        Assert.InRange(restoredLeft.Proportion, 0.34, 0.36); // 420 / 1200 = 0.35
+        Assert.InRange(restoredLeft.Proportion, 0.19, 0.23);
         Assert.Contains(restoredUso, restoredLeft.VisibleDockables!);
+
+        // 5. Legacy JSON without LastDockedAnchors falls back to saved PinnedBounds proportion (420 / 1200 = 0.35)
+        savedDto.LastDockedAnchors = null;
+        var factory3 = new ProvodkaDockFactory(vm);
+        IRootDock? root3 = factory3.RestoreLayout(savedDto);
+        Assert.NotNull(root3);
+        factory3.InitLayout(root3!);
+        var mainSplit3 = Assert.IsAssignableFrom<IProportionalDock>(root3!.VisibleDockables![0]);
+        mainSplit3.SetVisibleBounds(0, 0, 1200, 800);
+        IDockable legacyUso = Assert.Single(root3.LeftPinnedDockables!);
+        factory3.PinDockable(legacyUso);
+        var legacyLeft = Assert.IsAssignableFrom<IToolDock>(mainSplit3.VisibleDockables!
+            .Where(d => d is IDock && d is not IProportionalDockSplitter)
+            .Cast<IDock>()
+            .First());
+        Assert.Equal("LeftToolDock", legacyLeft.Id);
+        Assert.InRange(legacyLeft.Proportion, 0.34, 0.36);
     }
 
     [Fact]
@@ -2409,6 +2426,147 @@ public sealed class MainWindowViewModelTests
             if (File.Exists(statePath))
                 File.Delete(statePath);
         }
+    }
+
+    [Fact]
+    public void AutoHideToggleOnOff_VerticalRightSplit_RestoresExactTopAndBottomPositions_SingleBothAndAfterRestart()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            uiDispatcher: a => a(),
+            autoStart: false,
+            stateFilePath: null);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
+        var centerDock = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
+        var bottomDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "BottomToolDock");
+        var rightDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "RightToolDock");
+
+        IDockable toolface = Assert.Single(rightDock.VisibleDockables!);
+        IDockable inclinometry = bottomDock.VisibleDockables!.Single(d => d.Id == "InclinometryTool");
+        bottomDock.VisibleDockables!.Remove(inclinometry);
+
+        // Simulate Dock 12.2.0 SplitToDock creating a vertical right split with generic IDs ("IProportionalDock" / "IToolDock")
+        // and even a stale RightToolDock.Owner still pointing to MainSplitDock.
+        var bottomRightDock = new Dock.Model.Mvvm.Controls.ToolDock
+        {
+            Id = "IToolDock",
+            Alignment = Alignment.Unset,
+            Proportion = 0.60,
+            IsCollapsable = true,
+            VisibleDockables = factory.CreateList<IDockable>(inclinometry),
+            ActiveDockable = inclinometry,
+            Factory = factory
+        };
+        inclinometry.Owner = bottomRightDock;
+
+        rightDock.Proportion = 0.40;
+        var rightSplit = new Dock.Model.Mvvm.Controls.ProportionalDock
+        {
+            Id = "IProportionalDock",
+            Orientation = Orientation.Vertical,
+            Proportion = 0.23,
+            IsCollapsable = true,
+            VisibleDockables = factory.CreateList<IDockable>(
+                rightDock,
+                new Dock.Model.Mvvm.Controls.ProportionalDockSplitter(),
+                bottomRightDock),
+            Owner = mainSplit,
+            Factory = factory
+        };
+        bottomRightDock.Owner = rightSplit;
+        // Intentionally leave rightDock.Owner pointing to mainSplit (stale Owner bug after SplitToDock)
+        rightDock.Owner = mainSplit;
+
+        int rightIdx = mainSplit.VisibleDockables!.IndexOf(rightDock);
+        mainSplit.VisibleDockables![rightIdx] = rightSplit;
+
+        static List<IDock> ChildrenOf(IProportionalDock prop)
+            => prop.VisibleDockables!
+                .Where(d => d is IDock && d is not IProportionalDockSplitter)
+                .Cast<IDock>()
+                .ToList();
+
+        // 1. Auto-Hide ON -> OFF on Toolface (top-right): must restore at index 0 above Inclinometry with 40%/60%
+        factory.PinDockable(toolface);
+        Assert.Contains(toolface, root.RightPinnedDockables!);
+        Assert.Single(ChildrenOf(rightSplit));
+
+        root.PinnedDock = new Dock.Model.Mvvm.Controls.ToolDock
+        {
+            Alignment = Alignment.Right,
+            VisibleDockables = factory.CreateList<IDockable>(toolface),
+            ActiveDockable = toolface,
+            Owner = root,
+            Factory = factory
+        };
+        toolface.Owner = root.PinnedDock;
+
+        factory.PinDockable(root.PinnedDock);
+        Assert.Empty(root.RightPinnedDockables!);
+        Assert.Null(root.PinnedDock);
+
+        List<IDock> rightChildren1 = ChildrenOf(rightSplit);
+        Assert.Equal(2, rightChildren1.Count);
+        Assert.Contains(toolface, rightChildren1[0].VisibleDockables!);
+        Assert.Contains(inclinometry, rightChildren1[1].VisibleDockables!);
+        Assert.InRange(rightChildren1[0].Proportion, 0.38, 0.42);
+        Assert.InRange(rightChildren1[1].Proportion, 0.58, 0.62);
+
+        // 2. Auto-Hide ON -> OFF on Inclinometry (bottom-right): pins to Right edge and restores at index 1 below Toolface with 40%/60%
+        factory.PinDockable(inclinometry);
+        Assert.Contains(inclinometry, root.RightPinnedDockables!);
+        Assert.Single(ChildrenOf(rightSplit));
+
+        factory.PinDockable(inclinometry);
+        Assert.Empty(root.RightPinnedDockables!);
+
+        List<IDock> rightChildren2 = ChildrenOf(rightSplit);
+        Assert.Equal(2, rightChildren2.Count);
+        Assert.Contains(toolface, rightChildren2[0].VisibleDockables!);
+        Assert.Contains(inclinometry, rightChildren2[1].VisibleDockables!);
+        Assert.InRange(rightChildren2[0].Proportion, 0.38, 0.42);
+        Assert.InRange(rightChildren2[1].Proportion, 0.58, 0.62);
+
+        // 3. Auto-Hide ON BOTH (Toolface then Inclinometry, collapsing RightSplit completely) ->
+        //    save JSON, restart in fresh factory, and unpin Toolface then Inclinometry ->
+        //    must recreate vertical RightSplit with Toolface TOP (40%) and Inclinometry BOTTOM (60%)!
+        factory.PinDockable(toolface);
+        factory.PinDockable(inclinometry);
+        Assert.Equal(2, root.RightPinnedDockables!.Count);
+        Assert.DoesNotContain(mainSplit.VisibleDockables!, d => ReferenceEquals(d, rightSplit));
+
+        DockNodeDto? snapshot = factory.CaptureLayout(root);
+        Assert.NotNull(snapshot);
+
+        var factory2 = new ProvodkaDockFactory(vm);
+        IRootDock? root2 = factory2.RestoreLayout(snapshot);
+        Assert.NotNull(root2);
+        factory2.InitLayout(root2!);
+
+        IDockable toolface2 = root2!.RightPinnedDockables!.Single(d => d.Id == "ToolfaceTool");
+        IDockable incl2 = root2.RightPinnedDockables!.Single(d => d.Id == "InclinometryTool");
+
+        factory2.PinDockable(toolface2);
+        factory2.PinDockable(incl2);
+        Assert.Empty(root2.RightPinnedDockables!);
+
+        var mainSplit2 = Assert.IsAssignableFrom<IProportionalDock>(root2.VisibleDockables![0]);
+        List<IDock> mainCols2 = ChildrenOf(mainSplit2);
+        Assert.Equal(3, mainCols2.Count);
+        var restoredRightSplit = Assert.IsAssignableFrom<IProportionalDock>(mainCols2[2]);
+        Assert.Equal(Orientation.Vertical, restoredRightSplit.Orientation);
+        List<IDock> restoredRightChildren = ChildrenOf(restoredRightSplit);
+        Assert.Equal(2, restoredRightChildren.Count);
+        Assert.Contains(toolface2, restoredRightChildren[0].VisibleDockables!);
+        Assert.Contains(incl2, restoredRightChildren[1].VisibleDockables!);
+        Assert.InRange(restoredRightChildren[0].Proportion, 0.38, 0.42);
+        Assert.InRange(restoredRightChildren[1].Proportion, 0.58, 0.62);
     }
 
     private static IDockable? FindDockableById(IDockable root, string id)

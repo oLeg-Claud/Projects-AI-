@@ -248,7 +248,7 @@ public sealed class ProvodkaDockFactory : Factory
                     }
                 }
             }
-            else if ((dockable.Owner as IToolDock ?? dock as IToolDock) is { } sourceToolDock)
+            else if ((FindContainingToolDock(_mainRootDock, dockable) ?? dockable.Owner as IToolDock ?? dock as IToolDock) is { } sourceToolDock)
             {
                 // Floating a single panel via menu ("Float") or dragging a single tab out of its ToolDock
                 LastDockAnchor? anchor = CaptureLastDockAnchor(dockable, sourceToolDock);
@@ -312,11 +312,12 @@ public sealed class ProvodkaDockFactory : Factory
 
     public override void PinDockable(IDockable dockable)
     {
+        IToolDock? passedToolDock = dockable as IToolDock;
         // Unwrap if a Dock theme/chrome passes the ToolDock container (e.g. PinnedDock flyout) instead of its active Tool.
-        if (dockable is IToolDock toolDockArg)
+        if (passedToolDock is not null)
         {
-            IDockable? unwrapped = toolDockArg.ActiveDockable
-                ?? toolDockArg.VisibleDockables?.FirstOrDefault(d => d is not IProportionalDockSplitter);
+            IDockable? unwrapped = passedToolDock.ActiveDockable
+                ?? passedToolDock.VisibleDockables?.FirstOrDefault(d => d is not IProportionalDockSplitter);
             if (unwrapped is not null)
             {
                 dockable = unwrapped;
@@ -336,21 +337,29 @@ public sealed class ProvodkaDockFactory : Factory
         {
             if (TryUnpinDockable(dockable))
             {
-                SyncClosedPanelsAndNotify();
+                SyncClosedPanelsAndNotify(forceNotify: true);
                 return;
             }
 
             base.PinDockable(dockable);
-            SyncClosedPanelsAndNotify();
+            SyncClosedPanelsAndNotify(forceNotify: true);
             return;
         }
 
-        // Pinning (Auto-Hide ON) a currently docked panel: remember its exact slot and docked bounds.
-        IToolDock? sourceToolDock = dockable.Owner as IToolDock;
+        // Pinning (Auto-Hide ON) a currently docked panel: resolve its actual live ToolDock from the tree
+        // (even if Dock left dockable.Owner stale after SplitToDock or drag-and-drop).
+        IToolDock? sourceToolDock = FindContainingToolDock(_mainRootDock, dockable)
+            ?? dockable.Owner as IToolDock
+            ?? passedToolDock;
         Alignment resolvedPinEdge = ResolvePinEdgeForDock(sourceToolDock, dockable);
 
         if (sourceToolDock is not null && !string.IsNullOrEmpty(dockable.Id))
         {
+            if (!ReferenceEquals(dockable.Owner, sourceToolDock))
+            {
+                dockable.Owner = sourceToolDock;
+            }
+
             SyncTreeProportionsFromVisibleBounds(_mainRootDock);
             LastDockAnchor? anchor = CaptureLastDockAnchor(dockable, sourceToolDock);
             if (anchor is not null)
@@ -381,7 +390,7 @@ public sealed class ProvodkaDockFactory : Factory
         if (_mainRootDock is null)
         {
             base.PinDockable(dockable);
-            SyncClosedPanelsAndNotify();
+            SyncClosedPanelsAndNotify(forceNotify: true);
             return;
         }
 
@@ -428,17 +437,19 @@ public sealed class ProvodkaDockFactory : Factory
 
         InsertIntoPinnedCollection(_mainRootDock, resolvedPinEdge, dockable, int.MaxValue);
         OnDockableAdded(dockable);
-        SyncClosedPanelsAndNotify();
+        SyncClosedPanelsAndNotify(forceNotify: true);
     }
 
     public override void OnDockableDocked(IDockable? dockable, DockOperation operation)
     {
         base.OnDockableDocked(dockable, operation);
 
-        // If user manually dragged a floating window back into the main dock tree, clear floating anchor state.
+        // If user manually dragged a floating window back into the main dock tree, clear anchor state.
+        // Never wipe anchors while a panel is still pinned (Auto-Hide) or floating.
         if (dockable is not null &&
             operation != DockOperation.Window &&
-            !IsFloatingInWindow(dockable))
+            !IsFloatingInWindow(dockable) &&
+            !IsPanelPinned(dockable))
         {
             if (!string.IsNullOrEmpty(dockable.Id))
             {
@@ -446,10 +457,7 @@ public sealed class ProvodkaDockFactory : Factory
                 _closedPinnedAnchors.Remove(dockable.Id);
             }
 
-            if (!IsPanelPinned(dockable))
-            {
-                dockable.OriginalOwner = null;
-            }
+            dockable.OriginalOwner = null;
         }
     }
 
@@ -931,6 +939,7 @@ public sealed class ProvodkaDockFactory : Factory
             Dictionary<string, IDockable> pool = CreateAllPanels();
             ApplySavedPinnedBounds(savedTree.PinnedBounds, pool);
             RestoreSavedLastDockedAnchors(savedTree.LastDockedAnchors);
+            SyncGeneratedDockIdCounterFromDto(savedTree, savedFloatingWindows);
 
             HashSet<string>? savedClosed = savedTree.ClosedPanelIds is { Count: > 0 }
                 ? new HashSet<string>(savedTree.ClosedPanelIds, StringComparer.Ordinal)
@@ -1073,6 +1082,7 @@ public sealed class ProvodkaDockFactory : Factory
                 }
             }
 
+            SyncGeneratedDockIdCounter(root);
             return root;
         }
         catch
@@ -1527,7 +1537,7 @@ public sealed class ProvodkaDockFactory : Factory
         return true;
     }
 
-    private void SyncClosedPanelsAndNotify(IDockWindow? excludingWindow = null)
+    private void SyncClosedPanelsAndNotify(IDockWindow? excludingWindow = null, bool forceNotify = false)
     {
         if (_mainRootDock is null)
             return;
@@ -1548,7 +1558,7 @@ public sealed class ProvodkaDockFactory : Factory
             }
         }
 
-        if (changed)
+        if (changed || forceNotify)
         {
             PanelsStateChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -1752,17 +1762,26 @@ public sealed class ProvodkaDockFactory : Factory
         bool restored = false;
 
         // 1. Prefer a live, non-empty original ToolDock (e.g. multi-tab BottomToolDock) still in the tree.
-        //    If a matching ToolDock survived empty/collapsed (IsEmpty/ProportionalStackPanel.IsCollapsed == true),
-        //    collapse that empty container first so RestoreIntoCollapsedHierarchy creates a fresh visible ToolDock
-        //    with exact restored proportions instead of hiding the panel inside a 0px collapsed container.
+        //    When an in-session anchor exists, require strict reference match (or unique ID match after JSON restore)
+        //    so a synthetic OriginalOwner stub can never falsely merge the panel into an unrelated ToolDock.
         IToolDock? liveToolDock = null;
-        if (savedOriginalOwner is IToolDock originalToolDock)
+        if (anchor is not null)
+        {
+            if (anchor.ToolDockRef is not null)
+            {
+                if (ContainsReference(_mainRootDock, anchor.ToolDockRef))
+                {
+                    liveToolDock = anchor.ToolDockRef;
+                }
+            }
+            else
+            {
+                liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, null, anchor.ToolDockId);
+            }
+        }
+        else if (savedOriginalOwner is IToolDock originalToolDock)
         {
             liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, originalToolDock, originalToolDock.Id);
-        }
-        if (liveToolDock is null && anchor is not null)
-        {
-            liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
         }
 
         if (liveToolDock is not null &&
@@ -2018,10 +2037,17 @@ public sealed class ProvodkaDockFactory : Factory
         return true;
     }
 
-    private static Alignment ResolvePinEdgeForDock(IToolDock? sourceToolDock, IDockable dockable)
+    private Alignment ResolvePinEdgeForDock(IToolDock? sourceToolDock, IDockable dockable)
     {
         if (sourceToolDock is not null && sourceToolDock.Alignment != Alignment.Unset)
             return sourceToolDock.Alignment;
+
+        if (_mainRootDock is not null && sourceToolDock is not null)
+        {
+            Alignment inferred = InferPinEdgeFromMainLayout(_mainRootDock, sourceToolDock);
+            if (inferred != Alignment.Unset)
+                return inferred;
+        }
 
         return dockable.Id switch
         {
@@ -2033,7 +2059,35 @@ public sealed class ProvodkaDockFactory : Factory
         };
     }
 
-    private static Alignment ResolvePinnedEdgeFallback(IDockable dockable)
+    private static Alignment InferPinEdgeFromMainLayout(IRootDock root, IDock targetDock)
+    {
+        IProportionalDock? mainSplit = root.VisibleDockables?.OfType<IProportionalDock>().FirstOrDefault();
+        if (mainSplit is null)
+            return Alignment.Unset;
+
+        List<IDock> topChildren = GetNonSplitterChildren(mainSplit);
+        if (topChildren.Count < 2)
+            return Alignment.Unset;
+
+        if (mainSplit.Orientation == Orientation.Horizontal)
+        {
+            if (ContainsReference(topChildren[0], targetDock))
+                return Alignment.Left;
+            if (ContainsReference(topChildren[^1], targetDock))
+                return Alignment.Right;
+        }
+        else
+        {
+            if (ContainsReference(topChildren[0], targetDock))
+                return Alignment.Top;
+            if (ContainsReference(topChildren[^1], targetDock))
+                return Alignment.Bottom;
+        }
+
+        return Alignment.Unset;
+    }
+
+    private Alignment ResolvePinnedEdgeFallback(IDockable dockable)
     {
         if (dockable.OriginalOwner is IToolDock originalToolDock && originalToolDock.Alignment != Alignment.Unset)
             return originalToolDock.Alignment;
@@ -2229,9 +2283,22 @@ public sealed class ProvodkaDockFactory : Factory
 
         double leafProportion = SanitizeProportion(sourceToolDock.Proportion);
         var ancestors = new List<ProportionalSlotAnchor>();
+        var visited = new HashSet<IDock>();
         IDock current = sourceToolDock;
-        while (current.Owner is IProportionalDock parentProp)
+        while (visited.Add(current))
         {
+            // Prefer walking the actual live _mainRootDock tree so stale .Owner pointers after SplitToDock
+            // can never skip an intermediate ProportionalDock (e.g. a vertically split right column).
+            IProportionalDock? parentProp = FindParentProportionalDock(_mainRootDock, current)
+                ?? current.Owner as IProportionalDock;
+            if (parentProp is null)
+                break;
+
+            if (!ReferenceEquals(current.Owner, parentProp))
+            {
+                current.Owner = parentProp;
+            }
+
             EnsureUniqueDockId(parentProp, "SplitDock");
 
             List<IDock> siblings = GetNonSplitterChildren(parentProp);
@@ -2243,11 +2310,6 @@ public sealed class ProvodkaDockFactory : Factory
             double currentEffectiveProp = logicalIdx < effectiveProps.Length
                 ? effectiveProps[logicalIdx]
                 : SanitizeProportion(current.Proportion);
-
-            if (ReferenceEquals(current, sourceToolDock) && IsValidProportion(currentEffectiveProp))
-            {
-                leafProportion = currentEffectiveProp;
-            }
 
             var siblingPropsByRef = new Dictionary<IDock, double>();
             var siblingPropsById = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -2275,7 +2337,7 @@ public sealed class ProvodkaDockFactory : Factory
                 ? childProp.Orientation
                 : Orientation.Horizontal;
 
-            ancestors.Add(new ProportionalSlotAnchor(
+            var slot = new ProportionalSlotAnchor(
                 ContainerId: parentProp.Id ?? string.Empty,
                 ContainerRef: parentProp,
                 ContainerOrientation: parentProp.Orientation,
@@ -2288,8 +2350,18 @@ public sealed class ProvodkaDockFactory : Factory
                 PreviousSiblingRef: prevRef,
                 NextSiblingRef: nextRef,
                 SiblingProportionsByRef: siblingPropsByRef,
-                SiblingProportionsById: siblingPropsById));
+                SiblingProportionsById: siblingPropsById);
 
+            // If sibling(s) in parentProp were already pinned/floated/closed earlier (leaving current alone at 1.0),
+            // recover current's true pre-collapse order and proportion from those saved sibling anchors.
+            slot = EnrichSlotFromSavedSiblingAnchors(parentProp, current, slot);
+
+            if (ReferenceEquals(current, sourceToolDock) && IsValidProportion(slot.ChildProportion))
+            {
+                leafProportion = slot.ChildProportion;
+            }
+
+            ancestors.Add(slot);
             current = parentProp;
         }
 
@@ -2300,6 +2372,126 @@ public sealed class ProvodkaDockFactory : Factory
             Proportion: leafProportion,
             IndexInToolDock: indexInToolDock,
             Ancestors: ancestors);
+    }
+
+    private ProportionalSlotAnchor EnrichSlotFromSavedSiblingAnchors(
+        IProportionalDock parentProp,
+        IDock current,
+        ProportionalSlotAnchor captured)
+    {
+        if (string.IsNullOrEmpty(current.Id) || _lastDockedAnchors.Count == 0)
+            return captured;
+
+        string? prevId = captured.PreviousSiblingId;
+        string? nextId = captured.NextSiblingId;
+        IDock? prevRef = captured.PreviousSiblingRef;
+        IDock? nextRef = captured.NextSiblingRef;
+        int logicalIdx = captured.LogicalIndex;
+        double childProp = captured.ChildProportion;
+        Dictionary<string, double> sibPropsById = captured.SiblingProportionsById is not null
+            ? new Dictionary<string, double>(captured.SiblingProportionsById, StringComparer.Ordinal)
+            : new Dictionary<string, double>(StringComparer.Ordinal);
+        bool enriched = false;
+
+        foreach (LastDockAnchor otherAnchor in _lastDockedAnchors.Values)
+        {
+            foreach (ProportionalSlotAnchor otherSlot in otherAnchor.Ancestors)
+            {
+                bool sameContainer =
+                    (otherSlot.ContainerRef is not null && ReferenceEquals(otherSlot.ContainerRef, parentProp)) ||
+                    (!IsGenericDockId(parentProp.Id) &&
+                     !IsGenericDockId(otherSlot.ContainerId) &&
+                     string.Equals(otherSlot.ContainerId, parentProp.Id, StringComparison.Ordinal));
+                if (!sameContainer)
+                    continue;
+
+                if (string.Equals(otherSlot.ChildId, current.Id, StringComparison.Ordinal))
+                    continue;
+
+                bool currentWasNext =
+                    (otherSlot.NextSiblingRef is not null && ReferenceEquals(otherSlot.NextSiblingRef, current)) ||
+                    (!IsGenericDockId(otherSlot.NextSiblingId) &&
+                     string.Equals(otherSlot.NextSiblingId, current.Id, StringComparison.Ordinal));
+
+                bool currentWasPrev =
+                    (otherSlot.PreviousSiblingRef is not null && ReferenceEquals(otherSlot.PreviousSiblingRef, current)) ||
+                    (!IsGenericDockId(otherSlot.PreviousSiblingId) &&
+                     string.Equals(otherSlot.PreviousSiblingId, current.Id, StringComparison.Ordinal));
+
+                if (!currentWasNext && !currentWasPrev)
+                    continue;
+
+                if (currentWasNext && string.IsNullOrEmpty(prevId) && !IsGenericDockId(otherSlot.ChildId))
+                {
+                    prevId = otherSlot.ChildId;
+                    logicalIdx = Math.Max(logicalIdx, otherSlot.LogicalIndex + 1);
+                    enriched = true;
+                }
+
+                if (currentWasPrev && string.IsNullOrEmpty(nextId) && !IsGenericDockId(otherSlot.ChildId))
+                {
+                    nextId = otherSlot.ChildId;
+                    logicalIdx = Math.Min(logicalIdx, Math.Max(0, otherSlot.LogicalIndex));
+                    enriched = true;
+                }
+
+                double savedCurrentProp = double.NaN;
+                if (otherSlot.SiblingProportionsByRef is not null &&
+                    otherSlot.SiblingProportionsByRef.TryGetValue(current, out double byRef))
+                {
+                    savedCurrentProp = byRef;
+                }
+                else if (otherSlot.SiblingProportionsById is not null &&
+                         otherSlot.SiblingProportionsById.TryGetValue(current.Id, out double byId))
+                {
+                    savedCurrentProp = byId;
+                }
+
+                if (IsValidProportion(savedCurrentProp) && savedCurrentProp < 0.99 &&
+                    (!IsValidProportion(childProp) || childProp > 0.95))
+                {
+                    childProp = savedCurrentProp;
+                    enriched = true;
+                }
+
+                if (!IsGenericDockId(otherSlot.ChildId) &&
+                    IsValidProportion(otherSlot.ChildProportion) &&
+                    !sibPropsById.ContainsKey(otherSlot.ChildId))
+                {
+                    sibPropsById[otherSlot.ChildId] = otherSlot.ChildProportion;
+                    enriched = true;
+                }
+
+                if (otherSlot.SiblingProportionsById is not null)
+                {
+                    foreach ((string sid, double sp) in otherSlot.SiblingProportionsById)
+                    {
+                        if (!string.Equals(sid, current.Id, StringComparison.Ordinal) &&
+                            !IsGenericDockId(sid) &&
+                            IsValidProportion(sp) &&
+                            !sibPropsById.ContainsKey(sid))
+                        {
+                            sibPropsById[sid] = sp;
+                            enriched = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!enriched)
+            return captured;
+
+        return captured with
+        {
+            ChildProportion = SanitizeProportion(childProp),
+            LogicalIndex = logicalIdx,
+            PreviousSiblingId = prevId,
+            NextSiblingId = nextId,
+            PreviousSiblingRef = prevRef,
+            NextSiblingRef = nextRef,
+            SiblingProportionsById = sibPropsById.Count > 0 ? sibPropsById : captured.SiblingProportionsById
+        };
     }
 
     private Dictionary<string, DockLastAnchorDto>? CaptureLastDockedAnchors()
@@ -2752,20 +2944,225 @@ public sealed class ProvodkaDockFactory : Factory
     }
 
     private string GenerateUniqueDockId(string prefix)
-        => $"{prefix}_{++_generatedDockIdCounter}";
+    {
+        while (true)
+        {
+            string candidate = $"{prefix}_{++_generatedDockIdCounter}";
+            if (!IsDockIdInUse(candidate))
+                return candidate;
+        }
+    }
 
     private void EnsureUniqueDockId(IDock dock, string prefix)
     {
-        if (IsGenericDockId(dock.Id))
+        if (IsGenericDockId(dock.Id) || HasDuplicateDockIdInTree(_mainRootDock, dock))
         {
             dock.Id = GenerateUniqueDockId(prefix);
         }
     }
 
+    private bool IsDockIdInUse(string candidate)
+    {
+        if (_mainRootDock is not null && TreeContainsDockId(_mainRootDock, candidate, excludeRef: null))
+            return true;
+
+        if (_mainRootDock?.Windows is not null)
+        {
+            foreach (IDockWindow win in _mainRootDock.Windows)
+            {
+                if (win.Layout is not null && TreeContainsDockId(win.Layout, candidate, excludeRef: null))
+                    return true;
+            }
+        }
+
+        foreach (LastDockAnchor anchor in _lastDockedAnchors.Values)
+        {
+            if (string.Equals(anchor.ToolDockId, candidate, StringComparison.Ordinal))
+                return true;
+            foreach (ProportionalSlotAnchor slot in anchor.Ancestors)
+            {
+                if (string.Equals(slot.ContainerId, candidate, StringComparison.Ordinal) ||
+                    string.Equals(slot.ChildId, candidate, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasDuplicateDockIdInTree(IDockable? root, IDock target)
+        => root is not null &&
+           !string.IsNullOrWhiteSpace(target.Id) &&
+           TreeContainsDockId(root, target.Id, excludeRef: target);
+
+    private static bool TreeContainsDockId(IDockable node, string id, IDockable? excludeRef)
+    {
+        if (!ReferenceEquals(node, excludeRef) &&
+            node is IDock &&
+            string.Equals(node.Id, id, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (node is IDock dock && dock.VisibleDockables is not null)
+        {
+            foreach (IDockable child in dock.VisibleDockables)
+            {
+                if (TreeContainsDockId(child, id, excludeRef))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void SyncGeneratedDockIdCounterFromDto(
+        DockNodeDto? rootDto,
+        IReadOnlyList<DockFloatingWindowDto>? floatingDtos)
+    {
+        void ObserveDto(DockNodeDto? dto)
+        {
+            if (dto is null)
+                return;
+            ObserveDockIdSuffix(dto.Id);
+            if (dto.Children is not null)
+            {
+                foreach (DockNodeDto child in dto.Children)
+                    ObserveDto(child);
+            }
+        }
+
+        ObserveDto(rootDto);
+        if (floatingDtos is not null)
+        {
+            foreach (DockFloatingWindowDto win in floatingDtos)
+                ObserveDto(win?.Content);
+        }
+
+        foreach (LastDockAnchor anchor in _lastDockedAnchors.Values)
+        {
+            ObserveDockIdSuffix(anchor.ToolDockId);
+            foreach (ProportionalSlotAnchor slot in anchor.Ancestors)
+            {
+                ObserveDockIdSuffix(slot.ContainerId);
+                ObserveDockIdSuffix(slot.ChildId);
+                ObserveDockIdSuffix(slot.PreviousSiblingId);
+                ObserveDockIdSuffix(slot.NextSiblingId);
+            }
+        }
+    }
+
+    private void ObserveDockIdSuffix(string? id)
+    {
+        if (string.IsNullOrEmpty(id))
+            return;
+        int sep = id.LastIndexOf('_');
+        if (sep > 0 && sep + 1 < id.Length && int.TryParse(id[(sep + 1)..], out int num) && num > _generatedDockIdCounter)
+        {
+            _generatedDockIdCounter = num;
+        }
+    }
+
+    private void SyncGeneratedDockIdCounter(IRootDock root)
+    {
+        void Walk(IDockable node)
+        {
+            ObserveDockIdSuffix(node.Id);
+            if (node is IDock dock && dock.VisibleDockables is not null)
+            {
+                foreach (IDockable child in dock.VisibleDockables)
+                    Walk(child);
+            }
+        }
+
+        Walk(root);
+        if (root.Windows is not null)
+        {
+            foreach (IDockWindow win in root.Windows)
+            {
+                if (win.Layout is not null)
+                    Walk(win.Layout);
+            }
+        }
+
+        foreach (LastDockAnchor anchor in _lastDockedAnchors.Values)
+        {
+            ObserveDockIdSuffix(anchor.ToolDockId);
+            foreach (ProportionalSlotAnchor slot in anchor.Ancestors)
+            {
+                ObserveDockIdSuffix(slot.ContainerId);
+                ObserveDockIdSuffix(slot.ChildId);
+                ObserveDockIdSuffix(slot.PreviousSiblingId);
+                ObserveDockIdSuffix(slot.NextSiblingId);
+            }
+        }
+    }
+
+    private static IToolDock? FindContainingToolDock(IDockable? root, IDockable target)
+    {
+        if (root is null)
+            return null;
+
+        if (root is IToolDock toolDock && toolDock.VisibleDockables is not null)
+        {
+            foreach (IDockable child in toolDock.VisibleDockables)
+            {
+                if (IsSameDockable(child, target))
+                    return toolDock;
+            }
+        }
+
+        if (root is IDock dock && dock.VisibleDockables is not null)
+        {
+            foreach (IDockable child in dock.VisibleDockables)
+            {
+                IToolDock? hit = FindContainingToolDock(child, target);
+                if (hit is not null)
+                    return hit;
+            }
+        }
+
+        return null;
+    }
+
+    private static IProportionalDock? FindParentProportionalDock(IDockable? root, IDock target)
+    {
+        if (root is null)
+            return null;
+
+        if (root is IProportionalDock prop && prop.VisibleDockables is not null)
+        {
+            foreach (IDockable child in prop.VisibleDockables)
+            {
+                if (ReferenceEquals(child, target))
+                    return prop;
+            }
+        }
+
+        if (root is IDock dock && dock.VisibleDockables is not null)
+        {
+            foreach (IDockable child in dock.VisibleDockables)
+            {
+                IProportionalDock? hit = FindParentProportionalDock(child, target);
+                if (hit is not null)
+                    return hit;
+            }
+        }
+
+        return null;
+    }
+
     private static bool IsGenericDockId(string? id)
         => string.IsNullOrWhiteSpace(id) ||
            string.Equals(id, "ToolDock", StringComparison.Ordinal) ||
-           string.Equals(id, "SplitDock", StringComparison.Ordinal);
+           string.Equals(id, "IToolDock", StringComparison.Ordinal) ||
+           string.Equals(id, "SplitDock", StringComparison.Ordinal) ||
+           string.Equals(id, "ProportionalDock", StringComparison.Ordinal) ||
+           string.Equals(id, "IProportionalDock", StringComparison.Ordinal) ||
+           string.Equals(id, "DocumentDock", StringComparison.Ordinal) ||
+           string.Equals(id, "IDocumentDock", StringComparison.Ordinal);
 
     private static T? FindInTreeStrict<T>(IDockable root, T? preferredRef, string? id) where T : class, IDockable
         => FindInTree(root, preferredRef, IsGenericDockId(id) ? null : id);
