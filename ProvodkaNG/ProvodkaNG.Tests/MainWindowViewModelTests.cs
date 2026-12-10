@@ -2715,11 +2715,16 @@ public sealed class MainWindowViewModelTests
         Assert.NotNull(root.RightPinnedDockables);
         Assert.Contains(inclinometry, root.RightPinnedDockables!);
         Assert.True(root.BottomPinnedDockables is null || root.BottomPinnedDockables.Count == 0);
+        // RightSplitDock must stay mounted in MainSplitDock (NOT unwrapped!) with exact prior width
+        Assert.Contains(rightSplit, mainSplit.VisibleDockables!);
         Assert.Equal(initialRightProp, rightSplit.Proportion, precision: 4);
+        var soleRightChild = Assert.Single(rightSplit.VisibleDockables!.OfType<IToolDock>());
+        Assert.Equal(1.0, soleRightChild.Proportion, precision: 4);
 
         // Unpin -> restores exact RightSplitDock slot without changing outer RightSplitDock width
         factory.PinDockable(inclinometry);
         Assert.Empty(root.RightPinnedDockables!);
+        Assert.Contains(rightSplit, mainSplit.VisibleDockables!);
         Assert.Equal(initialRightProp, rightSplit.Proportion, precision: 4);
         var restoredRightDocks = rightSplit.VisibleDockables!.OfType<IToolDock>().ToList();
         Assert.Equal(2, restoredRightDocks.Count);
@@ -2735,14 +2740,17 @@ public sealed class MainWindowViewModelTests
         Assert.NotNull(root.BottomPinnedDockables);
         Assert.Contains(oscDoc, root.BottomPinnedDockables!);
         Assert.True(root.RightPinnedDockables is null || root.RightPinnedDockables.Count == 0);
+        Assert.Contains(bottomZone, centerDock.VisibleDockables!);
         Assert.Equal(initialBottomProp, bottomZone.Proportion, precision: 4);
 
         // Unpin -> returns to BottomZoneSplit[0] with BottomZoneSplit height still unchanged
         factory.PinDockable(oscDoc);
         Assert.Empty(root.BottomPinnedDockables!);
+        Assert.Contains(bottomZone, centerDock.VisibleDockables!);
         Assert.Equal(initialBottomProp, bottomZone.Proportion, precision: 4);
 
-        // 3. Left column panel with STALE Alignment.Bottom -> MUST strictly pin to LeftPinnedDockables!
+        // 3. Left column panel with STALE Alignment.Bottom -> MUST strictly pin to LeftPinnedDockables,
+        //    and CenterDock absorbs LeftToolDock's width while RightSplitDock keeps its exact width!
         var leftDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
         leftDock.Alignment = Alignment.Bottom; // stale alignment!
         IDockable usoTool = Assert.Single(leftDock.VisibleDockables!);
@@ -2751,6 +2759,86 @@ public sealed class MainWindowViewModelTests
         Assert.NotNull(root.LeftPinnedDockables);
         Assert.Contains(usoTool, root.LeftPinnedDockables!);
         Assert.True(root.BottomPinnedDockables is null || root.BottomPinnedDockables.Count == 0);
+        Assert.Contains(rightSplit, mainSplit.VisibleDockables!);
+        Assert.Equal(initialRightProp, rightSplit.Proportion, precision: 4);
+    }
+
+    [Fact]
+    public void RightColumn_HidingInclinometryViaPinOrClose_NeverUnwrapsOrWidensToolface()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            uiDispatcher: a => a(),
+            autoStart: false,
+            stateFilePath: null);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
+        var leftDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
+        var centerDock = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
+        var rightSplit = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "RightSplitDock");
+        var docDock = centerDock.VisibleDockables!.OfType<IDocumentDock>().Single(d => d.Id == "CenterDocumentDock");
+        var bottomZone = centerDock.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "BottomZoneSplit");
+        var oscDock = bottomZone.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "OscilloscopeDock");
+        var analyticsSplit = bottomZone.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
+        var specDock = analyticsSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "SpectrumDock");
+        var syncDock = analyticsSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "SyncCorrelationDock");
+        var rightTopDock = rightSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "RightToolDock");
+        var rightBottomDock = rightSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "RightBottomToolDock");
+
+        // Simulate real Avalonia live layout where leaf ToolDocks/DocumentDocks have VisibleBounds
+        // (user resized right column to 20% = 260px out of 1300px), while ProportionalDocks themselves have (0,0,0,0).
+        leftDock.SetVisibleBounds(0, 0, 260, 800);
+        docDock.SetVisibleBounds(260, 0, 780, 440);
+        oscDock.SetVisibleBounds(260, 440, 350, 360);
+        specDock.SetVisibleBounds(610, 440, 215, 360);
+        syncDock.SetVisibleBounds(825, 440, 215, 360);
+        rightTopDock.SetVisibleBounds(1040, 0, 260, 440);
+        rightBottomDock.SetVisibleBounds(1040, 440, 260, 360);
+
+        IDockable inclinometry = Assert.Single(rightBottomDock.VisibleDockables!);
+
+        // 1. Hide Inclinometry via Auto-Hide Pin -> RightSplitDock stays in MainSplitDock at exact 20% width (NOT 54% or 100%)
+        factory.PinDockable(inclinometry);
+        Assert.Contains(rightSplit, mainSplit.VisibleDockables!);
+        Assert.InRange(leftDock.Proportion, 0.19, 0.21);
+        Assert.InRange(centerDock.Proportion, 0.59, 0.61);
+        Assert.InRange(rightSplit.Proportion, 0.19, 0.21);
+        Assert.Same(rightTopDock, Assert.Single(rightSplit.VisibleDockables!.OfType<IToolDock>()));
+        Assert.Equal(1.0, rightTopDock.Proportion, precision: 4);
+
+        // Unpin -> restores RightBottomToolDock below RightToolDock while keeping 20% column width
+        factory.PinDockable(inclinometry);
+        Assert.Contains(rightSplit, mainSplit.VisibleDockables!);
+        Assert.InRange(rightSplit.Proportion, 0.19, 0.21);
+        var rightChildrenAfterUnpin = rightSplit.VisibleDockables!.OfType<IToolDock>().ToList();
+        Assert.Equal(2, rightChildrenAfterUnpin.Count);
+        Assert.Contains(inclinometry, rightChildrenAfterUnpin[1].VisibleDockables!);
+
+        // 2. Hide Inclinometry via Close (X / menu checkbox) -> RightSplitDock still stays in MainSplitDock at 20% width
+        Assert.True(factory.SetPanelOpen("InclinometryTool", false));
+        Assert.Contains(rightSplit, mainSplit.VisibleDockables!);
+        Assert.InRange(rightSplit.Proportion, 0.19, 0.21);
+        Assert.Same(rightTopDock, Assert.Single(rightSplit.VisibleDockables!.OfType<IToolDock>()));
+        Assert.Equal(1.0, rightTopDock.Proportion, precision: 4);
+
+        // Reopen -> returns below Toolface with column width still 20%
+        Assert.True(factory.SetPanelOpen("InclinometryTool", true));
+        Assert.Contains(rightSplit, mainSplit.VisibleDockables!);
+        Assert.InRange(rightSplit.Proportion, 0.19, 0.21);
+        Assert.Equal(2, rightSplit.VisibleDockables!.OfType<IToolDock>().Count());
+
+        // 3. Hide BOTH right panels -> ONLY NOW does RightSplitDock collapse out of MainSplitDock,
+        //    and CenterDock absorbs the freed 20% while LeftToolDock stays at 20%!
+        Assert.True(factory.SetPanelOpen("InclinometryTool", false));
+        Assert.True(factory.SetPanelOpen("ToolfaceTool", false));
+        Assert.DoesNotContain(rightSplit, mainSplit.VisibleDockables!);
+        Assert.InRange(leftDock.Proportion, 0.19, 0.21);
+        Assert.InRange(centerDock.Proportion, 0.79, 0.81);
     }
 
     [Fact]

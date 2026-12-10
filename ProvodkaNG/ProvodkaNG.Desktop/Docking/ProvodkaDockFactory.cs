@@ -206,7 +206,7 @@ public sealed class ProvodkaDockFactory : Factory
         foreach (IDockable leaf in closingLeaves)
         {
             if (!IsFloatingInWindow(leaf) &&
-                leaf.Owner is IToolDock sourceToolDock &&
+                (FindContainingToolDock(_mainRootDock, leaf) ?? leaf.Owner as IToolDock) is { } sourceToolDock &&
                 !string.IsNullOrEmpty(leaf.Id))
             {
                 LastDockAnchor? anchor = CaptureLastDockAnchor(leaf, sourceToolDock);
@@ -246,15 +246,64 @@ public sealed class ProvodkaDockFactory : Factory
         SyncClosedPanelsAndNotify(excludingWindow: window);
     }
 
+    public override void RemoveDockable(IDockable dockable, bool collapse)
+    {
+        // Resolve the actual parent dock BEFORE calling base.RemoveDockable(..., collapse: false)
+        // so we control collapsing ourselves without letting Dock 12.2.0's CleanupProportionalDockTree
+        // unwrap single-child ProportionalDocks (e.g. RightSplitDock / BottomZoneSplit) and leak
+        // an inner vertical/horizontal Proportion into MainSplitDock / CenterDock.
+        IDock? ownerDock = ResolveActualOwnerDock(dockable);
+
+        if (ownerDock is not null && !ReferenceEquals(dockable.Owner, ownerDock))
+        {
+            dockable.Owner = ownerDock;
+        }
+
+        if (ownerDock is IProportionalDock ownerProp &&
+            dockable is IDock removedChildDock &&
+            removedChildDock is not IProportionalDockSplitter)
+        {
+            RemoveChildDockFromProportionalDock(ownerProp, removedChildDock, allowCollapseOwner: collapse);
+            return;
+        }
+
+        base.RemoveDockable(dockable, collapse: false);
+
+        if (collapse &&
+            ownerDock is not null &&
+            ownerDock.IsCollapsable &&
+            (ownerDock.VisibleDockables is null ||
+             !ownerDock.VisibleDockables.Any(d => d is not IProportionalDockSplitter)))
+        {
+            CollapseDock(ownerDock);
+        }
+    }
+
     public override void CollapseDock(IDock dock)
     {
-        IProportionalDock? ownerProportional = dock.Owner as IProportionalDock;
-        base.CollapseDock(dock);
+        if (!dock.IsCollapsable)
+            return;
 
-        if (ownerProportional is not null)
+        if (dock.VisibleDockables is not null &&
+            dock.VisibleDockables.Any(d => d is not IProportionalDockSplitter))
         {
-            NormalizeSiblingProportions(ownerProportional);
+            return;
         }
+
+        IProportionalDock? ownerProp = ResolveActualOwnerDock(dock) as IProportionalDock;
+
+        if (ownerProp?.VisibleDockables is null)
+        {
+            base.CollapseDock(dock);
+            return;
+        }
+
+        if (!ReferenceEquals(dock.Owner, ownerProp))
+        {
+            dock.Owner = ownerProp;
+        }
+
+        RemoveChildDockFromProportionalDock(ownerProp, dock, allowCollapseOwner: true);
     }
 
     public override void SplitToWindow(
@@ -334,7 +383,7 @@ public sealed class ProvodkaDockFactory : Factory
     {
         var captured = new List<(IDockable Panel, LastDockAnchor Anchor)>();
         if (!IsFloatingInWindow(dockable) &&
-            dockable.Owner is IToolDock sourceToolDock &&
+            (FindContainingToolDock(_mainRootDock, dockable) ?? dockable.Owner as IToolDock) is { } sourceToolDock &&
             sourceToolDock.VisibleDockables is not null)
         {
             SyncTreeProportionsFromVisibleBounds(_mainRootDock);
@@ -3833,6 +3882,332 @@ public sealed class ProvodkaDockFactory : Factory
     private static T? FindInTreeStrict<T>(IDockable root, T? preferredRef, string? id) where T : class, IDockable
         => FindInTree(root, preferredRef, IsGenericDockId(id) ? null : id);
 
+    private sealed record AncestorProportionSnapshot(
+        IProportionalDock Container,
+        List<(IDock Child, double Proportion)> Children);
+
+    private void RemoveChildDockFromProportionalDock(
+        IProportionalDock ownerProp,
+        IDock removedChild,
+        bool allowCollapseOwner)
+    {
+        if (ownerProp.VisibleDockables is null)
+            return;
+
+        // 1. Snapshot exact live proportions of EVERY ancestor IProportionalDock strictly above ownerProp
+        //    (e.g. MainSplitDock when collapsing inside RightSplitDock, or CenterDock + MainSplitDock
+        //    when collapsing inside BottomZoneSplit).
+        List<AncestorProportionSnapshot> outerSnapshots = CaptureOuterProportionalSnapshots(ownerProp);
+
+        // 2. Capture ownerProp's exact sibling proportions BEFORE removal so we know the freed share.
+        List<IDock> beforeChildren = GetNonSplitterChildren(ownerProp);
+        int removedLogicalIdx = beforeChildren.FindIndex(c => ReferenceEquals(c, removedChild));
+        double[] beforeProps = beforeChildren.Count > 0
+            ? ComputeEffectiveSiblingProportions(ownerProp, beforeChildren)
+            : [];
+        double freedProportion = (removedLogicalIdx >= 0 && removedLogicalIdx < beforeProps.Length)
+            ? beforeProps[removedLogicalIdx]
+            : 0.0;
+
+        // 3. Remove removedChild and one adjacent ProportionalDockSplitter IN-PLACE without calling
+        //    Dock 12.2.0's CleanupProportionalDockTree (which unwraps 1-child ProportionalDocks and
+        //    leaks inner vertical/horizontal proportions into MainSplitDock / CenterDock).
+        RemoveChildAndAdjacentSplitter(ownerProp, removedChild);
+        SanitizeSplittersInPlace(ownerProp);
+
+        if (ReferenceEquals(ownerProp.ActiveDockable, removedChild))
+        {
+            ownerProp.ActiveDockable = ownerProp.VisibleDockables.FirstOrDefault(d => d is not IProportionalDockSplitter);
+        }
+        if (ReferenceEquals(ownerProp.DefaultDockable, removedChild))
+        {
+            ownerProp.DefaultDockable = ownerProp.ActiveDockable;
+        }
+
+        OnDockableRemoved(removedChild);
+
+        List<IDock> remaining = GetNonSplitterChildren(ownerProp);
+        if (remaining.Count > 0)
+        {
+            // Rule §2.1 / §2.2 / §3.3:
+            // Redistribute freed space ONLY among remaining siblings inside ownerProp, keeping
+            // ownerProp alive in its parent with its exact prior Proportion intact.
+            RedistributeProportionsAfterCollapse(beforeChildren, beforeProps, freedProportion, remaining);
+            RestoreOuterProportionalSnapshots(outerSnapshots);
+            return;
+        }
+
+        // ownerProp itself now has ZERO non-splitter children left: only now collapse ownerProp
+        // out of its parent (e.g., all panels in the right column or bottom zone are hidden).
+        if (allowCollapseOwner && ownerProp.IsCollapsable)
+        {
+            CollapseDock(ownerProp);
+        }
+    }
+
+    private IDock? ResolveActualOwnerDock(IDockable dockable)
+    {
+        if (dockable.Owner is IDock directOwner &&
+            directOwner.VisibleDockables is not null &&
+            FindIndexInList(directOwner.VisibleDockables, dockable) >= 0)
+        {
+            return directOwner;
+        }
+
+        if (_mainRootDock is not null)
+        {
+            IDock? fromMain = (IDock?)FindContainingToolDock(_mainRootDock, dockable)
+                ?? FindContainingDocumentDock(_mainRootDock, dockable)
+                ?? (dockable is IDock childDock ? FindParentProportionalDock(_mainRootDock, childDock) : null);
+            if (fromMain is not null)
+                return fromMain;
+        }
+
+        return dockable.Owner as IDock;
+    }
+
+    private List<AncestorProportionSnapshot> CaptureOuterProportionalSnapshots(IProportionalDock startingContainer)
+    {
+        var snapshots = new List<AncestorProportionSnapshot>();
+        IDock current = startingContainer;
+        var visited = new HashSet<IDock> { current };
+
+        while (true)
+        {
+            IProportionalDock? parentProp = (current.Owner is IProportionalDock directParent &&
+                                             directParent.VisibleDockables is not null &&
+                                             FindIndexInList(directParent.VisibleDockables, current) >= 0)
+                ? directParent
+                : (_mainRootDock is not null ? FindParentProportionalDock(_mainRootDock, current) : null);
+            if (parentProp is null || !visited.Add(parentProp))
+                break;
+
+            List<IDock> children = GetNonSplitterChildren(parentProp);
+            if (children.Count > 0)
+            {
+                double[] props = ComputeEffectiveSiblingProportions(parentProp, children);
+                var list = new List<(IDock Child, double Proportion)>(children.Count);
+                for (int i = 0; i < children.Count; i++)
+                {
+                    list.Add((children[i], props[i]));
+                }
+                snapshots.Add(new AncestorProportionSnapshot(parentProp, list));
+            }
+
+            current = parentProp;
+        }
+
+        return snapshots;
+    }
+
+    private static void RestoreOuterProportionalSnapshots(List<AncestorProportionSnapshot> snapshots)
+    {
+        foreach (AncestorProportionSnapshot snap in snapshots)
+        {
+            List<IDock> liveChildren = GetNonSplitterChildren(snap.Container);
+            if (liveChildren.Count != snap.Children.Count)
+                continue;
+
+            bool allMatch = true;
+            for (int i = 0; i < liveChildren.Count; i++)
+            {
+                if (!ReferenceEquals(liveChildren[i], snap.Children[i].Child))
+                {
+                    allMatch = false;
+                    break;
+                }
+            }
+
+            if (!allMatch)
+                continue;
+
+            for (int i = 0; i < snap.Children.Count; i++)
+            {
+                double p = snap.Children[i].Proportion;
+                if (IsValidProportion(p))
+                {
+                    snap.Children[i].Child.Proportion = p;
+                }
+            }
+        }
+    }
+
+    private static void RemoveChildAndAdjacentSplitter(IProportionalDock parent, IDock target)
+    {
+        if (parent.VisibleDockables is null)
+            return;
+
+        int idx = -1;
+        for (int i = 0; i < parent.VisibleDockables.Count; i++)
+        {
+            if (ReferenceEquals(parent.VisibleDockables[i], target))
+            {
+                idx = i;
+                break;
+            }
+        }
+
+        if (idx < 0)
+            return;
+
+        if (idx > 0 && parent.VisibleDockables[idx - 1] is IProportionalDockSplitter)
+        {
+            parent.VisibleDockables.RemoveAt(idx);
+            parent.VisibleDockables.RemoveAt(idx - 1);
+        }
+        else if (idx + 1 < parent.VisibleDockables.Count && parent.VisibleDockables[idx + 1] is IProportionalDockSplitter)
+        {
+            parent.VisibleDockables.RemoveAt(idx + 1);
+            parent.VisibleDockables.RemoveAt(idx);
+        }
+        else
+        {
+            parent.VisibleDockables.RemoveAt(idx);
+        }
+    }
+
+    private static void RedistributeProportionsAfterCollapse(
+        List<IDock> beforeChildren,
+        double[] beforeProps,
+        double freedProportion,
+        List<IDock> remaining)
+    {
+        if (remaining.Count == 0)
+            return;
+
+        if (remaining.Count == 1)
+        {
+            remaining[0].Proportion = 1.0;
+            return;
+        }
+
+        // Map each remaining sibling to its exact pre-collapse effective proportion.
+        double[] props = new double[remaining.Count];
+        double remainingSum = 0.0;
+        bool allHavePreProp = beforeChildren.Count == beforeProps.Length && beforeProps.Length > 0;
+        if (allHavePreProp)
+        {
+            for (int i = 0; i < remaining.Count; i++)
+            {
+                int prevIdx = beforeChildren.FindIndex(c => ReferenceEquals(c, remaining[i]));
+                if (prevIdx >= 0 && IsValidProportion(beforeProps[prevIdx]))
+                {
+                    props[i] = beforeProps[prevIdx];
+                    remainingSum += props[i];
+                }
+                else
+                {
+                    allHavePreProp = false;
+                    break;
+                }
+            }
+        }
+
+        if (!allHavePreProp || remainingSum <= 0.0001)
+        {
+            double equal = 1.0 / remaining.Count;
+            for (int i = 0; i < remaining.Count; i++)
+                remaining[i].Proportion = equal;
+            return;
+        }
+
+        // If a unique remaining sibling hosts the central DocumentDock (e.g. CenterDock inside MainSplitDock),
+        // absorb the collapsed side column's width into the central document branch so opposite sidebars
+        // keep their exact user-configured width unchanged.
+        int centerBranchIdx = -1;
+        int centerMatches = 0;
+        for (int i = 0; i < remaining.Count; i++)
+        {
+            if (FindFirstInTree<IDocumentDock>(remaining[i]) is not null)
+            {
+                centerBranchIdx = i;
+                centerMatches++;
+            }
+        }
+
+        if (centerMatches == 1 && centerBranchIdx >= 0 && freedProportion > 0.0001)
+        {
+            props[centerBranchIdx] += freedProportion;
+            double total = remainingSum + freedProportion;
+            for (int i = 0; i < remaining.Count; i++)
+            {
+                remaining[i].Proportion = props[i] / total;
+            }
+            return;
+        }
+
+        // Otherwise redistribute proportionally among remaining siblings inside this zone.
+        for (int i = 0; i < remaining.Count; i++)
+        {
+            remaining[i].Proportion = props[i] / remainingSum;
+        }
+    }
+
+    private static bool TryGetEffectiveVisibleSize(IDockable node, out double width, out double height)
+    {
+        node.GetVisibleBounds(out _, out _, out double directW, out double directH);
+        if (double.IsFinite(directW) && double.IsFinite(directH) && directW > 10.0 && directH > 10.0)
+        {
+            width = directW;
+            height = directH;
+            return true;
+        }
+
+        if (node is IProportionalDock prop)
+        {
+            List<IDock> children = GetNonSplitterChildren(prop);
+            if (children.Count > 0)
+            {
+                bool vertical = prop.Orientation == Orientation.Vertical;
+                double sumAxis = 0.0;
+                double maxCross = 0.0;
+                bool allChildrenValid = true;
+                foreach (IDock child in children)
+                {
+                    if (!TryGetEffectiveVisibleSize(child, out double cw, out double ch))
+                    {
+                        allChildrenValid = false;
+                        break;
+                    }
+                    if (vertical)
+                    {
+                        sumAxis += ch;
+                        if (cw > maxCross) maxCross = cw;
+                    }
+                    else
+                    {
+                        sumAxis += cw;
+                        if (ch > maxCross) maxCross = ch;
+                    }
+                }
+
+                if (allChildrenValid && sumAxis > 10.0 && maxCross > 10.0)
+                {
+                    width = vertical ? maxCross : sumAxis;
+                    height = vertical ? sumAxis : maxCross;
+                    return true;
+                }
+            }
+        }
+        else if (node is IDock dock && dock.VisibleDockables is { Count: > 0 })
+        {
+            foreach (IDockable child in dock.VisibleDockables)
+            {
+                if (child is not IProportionalDockSplitter &&
+                    TryGetEffectiveVisibleSize(child, out double cw, out double ch))
+                {
+                    width = cw;
+                    height = ch;
+                    return true;
+                }
+            }
+        }
+
+        width = 0.0;
+        height = 0.0;
+        return false;
+    }
+
     private static void SyncTreeProportionsFromVisibleBounds(IDockable? node)
     {
         if (node is null)
@@ -3849,7 +4224,11 @@ public sealed class ProvodkaDockFactory : Factory
                 bool allValid = true;
                 for (int i = 0; i < children.Count; i++)
                 {
-                    children[i].GetVisibleBounds(out _, out _, out double cw, out double ch);
+                    if (!TryGetEffectiveVisibleSize(children[i], out double cw, out double ch))
+                    {
+                        allValid = false;
+                        break;
+                    }
                     double dim = vertical ? ch : cw;
                     if (!double.IsFinite(dim) || dim <= 10.0)
                     {
@@ -3909,7 +4288,11 @@ public sealed class ProvodkaDockFactory : Factory
         bool allBoundsValid = true;
         for (int i = 0; i < n; i++)
         {
-            siblings[i].GetVisibleBounds(out _, out _, out double cw, out double ch);
+            if (!TryGetEffectiveVisibleSize(siblings[i], out double cw, out double ch))
+            {
+                allBoundsValid = false;
+                break;
+            }
             double dim = vertical ? ch : cw;
             if (!double.IsFinite(dim) || dim <= 10.0)
             {
@@ -4213,7 +4596,11 @@ public sealed class ProvodkaDockFactory : Factory
                 bool allValid = true;
                 for (int i = 0; i < liveChildren.Count; i++)
                 {
-                    liveChildren[i].GetVisibleBounds(out _, out _, out double cw, out double ch);
+                    if (!TryGetEffectiveVisibleSize(liveChildren[i], out double cw, out double ch))
+                    {
+                        allValid = false;
+                        break;
+                    }
                     double dim = vertical ? ch : cw;
                     if (!double.IsFinite(dim) || dim <= 10.0)
                     {
@@ -4460,28 +4847,6 @@ public sealed class ProvodkaDockFactory : Factory
             }
         }
         return items[0];
-    }
-
-    private static void NormalizeSiblingProportions(IProportionalDock proportionalDock)
-    {
-        if (proportionalDock.VisibleDockables is null || proportionalDock.VisibleDockables.Count == 0)
-            return;
-
-        List<IDock> siblings = GetNonSplitterChildren(proportionalDock);
-        if (siblings.Count == 0)
-            return;
-
-        if (siblings.Count == 1)
-        {
-            siblings[0].Proportion = 1.0;
-            return;
-        }
-
-        double[] props = ComputeEffectiveSiblingProportions(proportionalDock, siblings);
-        for (int i = 0; i < siblings.Count; i++)
-        {
-            siblings[i].Proportion = props[i];
-        }
     }
 
     private static double SanitizeProportion(double value)
