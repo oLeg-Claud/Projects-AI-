@@ -114,3 +114,63 @@ public sealed class ToolfaceTool : Tool
         CanDockAsDocument = false;
     }
 }
+
+public sealed class SurveyTableDocument : Document
+{
+    public MainWindowViewModel Main { get; }
+
+    public SurveyTableDocument(MainWindowViewModel main)
+    {
+        Main = main;
+        Id = "SurveyTableDoc";
+        Title = "Таблицы замеров";
+        CanClose = true;
+        CanPin = false;
+        CanFloat = true;
+    }
+}
+
+public sealed class LogChartDocument : Document
+{
+    public MainWindowViewModel Main { get; }
+
+    public LogChartDocument(MainWindowViewModel main)
+    {
+        Main = main;
+        Id = "LogChartDoc";
+        Title = "Каротаж (Log)";
+        CanClose = true;
+        CanPin = false;
+        CanFloat = true;
+    }
+}
+
+public sealed class WitsmlProjectDocument : Document
+{
+    public MainWindowViewModel Main { get; }
+
+    public WitsmlProjectDocument(MainWindowViewModel main)
+    {
+        Main = main;
+        Id = "WitsmlProjectDoc";
+        Title = "Документы WITSML";
+        CanClose = true;
+        CanPin = false;
+        CanFloat = true;
+    }
+}
+
+public sealed class EventLogDocument : Document
+{
+    public MainWindowViewModel Main { get; }
+
+    public EventLogDocument(MainWindowViewModel main)
+    {
+        Main = main;
+        Id = "EventLogDoc";
+        Title = "Журнал событий";
+        CanClose = true;
+        CanPin = false;
+        CanFloat = true;
+    }
+}

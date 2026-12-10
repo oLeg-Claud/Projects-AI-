@@ -10,10 +10,48 @@ using ProvodkaNG.Desktop.ViewModels;
 
 namespace ProvodkaNG.Desktop.Docking;
 
+public enum WorkspaceLayoutPreset
+{
+    Drilling = 0,
+    Static = 1,
+    UsoDiagnostics = 2
+}
+
+public static class WorkspaceLayoutPresetHelper
+{
+    public static WorkspaceLayoutPreset Parse(string? stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored))
+            return WorkspaceLayoutPreset.Drilling;
+
+        return stored.Trim().ToLowerInvariant() switch
+        {
+            "static" or "статика" => WorkspaceLayoutPreset.Static,
+            "usodiagnostics" or "uso_diagnostics" or "diagnostics" or "диагностика" or "диагностика усо" => WorkspaceLayoutPreset.UsoDiagnostics,
+            _ => WorkspaceLayoutPreset.Drilling
+        };
+    }
+
+    public static string ToStoredString(WorkspaceLayoutPreset preset) => preset switch
+    {
+        WorkspaceLayoutPreset.Static => "Static",
+        WorkspaceLayoutPreset.UsoDiagnostics => "UsoDiagnostics",
+        _ => "Drilling"
+    };
+
+    public static string GetDisplayName(WorkspaceLayoutPreset preset) => preset switch
+    {
+        WorkspaceLayoutPreset.Static => "Статика",
+        WorkspaceLayoutPreset.UsoDiagnostics => "Диагностика УСО",
+        _ => "Бурение"
+    };
+}
+
 /// <summary>
-/// Avalonia Dock Manager layout factory (Dock.Model.Mvvm 12.2.0) with JSON layout capture & restore,
-/// automatic sibling expansion on dock collapse, and full Float -> Dock restoration back to each
-/// panel's exact last docked slot (even when its parent ToolDock / ProportionalDock collapsed).
+/// Avalonia Dock Manager layout factory (Dock.Model.Mvvm 12.2.0) with central non-collapsable DocumentDock,
+/// built-in workspace presets (Бурение / Статика / Диагностика УСО), strict geometric Auto-Hide zones
+/// (Left / Right / Bottom relative to the central DocumentDock), JSON layout capture &amp; restore,
+/// and exact Float/Auto-Hide slot restoration.
 /// </summary>
 public sealed class ProvodkaDockFactory : Factory
 {
@@ -229,6 +267,7 @@ public sealed class ProvodkaDockFactory : Factory
         DockWindowOptions? options)
     {
         var captured = new List<(IDockable Panel, LastDockAnchor Anchor)>();
+        var capturedDocumentOwners = new List<(IDockable Panel, IDocumentDock OwnerDocDock)>();
 
         if (!IsFloatingInWindow(dockable))
         {
@@ -247,6 +286,11 @@ public sealed class ProvodkaDockFactory : Factory
                         captured.Add((child, anchor));
                     }
                 }
+            }
+            else if (IsWorkspaceDocument(dockable) &&
+                     (FindContainingDocumentDock(_mainRootDock, dockable) ?? dockable.Owner as IDocumentDock ?? dock as IDocumentDock) is { } sourceDocDock)
+            {
+                capturedDocumentOwners.Add((dockable, sourceDocDock));
             }
             else if ((FindContainingToolDock(_mainRootDock, dockable) ?? dockable.Owner as IToolDock ?? dock as IToolDock) is { } sourceToolDock)
             {
@@ -274,6 +318,14 @@ public sealed class ProvodkaDockFactory : Factory
             if (IsFloatingInWindow(panel))
             {
                 panel.OriginalOwner = anchor.ToolDockRef;
+            }
+        }
+
+        foreach ((IDockable panel, IDocumentDock ownerDocDock) in capturedDocumentOwners)
+        {
+            if (IsFloatingInWindow(panel))
+            {
+                panel.OriginalOwner = ownerDocDock;
             }
         }
     }
@@ -325,12 +377,16 @@ public sealed class ProvodkaDockFactory : Factory
         }
 
         // In Dock 12.2.0 themes (Fluent, Simple, Browser), the "Dock" context menu item invokes PinDockable.
-        // When the dockable is currently floating, dock it cleanly back to its last docked slot.
+        // When the dockable is currently floating (Tool or Document), dock it cleanly back to its last docked slot.
         if (IsFloatingInWindow(dockable))
         {
             DockFloatingDockable(dockable);
             return;
         }
+
+        // Central Document tabs (IDocument, not ITool) are never Auto-Hidden/pinned.
+        if (!dockable.CanPin || IsWorkspaceDocument(dockable))
+            return;
 
         // Unpinning an Auto-Hidden panel (live OriginalOwner, collapsed OriginalOwner, or restored from JSON).
         if (IsPanelPinned(dockable))
@@ -346,7 +402,7 @@ public sealed class ProvodkaDockFactory : Factory
             return;
         }
 
-        // Pinning (Auto-Hide ON) a currently docked panel: resolve its actual live ToolDock from the tree
+        // Pinning (Auto-Hide ON) a currently docked tool: resolve its actual live ToolDock from the tree
         // (even if Dock left dockable.Owner stale after SplitToDock or drag-and-drop).
         IToolDock? sourceToolDock = FindContainingToolDock(_mainRootDock, dockable)
             ?? dockable.Owner as IToolDock
@@ -358,6 +414,12 @@ public sealed class ProvodkaDockFactory : Factory
             if (!ReferenceEquals(dockable.Owner, sourceToolDock))
             {
                 dockable.Owner = sourceToolDock;
+            }
+
+            // Enforce strict zone alignment on sourceToolDock so saved LastDockAnchor & OriginalOwner match the geometric edge.
+            if (resolvedPinEdge != Alignment.Unset && sourceToolDock.Alignment != resolvedPinEdge)
+            {
+                sourceToolDock.Alignment = resolvedPinEdge;
             }
 
             SyncTreeProportionsFromVisibleBounds(_mainRootDock);
@@ -426,7 +488,7 @@ public sealed class ProvodkaDockFactory : Factory
         dockable.OriginalOwner = (sourceToolDock is not null &&
                                   ContainsReference(_mainRootDock, sourceToolDock) &&
                                   sourceToolDock.VisibleDockables is { Count: > 0 } &&
-                                  sourceToolDock.Alignment != Alignment.Unset)
+                                  sourceToolDock.Alignment == resolvedPinEdge)
             ? sourceToolDock
             : new ToolDock
             {
@@ -495,7 +557,11 @@ public sealed class ProvodkaDockFactory : Factory
 
         SyncTreeProportionsFromVisibleBounds(_mainRootDock);
 
-        if (anchor is not null)
+        if (IsWorkspaceDocument(dockable))
+        {
+            restored = RestoreDocumentToCenterDock(dockable);
+        }
+        else if (anchor is not null)
         {
             // Case A: Original ToolDock is still alive and non-empty in the main layout (e.g., had sibling tabs).
             IToolDock? liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
@@ -578,27 +644,70 @@ public sealed class ProvodkaDockFactory : Factory
     }
 
     public override IRootDock CreateLayout()
+        => CreateLayout(WorkspaceLayoutPreset.Drilling);
+
+    public IRootDock CreateLayout(WorkspaceLayoutPreset preset)
     {
         _closedPanelIds.Clear();
         _closedPinnedAnchors.Clear();
         _lastDockedAnchors.Clear();
         Dictionary<string, IDockable> pool = CreateAllPanels();
 
+        return preset switch
+        {
+            WorkspaceLayoutPreset.Static => CreateStaticLayout(pool),
+            WorkspaceLayoutPreset.UsoDiagnostics => CreateUsoDiagnosticsLayout(pool),
+            _ => CreateDrillingLayout(pool)
+        };
+    }
+
+    private DocumentDock CreateCenterDocumentDock(
+        Dictionary<string, IDockable> pool,
+        string activeDocId,
+        double proportion)
+    {
+        IDockable activeDoc = pool.TryGetValue(activeDocId, out IDockable? found)
+            ? found
+            : pool["SurveyTableDoc"];
+
+        return new DocumentDock
+        {
+            Id = "CenterDocumentDock",
+            Proportion = proportion,
+            IsCollapsable = false,
+            CanCreateDocument = false,
+            ActiveDockable = activeDoc,
+            VisibleDockables = CreateList<IDockable>(
+                pool["SurveyTableDoc"],
+                pool["LogChartDoc"],
+                pool["WitsmlProjectDoc"],
+                pool["EventLogDoc"])
+        };
+    }
+
+    /// <summary>
+    /// Пресет «Бурение» (по умолчанию): классическая IDE-топология вокруг центрального DocumentDock
+    /// (Таблицы замеров / Каротаж / WITSML / Журнал), снизу осциллограф и аналитика, слева УСО32, справа Отклонитель + Инклинометрия.
+    /// </summary>
+    private IRootDock CreateDrillingLayout(Dictionary<string, IDockable> pool)
+    {
         var leftDock = new ToolDock
         {
             Id = "LeftToolDock",
-            Proportion = 0.21,
+            Proportion = 0.20,
             Alignment = Alignment.Left,
             IsCollapsable = true,
             ActiveDockable = pool["UsoControlTool"],
             VisibleDockables = CreateList<IDockable>(pool["UsoControlTool"])
         };
 
+        DocumentDock centerDocumentDock = CreateCenterDocumentDock(pool, "SurveyTableDoc", proportion: 0.54);
+
         var oscDock = new ToolDock
         {
             Id = "OscilloscopeDock",
-            Proportion = 0.36,
-            Alignment = Alignment.Unset,
+            Proportion = 0.45,
+            Alignment = Alignment.Bottom,
             IsCollapsable = true,
             ActiveDockable = pool["OscilloscopeDoc"],
             VisibleDockables = CreateList<IDockable>(pool["OscilloscopeDoc"])
@@ -607,8 +716,8 @@ public sealed class ProvodkaDockFactory : Factory
         var specDock = new ToolDock
         {
             Id = "SpectrumDock",
-            Proportion = 0.36,
-            Alignment = Alignment.Unset,
+            Proportion = 0.50,
+            Alignment = Alignment.Bottom,
             IsCollapsable = true,
             ActiveDockable = pool["SpectrumDoc"],
             VisibleDockables = CreateList<IDockable>(pool["SpectrumDoc"])
@@ -617,45 +726,38 @@ public sealed class ProvodkaDockFactory : Factory
         var syncCorrDock = new ToolDock
         {
             Id = "SyncCorrelationDock",
-            Proportion = 0.32,
-            Alignment = Alignment.Unset,
+            Proportion = 0.50,
+            Alignment = Alignment.Bottom,
             IsCollapsable = true,
             ActiveDockable = pool["SyncCorrelationDoc"],
-            VisibleDockables = CreateList<IDockable>(pool["SyncCorrelationDoc"])
-        };
-
-        var corrDock = new ToolDock
-        {
-            Id = "CorrelationDock",
-            Proportion = 0.32,
-            Alignment = Alignment.Unset,
-            IsCollapsable = true,
-            ActiveDockable = pool["CorrelationDoc"],
-            VisibleDockables = CreateList<IDockable>(pool["CorrelationDoc"])
+            VisibleDockables = CreateList<IDockable>(
+                pool["SyncCorrelationDoc"],
+                pool["CorrelationDoc"],
+                pool["VectorsTool"])
         };
 
         var analyticsSplit = new ProportionalDock
         {
             Id = "AnalyticsSplitDock",
-            Proportion = 0.34,
+            Proportion = 0.55,
             Orientation = Orientation.Horizontal,
             IsCollapsable = true,
             VisibleDockables = CreateList<IDockable>(
                 specDock,
                 new ProportionalDockSplitter(),
-                syncCorrDock,
-                new ProportionalDockSplitter(),
-                corrDock)
+                syncCorrDock)
         };
 
-        var bottomDock = new ToolDock
+        var bottomZoneSplit = new ProportionalDock
         {
-            Id = "BottomToolDock",
-            Proportion = 0.30,
-            Alignment = Alignment.Bottom,
+            Id = "BottomZoneSplit",
+            Proportion = 0.46,
+            Orientation = Orientation.Horizontal,
             IsCollapsable = true,
-            ActiveDockable = pool["InclinometryTool"],
-            VisibleDockables = CreateList<IDockable>(pool["InclinometryTool"], pool["VectorsTool"])
+            VisibleDockables = CreateList<IDockable>(
+                oscDock,
+                new ProportionalDockSplitter(),
+                analyticsSplit)
         };
 
         var centerDock = new ProportionalDock
@@ -665,21 +767,41 @@ public sealed class ProvodkaDockFactory : Factory
             Orientation = Orientation.Vertical,
             IsCollapsable = true,
             VisibleDockables = CreateList<IDockable>(
-                oscDock,
+                centerDocumentDock,
                 new ProportionalDockSplitter(),
-                analyticsSplit,
-                new ProportionalDockSplitter(),
-                bottomDock)
+                bottomZoneSplit)
         };
 
-        var rightDock = new ToolDock
+        var rightTopDock = new ToolDock
         {
             Id = "RightToolDock",
-            Proportion = 0.23,
+            Proportion = 0.54,
             Alignment = Alignment.Right,
             IsCollapsable = true,
             ActiveDockable = pool["ToolfaceTool"],
             VisibleDockables = CreateList<IDockable>(pool["ToolfaceTool"])
+        };
+
+        var rightBottomDock = new ToolDock
+        {
+            Id = "RightBottomToolDock",
+            Proportion = 0.46,
+            Alignment = Alignment.Right,
+            IsCollapsable = true,
+            ActiveDockable = pool["InclinometryTool"],
+            VisibleDockables = CreateList<IDockable>(pool["InclinometryTool"])
+        };
+
+        var rightSplit = new ProportionalDock
+        {
+            Id = "RightSplitDock",
+            Proportion = 0.24,
+            Orientation = Orientation.Vertical,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>(
+                rightTopDock,
+                new ProportionalDockSplitter(),
+                rightBottomDock)
         };
 
         var mainSplit = new ProportionalDock
@@ -692,7 +814,247 @@ public sealed class ProvodkaDockFactory : Factory
                 new ProportionalDockSplitter(),
                 centerDock,
                 new ProportionalDockSplitter(),
-                rightDock)
+                rightSplit)
+        };
+
+        return WrapRoot(mainSplit);
+    }
+
+    /// <summary>
+    /// Пресет «Статика»: акцент на таблице замеров и инклинометрии/векторах;
+    /// панель УСО32 и сигнальные графики аккуратно свёрнуты в Auto-Hide (лево/низ).
+    /// </summary>
+    private IRootDock CreateStaticLayout(Dictionary<string, IDockable> pool)
+    {
+        DocumentDock centerDocumentDock = CreateCenterDocumentDock(pool, "SurveyTableDoc", proportion: 0.70);
+
+        var bottomDock = new ToolDock
+        {
+            Id = "BottomToolDock",
+            Proportion = 0.30,
+            Alignment = Alignment.Bottom,
+            IsCollapsable = true,
+            ActiveDockable = pool["VectorsTool"],
+            VisibleDockables = CreateList<IDockable>(
+                pool["VectorsTool"],
+                pool["SyncCorrelationDoc"])
+        };
+
+        var centerDock = new ProportionalDock
+        {
+            Id = "CenterDock",
+            Proportion = 0.72,
+            Orientation = Orientation.Vertical,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>(
+                centerDocumentDock,
+                new ProportionalDockSplitter(),
+                bottomDock)
+        };
+
+        var rightInclDock = new ToolDock
+        {
+            Id = "RightBottomToolDock",
+            Proportion = 0.56,
+            Alignment = Alignment.Right,
+            IsCollapsable = true,
+            ActiveDockable = pool["InclinometryTool"],
+            VisibleDockables = CreateList<IDockable>(pool["InclinometryTool"])
+        };
+
+        var rightToolfaceDock = new ToolDock
+        {
+            Id = "RightToolDock",
+            Proportion = 0.44,
+            Alignment = Alignment.Right,
+            IsCollapsable = true,
+            ActiveDockable = pool["ToolfaceTool"],
+            VisibleDockables = CreateList<IDockable>(pool["ToolfaceTool"])
+        };
+
+        var rightSplit = new ProportionalDock
+        {
+            Id = "RightSplitDock",
+            Proportion = 0.28,
+            Orientation = Orientation.Vertical,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>(
+                rightInclDock,
+                new ProportionalDockSplitter(),
+                rightToolfaceDock)
+        };
+
+        var mainSplit = new ProportionalDock
+        {
+            Id = "MainSplitDock",
+            Orientation = Orientation.Horizontal,
+            IsCollapsable = false,
+            VisibleDockables = CreateList<IDockable>(
+                centerDock,
+                new ProportionalDockSplitter(),
+                rightSplit)
+        };
+
+        IRootDock root = WrapRoot(mainSplit);
+        root.LeftPinnedDockables = CreateList<IDockable>(pool["UsoControlTool"]);
+        root.BottomPinnedDockables = CreateList<IDockable>(
+            pool["OscilloscopeDoc"],
+            pool["SpectrumDoc"],
+            pool["CorrelationDoc"]);
+        return root;
+    }
+
+    /// <summary>
+    /// Пресет «Диагностика УСО»: расширенный тракт ЦОС (Осциллограф, Спектр, Корреляция СП, Корреляция кодов, Векторы)
+    /// с компактной верхней вкладкой документов (активен «Журнал событий»).
+    /// </summary>
+    private IRootDock CreateUsoDiagnosticsLayout(Dictionary<string, IDockable> pool)
+    {
+        var leftDock = new ToolDock
+        {
+            Id = "LeftToolDock",
+            Proportion = 0.21,
+            Alignment = Alignment.Left,
+            IsCollapsable = true,
+            ActiveDockable = pool["UsoControlTool"],
+            VisibleDockables = CreateList<IDockable>(pool["UsoControlTool"])
+        };
+
+        DocumentDock centerDocumentDock = CreateCenterDocumentDock(pool, "EventLogDoc", proportion: 0.24);
+
+        var oscDock = new ToolDock
+        {
+            Id = "OscilloscopeDock",
+            Proportion = 0.44,
+            Alignment = Alignment.Bottom,
+            IsCollapsable = true,
+            ActiveDockable = pool["OscilloscopeDoc"],
+            VisibleDockables = CreateList<IDockable>(pool["OscilloscopeDoc"])
+        };
+
+        var specDock = new ToolDock
+        {
+            Id = "SpectrumDock",
+            Proportion = 0.36,
+            Alignment = Alignment.Bottom,
+            IsCollapsable = true,
+            ActiveDockable = pool["SpectrumDoc"],
+            VisibleDockables = CreateList<IDockable>(pool["SpectrumDoc"])
+        };
+
+        var syncCorrDock = new ToolDock
+        {
+            Id = "SyncCorrelationDock",
+            Proportion = 0.32,
+            Alignment = Alignment.Bottom,
+            IsCollapsable = true,
+            ActiveDockable = pool["SyncCorrelationDoc"],
+            VisibleDockables = CreateList<IDockable>(pool["SyncCorrelationDoc"])
+        };
+
+        var corrDock = new ToolDock
+        {
+            Id = "CorrelationDock",
+            Proportion = 0.32,
+            Alignment = Alignment.Bottom,
+            IsCollapsable = true,
+            ActiveDockable = pool["CorrelationDoc"],
+            VisibleDockables = CreateList<IDockable>(pool["CorrelationDoc"])
+        };
+
+        var analyticsSplit = new ProportionalDock
+        {
+            Id = "AnalyticsSplitDock",
+            Proportion = 0.36,
+            Orientation = Orientation.Horizontal,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>(
+                specDock,
+                new ProportionalDockSplitter(),
+                syncCorrDock,
+                new ProportionalDockSplitter(),
+                corrDock)
+        };
+
+        var vectorsDock = new ToolDock
+        {
+            Id = "BottomToolDock",
+            Proportion = 0.20,
+            Alignment = Alignment.Bottom,
+            IsCollapsable = true,
+            ActiveDockable = pool["VectorsTool"],
+            VisibleDockables = CreateList<IDockable>(pool["VectorsTool"])
+        };
+
+        var bottomZoneSplit = new ProportionalDock
+        {
+            Id = "BottomZoneSplit",
+            Proportion = 0.76,
+            Orientation = Orientation.Vertical,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>(
+                oscDock,
+                new ProportionalDockSplitter(),
+                analyticsSplit,
+                new ProportionalDockSplitter(),
+                vectorsDock)
+        };
+
+        var centerDock = new ProportionalDock
+        {
+            Id = "CenterDock",
+            Proportion = 0.56,
+            Orientation = Orientation.Vertical,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>(
+                centerDocumentDock,
+                new ProportionalDockSplitter(),
+                bottomZoneSplit)
+        };
+
+        var rightTopDock = new ToolDock
+        {
+            Id = "RightToolDock",
+            Proportion = 0.56,
+            Alignment = Alignment.Right,
+            IsCollapsable = true,
+            ActiveDockable = pool["ToolfaceTool"],
+            VisibleDockables = CreateList<IDockable>(pool["ToolfaceTool"])
+        };
+
+        var rightBottomDock = new ToolDock
+        {
+            Id = "RightBottomToolDock",
+            Proportion = 0.44,
+            Alignment = Alignment.Right,
+            IsCollapsable = true,
+            ActiveDockable = pool["InclinometryTool"],
+            VisibleDockables = CreateList<IDockable>(pool["InclinometryTool"])
+        };
+
+        var rightSplit = new ProportionalDock
+        {
+            Id = "RightSplitDock",
+            Proportion = 0.23,
+            Orientation = Orientation.Vertical,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>(
+                rightTopDock,
+                new ProportionalDockSplitter(),
+                rightBottomDock)
+        };
+
+        var mainSplit = new ProportionalDock
+        {
+            Id = "MainSplitDock",
+            Orientation = Orientation.Horizontal,
+            IsCollapsable = false,
+            VisibleDockables = CreateList<IDockable>(
+                leftDock,
+                new ProportionalDockSplitter(),
+                centerDock,
+                new ProportionalDockSplitter(),
+                rightSplit)
         };
 
         return WrapRoot(mainSplit);
@@ -1028,20 +1390,12 @@ public sealed class ProvodkaDockFactory : Factory
                     continue;
                 }
 
-                if (panel is Document && firstDocDock is not null)
+                if (IsWorkspaceDocument(panel))
                 {
+                    firstDocDock ??= EnsureCenterDocumentDockInBuiltTree(built);
                     firstDocDock.VisibleDockables ??= CreateList<IDockable>();
                     firstDocDock.VisibleDockables.Add(panel);
-                }
-                else if (panel is Tool && firstToolDock is not null)
-                {
-                    firstToolDock.VisibleDockables ??= CreateList<IDockable>();
-                    firstToolDock.VisibleDockables.Add(panel);
-                }
-                else if (firstDocDock is not null)
-                {
-                    firstDocDock.VisibleDockables ??= CreateList<IDockable>();
-                    firstDocDock.VisibleDockables.Add(panel);
+                    firstDocDock.ActiveDockable ??= panel;
                 }
                 else if (firstToolDock is not null)
                 {
@@ -1125,6 +1479,10 @@ public sealed class ProvodkaDockFactory : Factory
 
         string[] preferredOrder =
         [
+            "SurveyTableDoc",
+            "LogChartDoc",
+            "WitsmlProjectDoc",
+            "EventLogDoc",
             "UsoControlTool",
             "OscilloscopeDoc",
             "SpectrumDoc",
@@ -1195,7 +1553,11 @@ public sealed class ProvodkaDockFactory : Factory
         SyncTreeProportionsFromVisibleBounds(_mainRootDock);
         bool restored = false;
 
-        if (!string.IsNullOrEmpty(dockable.Id) &&
+        if (IsWorkspaceDocument(dockable))
+        {
+            restored = RestoreDocumentToCenterDock(dockable);
+        }
+        else if (!string.IsNullOrEmpty(dockable.Id) &&
             _lastDockedAnchors.TryGetValue(dockable.Id, out LastDockAnchor? anchor))
         {
             IToolDock? liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
@@ -1319,6 +1681,11 @@ public sealed class ProvodkaDockFactory : Factory
         if (_mainRootDock is null || string.IsNullOrEmpty(dockable.Id))
             return false;
 
+        if (IsWorkspaceDocument(dockable))
+        {
+            return RestoreDocumentToCenterDock(dockable);
+        }
+
         IProportionalDock? mainSplit = FindInTree<IProportionalDock>(_mainRootDock, null, "MainSplitDock")
             ?? _mainRootDock.VisibleDockables?.OfType<IProportionalDock>().FirstOrDefault();
 
@@ -1329,35 +1696,53 @@ public sealed class ProvodkaDockFactory : Factory
                     dockable,
                     dockId: "LeftToolDock",
                     alignment: Alignment.Left,
-                    proportion: 0.21,
+                    proportion: 0.20,
                     parentContainer: mainSplit,
                     logicalIndex: 0,
                     prevSiblingId: null,
                     nextSiblingId: "CenterDock");
 
             case "ToolfaceTool":
+            {
+                IProportionalDock? rightSplit = EnsureRightSplitDock(mainSplit);
                 return AttachOrInsertToolDock(
                     dockable,
                     dockId: "RightToolDock",
                     alignment: Alignment.Right,
-                    proportion: 0.23,
-                    parentContainer: mainSplit,
+                    proportion: 0.54,
+                    parentContainer: rightSplit ?? mainSplit,
+                    logicalIndex: rightSplit is not null ? 0 : int.MaxValue,
+                    prevSiblingId: rightSplit is not null ? null : "CenterDock",
+                    nextSiblingId: rightSplit is not null ? "RightBottomToolDock" : null);
+            }
+
+            case "InclinometryTool":
+            {
+                IProportionalDock? rightSplit = EnsureRightSplitDock(mainSplit);
+                return AttachOrInsertToolDock(
+                    dockable,
+                    dockId: "RightBottomToolDock",
+                    alignment: Alignment.Right,
+                    proportion: 0.46,
+                    parentContainer: rightSplit ?? mainSplit,
                     logicalIndex: int.MaxValue,
-                    prevSiblingId: "CenterDock",
+                    prevSiblingId: rightSplit is not null ? "RightToolDock" : "CenterDock",
                     nextSiblingId: null);
+            }
 
             case "OscilloscopeDoc":
             {
                 IProportionalDock? centerDock = EnsureCenterDock(mainSplit);
+                IProportionalDock? bottomZone = EnsureBottomZoneSplit(centerDock);
                 return AttachOrInsertToolDock(
                     dockable,
                     dockId: "OscilloscopeDock",
-                    alignment: Alignment.Unset,
-                    proportion: 0.36,
-                    parentContainer: centerDock,
-                    logicalIndex: 0,
-                    prevSiblingId: null,
-                    nextSiblingId: "AnalyticsSplitDock");
+                    alignment: Alignment.Bottom,
+                    proportion: 0.45,
+                    parentContainer: bottomZone ?? centerDock,
+                    logicalIndex: bottomZone is not null ? 0 : int.MaxValue,
+                    prevSiblingId: bottomZone is not null ? null : "CenterDocumentDock",
+                    nextSiblingId: bottomZone is not null ? "AnalyticsSplitDock" : null);
             }
 
             case "SpectrumDoc":
@@ -1365,17 +1750,29 @@ public sealed class ProvodkaDockFactory : Factory
             case "CorrelationDoc":
             {
                 IProportionalDock? centerDock = EnsureCenterDock(mainSplit);
-                IProportionalDock? analyticsSplit = EnsureAnalyticsSplitDock(centerDock);
+                IProportionalDock? bottomZone = EnsureBottomZoneSplit(centerDock);
+                IProportionalDock? analyticsSplit = EnsureAnalyticsSplitDock(bottomZone ?? centerDock);
+                if (dockable.Id == "CorrelationDoc" &&
+                    FindInTree<IToolDock>(_mainRootDock, null, "CorrelationDock") is null &&
+                    FindInTree<IToolDock>(_mainRootDock, null, "SyncCorrelationDock") is { } existingSyncDock)
+                {
+                    existingSyncDock.VisibleDockables ??= CreateList<IDockable>();
+                    InitDockable(dockable, existingSyncDock);
+                    existingSyncDock.VisibleDockables.Add(dockable);
+                    existingSyncDock.ActiveDockable = dockable;
+                    return true;
+                }
+
                 (string dockId, double prop, int idx, string? prevId, string? nextId) = dockable.Id switch
                 {
-                    "SpectrumDoc" => ("SpectrumDock", 0.36, 0, (string?)null, "SyncCorrelationDock"),
-                    "SyncCorrelationDoc" => ("SyncCorrelationDock", 0.32, 1, "SpectrumDock", "CorrelationDock"),
-                    _ => ("CorrelationDock", 0.32, 2, "SyncCorrelationDock", (string?)null)
+                    "SpectrumDoc" => ("SpectrumDock", 0.50, 0, (string?)null, "SyncCorrelationDock"),
+                    "SyncCorrelationDoc" => ("SyncCorrelationDock", 0.50, 1, "SpectrumDock", "CorrelationDock"),
+                    _ => ("CorrelationDock", 0.34, 2, "SyncCorrelationDock", (string?)null)
                 };
                 return AttachOrInsertToolDock(
                     dockable,
                     dockId: dockId,
-                    alignment: Alignment.Unset,
+                    alignment: Alignment.Bottom,
                     proportion: prop,
                     parentContainer: analyticsSplit,
                     logicalIndex: idx,
@@ -1383,21 +1780,20 @@ public sealed class ProvodkaDockFactory : Factory
                     nextSiblingId: nextId);
             }
 
-            case "InclinometryTool":
             case "VectorsTool":
             {
-                IProportionalDock? centerDock = EnsureCenterDock(mainSplit);
-                IToolDock? existingBottom = FindInTree<IToolDock>(_mainRootDock, null, "BottomToolDock");
+                IToolDock? existingBottom = FindInTree<IToolDock>(_mainRootDock, null, "BottomToolDock")
+                    ?? FindInTree<IToolDock>(_mainRootDock, null, "SyncCorrelationDock");
                 if (existingBottom is not null)
                 {
                     existingBottom.VisibleDockables ??= CreateList<IDockable>();
-                    int insertIdx = dockable.Id == "InclinometryTool" ? 0 : existingBottom.VisibleDockables.Count;
-                    existingBottom.VisibleDockables.Insert(insertIdx, dockable);
+                    existingBottom.VisibleDockables.Add(dockable);
                     existingBottom.ActiveDockable = dockable;
                     InitDockable(dockable, existingBottom);
                     return true;
                 }
 
+                IProportionalDock? centerDock = EnsureCenterDock(mainSplit);
                 return AttachOrInsertToolDock(
                     dockable,
                     dockId: "BottomToolDock",
@@ -1405,13 +1801,86 @@ public sealed class ProvodkaDockFactory : Factory
                     proportion: 0.30,
                     parentContainer: centerDock,
                     logicalIndex: int.MaxValue,
-                    prevSiblingId: "AnalyticsSplitDock",
+                    prevSiblingId: "CenterDocumentDock",
                     nextSiblingId: null);
             }
 
             default:
                 return false;
         }
+    }
+
+    private bool RestoreDocumentToCenterDock(IDockable dockable)
+    {
+        if (_mainRootDock is null)
+            return false;
+
+        IDocumentDock? docDock = FindInTree<IDocumentDock>(_mainRootDock, null, "CenterDocumentDock")
+            ?? FindFirstInTree<IDocumentDock>(_mainRootDock);
+
+        if (docDock is null)
+        {
+            IProportionalDock? mainSplit = FindInTree<IProportionalDock>(_mainRootDock, null, "MainSplitDock")
+                ?? _mainRootDock.VisibleDockables?.OfType<IProportionalDock>().FirstOrDefault();
+            IProportionalDock? centerDock = EnsureCenterDock(mainSplit);
+            if (centerDock is null)
+                return false;
+
+            var createdDocDock = new DocumentDock
+            {
+                Id = "CenterDocumentDock",
+                Proportion = 0.54,
+                IsCollapsable = false,
+                CanCreateDocument = false,
+                VisibleDockables = CreateList<IDockable>(dockable),
+                ActiveDockable = dockable
+            };
+
+            var slot = new ProportionalSlotAnchor(
+                ContainerId: centerDock.Id ?? "CenterDock",
+                ContainerRef: centerDock,
+                ContainerOrientation: centerDock.Orientation,
+                ChildId: "CenterDocumentDock",
+                ChildProportion: 0.54,
+                ChildOrientation: Orientation.Horizontal,
+                LogicalIndex: 0,
+                PreviousSiblingId: null,
+                NextSiblingId: "BottomZoneSplit");
+
+            InsertIntoProportionalDock(centerDock, createdDocDock, slot);
+            return true;
+        }
+
+        docDock.VisibleDockables ??= CreateList<IDockable>();
+        if (FindIndexInList(docDock.VisibleDockables, dockable) < 0)
+        {
+            int targetIdx = ComputeCanonicalDocumentInsertIndex(docDock.VisibleDockables, dockable.Id);
+            InitDockable(dockable, docDock);
+            docDock.VisibleDockables.Insert(targetIdx, dockable);
+        }
+        else
+        {
+            InitDockable(dockable, docDock);
+        }
+        docDock.ActiveDockable = dockable;
+        return true;
+    }
+
+    private static int ComputeCanonicalDocumentInsertIndex(IList<IDockable> existing, string? docId)
+    {
+        string[] order = ["SurveyTableDoc", "LogChartDoc", "WitsmlProjectDoc", "EventLogDoc"];
+        int targetRank = Array.IndexOf(order, docId ?? string.Empty);
+        if (targetRank < 0)
+            return existing.Count;
+
+        for (int i = 0; i < existing.Count; i++)
+        {
+            int rank = Array.IndexOf(order, existing[i].Id ?? string.Empty);
+            if (rank >= 0 && rank > targetRank)
+                return i;
+        }
+
+        return existing.Count;
     }
 
     private IProportionalDock? EnsureCenterDock(IProportionalDock? mainSplit)
@@ -1444,28 +1913,64 @@ public sealed class ProvodkaDockFactory : Factory
             ChildOrientation: Orientation.Vertical,
             LogicalIndex: 1,
             PreviousSiblingId: "LeftToolDock",
-            NextSiblingId: "RightToolDock");
+            NextSiblingId: "RightSplitDock");
 
         InsertIntoProportionalDock(mainSplit, centerDock, slot);
         return centerDock;
     }
 
-    private IProportionalDock? EnsureAnalyticsSplitDock(IProportionalDock? centerDock)
+    private IProportionalDock? EnsureRightSplitDock(IProportionalDock? mainSplit)
     {
         if (_mainRootDock is null)
             return null;
 
-        IProportionalDock? existing = FindInTree<IProportionalDock>(_mainRootDock, null, "AnalyticsSplitDock");
+        IProportionalDock? existing = FindInTree<IProportionalDock>(_mainRootDock, null, "RightSplitDock");
+        if (existing is not null)
+            return existing;
+
+        if (mainSplit is null)
+            return null;
+
+        var rightSplit = new ProportionalDock
+        {
+            Id = "RightSplitDock",
+            Proportion = 0.24,
+            Orientation = Orientation.Vertical,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>()
+        };
+
+        var slot = new ProportionalSlotAnchor(
+            ContainerId: mainSplit.Id ?? "MainSplitDock",
+            ContainerRef: mainSplit,
+            ContainerOrientation: mainSplit.Orientation,
+            ChildId: "RightSplitDock",
+            ChildProportion: 0.24,
+            ChildOrientation: Orientation.Vertical,
+            LogicalIndex: int.MaxValue,
+            PreviousSiblingId: "CenterDock",
+            NextSiblingId: null);
+
+        InsertIntoProportionalDock(mainSplit, rightSplit, slot);
+        return rightSplit;
+    }
+
+    private IProportionalDock? EnsureBottomZoneSplit(IProportionalDock? centerDock)
+    {
+        if (_mainRootDock is null)
+            return null;
+
+        IProportionalDock? existing = FindInTree<IProportionalDock>(_mainRootDock, null, "BottomZoneSplit");
         if (existing is not null)
             return existing;
 
         if (centerDock is null)
             return null;
 
-        var analyticsSplit = new ProportionalDock
+        var bottomZone = new ProportionalDock
         {
-            Id = "AnalyticsSplitDock",
-            Proportion = 0.34,
+            Id = "BottomZoneSplit",
+            Proportion = 0.46,
             Orientation = Orientation.Horizontal,
             IsCollapsable = true,
             VisibleDockables = CreateList<IDockable>()
@@ -1475,14 +1980,50 @@ public sealed class ProvodkaDockFactory : Factory
             ContainerId: centerDock.Id ?? "CenterDock",
             ContainerRef: centerDock,
             ContainerOrientation: centerDock.Orientation,
-            ChildId: "AnalyticsSplitDock",
-            ChildProportion: 0.34,
+            ChildId: "BottomZoneSplit",
+            ChildProportion: 0.46,
             ChildOrientation: Orientation.Horizontal,
-            LogicalIndex: 1,
+            LogicalIndex: int.MaxValue,
+            PreviousSiblingId: "CenterDocumentDock",
+            NextSiblingId: null);
+
+        InsertIntoProportionalDock(centerDock, bottomZone, slot);
+        return bottomZone;
+    }
+
+    private IProportionalDock? EnsureAnalyticsSplitDock(IProportionalDock? parentDock)
+    {
+        if (_mainRootDock is null)
+            return null;
+
+        IProportionalDock? existing = FindInTree<IProportionalDock>(_mainRootDock, null, "AnalyticsSplitDock");
+        if (existing is not null)
+            return existing;
+
+        if (parentDock is null)
+            return null;
+
+        var analyticsSplit = new ProportionalDock
+        {
+            Id = "AnalyticsSplitDock",
+            Proportion = 0.55,
+            Orientation = Orientation.Horizontal,
+            IsCollapsable = true,
+            VisibleDockables = CreateList<IDockable>()
+        };
+
+        var slot = new ProportionalSlotAnchor(
+            ContainerId: parentDock.Id ?? "BottomZoneSplit",
+            ContainerRef: parentDock,
+            ContainerOrientation: parentDock.Orientation,
+            ChildId: "AnalyticsSplitDock",
+            ChildProportion: 0.55,
+            ChildOrientation: Orientation.Horizontal,
+            LogicalIndex: int.MaxValue,
             PreviousSiblingId: "OscilloscopeDock",
             NextSiblingId: "BottomToolDock");
 
-        InsertIntoProportionalDock(centerDock, analyticsSplit, slot);
+        InsertIntoProportionalDock(parentDock, analyticsSplit, slot);
         return analyticsSplit;
     }
 
@@ -2037,54 +2578,135 @@ public sealed class ProvodkaDockFactory : Factory
         return true;
     }
 
+    /// <summary>
+    /// Strict geometric Auto-Hide zone resolver:
+    /// Always determines the pin edge (Left / Right / Bottom / Top) FIRST from the panel's live branch
+    /// position relative to the central DocumentDock (CenterDocumentDock / CenterDock), overriding any
+    /// stale ToolDock.Alignment left over after dragging a panel between zones.
+    /// </summary>
     private Alignment ResolvePinEdgeForDock(IToolDock? sourceToolDock, IDockable dockable)
     {
+        if (_mainRootDock is not null && sourceToolDock is not null)
+        {
+            Alignment zoneEdge = ResolveZonePinEdge(_mainRootDock, sourceToolDock);
+            if (zoneEdge != Alignment.Unset)
+                return zoneEdge;
+        }
+
         if (sourceToolDock is not null && sourceToolDock.Alignment != Alignment.Unset)
             return sourceToolDock.Alignment;
 
-        if (_mainRootDock is not null && sourceToolDock is not null)
-        {
-            Alignment inferred = InferPinEdgeFromMainLayout(_mainRootDock, sourceToolDock);
-            if (inferred != Alignment.Unset)
-                return inferred;
-        }
-
         return dockable.Id switch
         {
-            "UsoControlTool" or "SpectrumDoc" => Alignment.Left,
-            "ToolfaceTool" or "CorrelationDoc" => Alignment.Right,
-            "OscilloscopeDoc" => Alignment.Top,
-            "InclinometryTool" or "VectorsTool" or "SyncCorrelationDoc" => Alignment.Bottom,
+            "UsoControlTool" => Alignment.Left,
+            "ToolfaceTool" or "InclinometryTool" => Alignment.Right,
+            "OscilloscopeDoc" or "SpectrumDoc" or "SyncCorrelationDoc" or "CorrelationDoc" or "VectorsTool" => Alignment.Bottom,
             _ => Alignment.Left
         };
     }
 
-    private static Alignment InferPinEdgeFromMainLayout(IRootDock root, IDock targetDock)
+    private static Alignment ResolveZonePinEdge(IRootDock root, IDock targetDock)
     {
         IProportionalDock? mainSplit = root.VisibleDockables?.OfType<IProportionalDock>().FirstOrDefault();
         if (mainSplit is null)
             return Alignment.Unset;
 
-        List<IDock> topChildren = GetNonSplitterChildren(mainSplit);
-        if (topChildren.Count < 2)
-            return Alignment.Unset;
+        IDocumentDock? centerDocDock = FindInTree<IDocumentDock>(mainSplit, null, "CenterDocumentDock")
+            ?? FindFirstInTree<IDocumentDock>(mainSplit);
 
-        if (mainSplit.Orientation == Orientation.Horizontal)
+        List<IDock> topChildren = GetNonSplitterChildren(mainSplit);
+        int centerBranchIdx = -1;
+        int targetBranchIdx = -1;
+
+        for (int i = 0; i < topChildren.Count; i++)
         {
-            if (ContainsReference(topChildren[0], targetDock))
-                return Alignment.Left;
-            if (ContainsReference(topChildren[^1], targetDock))
-                return Alignment.Right;
+            if (centerBranchIdx < 0)
+            {
+                if ((centerDocDock is not null && ContainsReference(topChildren[i], centerDocDock)) ||
+                    (centerDocDock is null && string.Equals(topChildren[i].Id, "CenterDock", StringComparison.Ordinal)))
+                {
+                    centerBranchIdx = i;
+                }
+            }
+
+            if (targetBranchIdx < 0 && ContainsReference(topChildren[i], targetDock))
+            {
+                targetBranchIdx = i;
+            }
         }
-        else
+
+        if (mainSplit.Orientation == Orientation.Horizontal && centerBranchIdx >= 0 && targetBranchIdx >= 0)
         {
-            if (ContainsReference(topChildren[0], targetDock))
-                return Alignment.Top;
-            if (ContainsReference(topChildren[^1], targetDock))
-                return Alignment.Bottom;
+            // Left of central DocumentDock -> strictly Left Auto-Hide strip
+            if (targetBranchIdx < centerBranchIdx)
+                return Alignment.Left;
+
+            // Right of central DocumentDock (top, middle, or bottom of right column) -> strictly Right Auto-Hide strip
+            if (targetBranchIdx > centerBranchIdx)
+                return Alignment.Right;
+
+            // Inside the same column as CenterDocumentDock -> resolve relative to CenterDocumentDock via lowest common split
+            if (centerDocDock is not null)
+            {
+                Alignment relativeToDoc = ResolveRelativeToAnchorInSubtree(topChildren[centerBranchIdx], centerDocDock, targetDock);
+                if (relativeToDoc != Alignment.Unset)
+                    return relativeToDoc;
+            }
+        }
+
+        // Fallback when no CenterDocumentDock/CenterDock anchor is present (e.g. heavily customized or legacy layout)
+        if (topChildren.Count >= 2)
+        {
+            if (mainSplit.Orientation == Orientation.Horizontal)
+            {
+                if (ContainsReference(topChildren[0], targetDock))
+                    return Alignment.Left;
+                if (ContainsReference(topChildren[^1], targetDock))
+                    return Alignment.Right;
+            }
+            else
+            {
+                if (ContainsReference(topChildren[0], targetDock))
+                    return Alignment.Top;
+                if (ContainsReference(topChildren[^1], targetDock))
+                    return Alignment.Bottom;
+            }
         }
 
         return Alignment.Unset;
+    }
+
+    private static Alignment ResolveRelativeToAnchorInSubtree(IDock subtree, IDock anchor, IDock target)
+    {
+        if (subtree is not IProportionalDock prop)
+            return Alignment.Unset;
+
+        List<IDock> children = GetNonSplitterChildren(prop);
+        int anchorIdx = -1;
+        int targetIdx = -1;
+
+        for (int i = 0; i < children.Count; i++)
+        {
+            if (anchorIdx < 0 && ContainsReference(children[i], anchor))
+                anchorIdx = i;
+            if (targetIdx < 0 && ContainsReference(children[i], target))
+                targetIdx = i;
+        }
+
+        if (anchorIdx < 0 || targetIdx < 0)
+            return Alignment.Unset;
+
+        if (anchorIdx == targetIdx)
+        {
+            return ResolveRelativeToAnchorInSubtree(children[anchorIdx], anchor, target);
+        }
+
+        if (prop.Orientation == Orientation.Vertical)
+        {
+            return targetIdx > anchorIdx ? Alignment.Bottom : Alignment.Top;
+        }
+
+        return targetIdx < anchorIdx ? Alignment.Left : Alignment.Right;
     }
 
     private Alignment ResolvePinnedEdgeFallback(IDockable dockable)
@@ -2625,6 +3247,20 @@ public sealed class ProvodkaDockFactory : Factory
         CollectLeafPanels(floatingRoot, leaves);
         foreach (IDockable panel in leaves)
         {
+            if (IsWorkspaceDocument(panel))
+            {
+                panel.OriginalOwner = FindInTree<IDocumentDock>(mainRoot, null, "CenterDocumentDock")
+                    ?? FindFirstInTree<IDocumentDock>(mainRoot)
+                    ?? new DocumentDock
+                    {
+                        Id = "CenterDocumentDock",
+                        IsCollapsable = false,
+                        CanCreateDocument = false,
+                        Factory = this
+                    };
+                continue;
+            }
+
             IToolDock? resolvedOwner = null;
             if (!string.IsNullOrEmpty(panel.Id) &&
                 _lastDockedAnchors.TryGetValue(panel.Id, out LastDockAnchor? anchor))
@@ -3100,6 +3736,36 @@ public sealed class ProvodkaDockFactory : Factory
         }
     }
 
+    private static bool IsWorkspaceDocument(IDockable dockable)
+        => dockable is Document || (dockable is IDocument && dockable is not ITool);
+
+    private static IDocumentDock? FindContainingDocumentDock(IDockable? root, IDockable target)
+    {
+        if (root is null)
+            return null;
+
+        if (root is IDocumentDock docDock && docDock.VisibleDockables is not null)
+        {
+            foreach (IDockable child in docDock.VisibleDockables)
+            {
+                if (IsSameDockable(child, target))
+                    return docDock;
+            }
+        }
+
+        if (root is IDock dock && dock.VisibleDockables is not null)
+        {
+            foreach (IDockable child in dock.VisibleDockables)
+            {
+                IDocumentDock? hit = FindContainingDocumentDock(child, target);
+                if (hit is not null)
+                    return hit;
+            }
+        }
+
+        return null;
+    }
+
     private static IToolDock? FindContainingToolDock(IDockable? root, IDockable target)
     {
         if (root is null)
@@ -3395,6 +4061,10 @@ public sealed class ProvodkaDockFactory : Factory
         _panels.Clear();
         IDockable[] all =
         [
+            new SurveyTableDocument(_main),
+            new LogChartDocument(_main),
+            new WitsmlProjectDocument(_main),
+            new EventLogDocument(_main),
             new UsoControlTool(_main),
             new OscilloscopeDocument(_main),
             new SpectrumDocument(_main),
@@ -3412,6 +4082,90 @@ public sealed class ProvodkaDockFactory : Factory
         }
 
         return new Dictionary<string, IDockable>(_panels, StringComparer.Ordinal);
+    }
+
+    private DocumentDock EnsureCenterDocumentDockInBuiltTree(IDockable built)
+    {
+        if (FindFirstInTree<DocumentDock>(built) is { } existing)
+            return existing;
+
+        var docDock = new DocumentDock
+        {
+            Id = "CenterDocumentDock",
+            Proportion = 0.52,
+            IsCollapsable = false,
+            CanCreateDocument = false,
+            VisibleDockables = CreateList<IDockable>()
+        };
+
+        IProportionalDock? centerDock = FindInTree<IProportionalDock>(built, null, "CenterDock");
+        if (centerDock is not null && centerDock.Orientation == Orientation.Vertical)
+        {
+            centerDock.VisibleDockables ??= CreateList<IDockable>();
+            List<IDock> existingChildren = GetNonSplitterChildren(centerDock);
+            if (existingChildren.Count > 0)
+            {
+                double[] props = ComputeEffectiveSiblingProportions(centerDock, existingChildren);
+                for (int i = 0; i < existingChildren.Count; i++)
+                {
+                    existingChildren[i].Proportion = props[i] * 0.48;
+                }
+                centerDock.VisibleDockables.Insert(0, new ProportionalDockSplitter());
+                centerDock.VisibleDockables.Insert(0, docDock);
+            }
+            else
+            {
+                docDock.Proportion = 1.0;
+                centerDock.VisibleDockables.Add(docDock);
+            }
+            return docDock;
+        }
+
+        if (built is IProportionalDock rootProp)
+        {
+            rootProp.VisibleDockables ??= CreateList<IDockable>();
+            var newCenter = new ProportionalDock
+            {
+                Id = "CenterDock",
+                Proportion = 0.52,
+                Orientation = Orientation.Vertical,
+                IsCollapsable = true,
+                VisibleDockables = CreateList<IDockable>(docDock)
+            };
+            docDock.Proportion = 1.0;
+
+            List<IDock> siblings = GetNonSplitterChildren(rootProp);
+            if (siblings.Count == 0)
+            {
+                newCenter.Proportion = 1.0;
+                rootProp.VisibleDockables.Add(newCenter);
+            }
+            else
+            {
+                double[] props = ComputeEffectiveSiblingProportions(rootProp, siblings);
+                for (int i = 0; i < siblings.Count; i++)
+                {
+                    siblings[i].Proportion = props[i] * 0.48;
+                }
+
+                // Insert center between first and remaining columns when horizontal, otherwise at top.
+                int insertAfterIdx = rootProp.Orientation == Orientation.Horizontal && siblings.Count >= 2
+                    ? rootProp.VisibleDockables.IndexOf(siblings[0]) + 1
+                    : 0;
+                if (insertAfterIdx <= 0)
+                {
+                    rootProp.VisibleDockables.Insert(0, new ProportionalDockSplitter());
+                    rootProp.VisibleDockables.Insert(0, newCenter);
+                }
+                else
+                {
+                    rootProp.VisibleDockables.Insert(insertAfterIdx, newCenter);
+                    rootProp.VisibleDockables.Insert(insertAfterIdx, new ProportionalDockSplitter());
+                }
+            }
+        }
+
+        return docDock;
     }
 
     private IRootDock WrapRoot(IDockable mainContent)
@@ -3509,7 +4263,7 @@ public sealed class ProvodkaDockFactory : Factory
         if (dockable is IDocumentDock docDock)
         {
             var children = CaptureLeafPanels(docDock);
-            if (children.Count == 0)
+            if (children.Count == 0 && docDock.IsCollapsable)
                 return null;
 
             return new DockNodeDto
@@ -3599,8 +4353,52 @@ public sealed class ProvodkaDockFactory : Factory
                 return prop;
             }
 
+            case "DocumentDock":
+            {
+                var items = ResolveLeafPanels(dto.Children, pool, usedIds);
+                bool isCenterDocumentDock = string.Equals(dto.Id, "CenterDocumentDock", StringComparison.Ordinal);
+                bool allDocuments = items.Count > 0 && items.All(IsWorkspaceDocument);
+
+                // Real central DocumentDock (or empty non-collapsable CenterDocumentDock): restore as IDocumentDock.
+                if (allDocuments || (isCenterDocumentDock && items.Count == 0))
+                {
+                    var docDock = new DocumentDock
+                    {
+                        Id = IsGenericDockId(dto.Id) ? "CenterDocumentDock" : dto.Id,
+                        IsCollapsable = false,
+                        CanCreateDocument = false,
+                        VisibleDockables = CreateList<IDockable>(items.ToArray()),
+                        ActiveDockable = items.Count > 0 ? PickActive(items, dto.ActiveId) : null
+                    };
+                    if (IsValidProportion(dto.Proportion))
+                        docDock.Proportion = dto.Proportion;
+                    firstDocDock ??= docDock;
+                    return docDock;
+                }
+
+                // Backward compatibility: migrate legacy v1 DocumentDock containing Tool panels to ToolDock.
+                if (items.Count == 0)
+                    return null;
+
+                Alignment legacyAlign = Enum.TryParse(dto.Alignment, ignoreCase: true, out Alignment parsedLegacyAlign)
+                    ? parsedLegacyAlign
+                    : Alignment.Unset;
+
+                var migratedToolDock = new ToolDock
+                {
+                    Id = IsGenericDockId(dto.Id) ? GenerateUniqueDockId("ToolDock") : dto.Id,
+                    Alignment = legacyAlign,
+                    IsCollapsable = !isRootContent,
+                    VisibleDockables = CreateList<IDockable>(items.ToArray()),
+                    ActiveDockable = PickActive(items, dto.ActiveId)
+                };
+                if (IsValidProportion(dto.Proportion))
+                    migratedToolDock.Proportion = dto.Proportion;
+                firstToolDock ??= migratedToolDock;
+                return migratedToolDock;
+            }
+
             case "ToolDock":
-            case "DocumentDock": // Backward compatibility: migrate legacy saved DocumentDock containers to ToolDock.
             {
                 var items = ResolveLeafPanels(dto.Children, pool, usedIds);
                 if (items.Count == 0)

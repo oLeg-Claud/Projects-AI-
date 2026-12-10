@@ -5,9 +5,17 @@ namespace ProvodkaNG.Desktop.Services;
 
 public sealed class WorkspaceStateDto
 {
-    public int Version { get; set; } = 1;
+    public int Version { get; set; } = 2;
     public WindowPlacementDto? Window { get; set; }
     public AppSettingsDto? Settings { get; set; }
+    public string? ActiveLayoutPreset { get; set; }
+    public DockNodeDto? DockLayout { get; set; }
+    public List<DockFloatingWindowDto>? FloatingWindows { get; set; }
+    public Dictionary<string, DockLayoutPresetDto>? LayoutPresets { get; set; }
+}
+
+public sealed class DockLayoutPresetDto
+{
     public DockNodeDto? DockLayout { get; set; }
     public List<DockFloatingWindowDto>? FloatingWindows { get; set; }
 }

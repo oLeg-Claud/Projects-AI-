@@ -638,17 +638,21 @@ public sealed class MainWindowViewModelTests
         factory.InitLayout(root);
 
         var tools = new List<ITool>();
+        var documents = new List<IDocument>();
         var docDocks = new List<IDocumentDock>();
-
 
         void Walk(IDockable node, IDock? parent = null)
         {
             if (node is IDocumentDock dd) docDocks.Add(dd);
-            if (node is IDocument)
+            if (node is ITool tool)
             {
-                // Dock tools also implement IDocument. Verify their role and containing dock.
-                tools.Add(Assert.IsAssignableFrom<ITool>(node));
+                tools.Add(tool);
                 Assert.IsAssignableFrom<IToolDock>(parent);
+            }
+            else if (node is IDocument doc)
+            {
+                documents.Add(doc);
+                Assert.IsAssignableFrom<IDocumentDock>(parent);
             }
             if (node is IDock dock && dock.VisibleDockables is not null)
             {
@@ -660,9 +664,13 @@ public sealed class MainWindowViewModelTests
         Walk(root);
 
         Assert.Equal(8, tools.Count);
-        Assert.Empty(docDocks);
+        Assert.Equal(4, documents.Count);
+        IDocumentDock centerDocDock = Assert.Single(docDocks);
+        Assert.Equal("CenterDocumentDock", centerDocDock.Id);
+        Assert.False(centerDocDock.IsCollapsable);
 
-        // Legacy saved layout with DocumentDock kind must restore cleanly as ToolDock
+        // Legacy v1 saved layout with Tool panels inside DocumentDock kind must migrate those tools to ToolDock,
+        // while attaching the 4 new workspace Documents into a central non-collapsable CenterDocumentDock.
         var legacyDto = new DockNodeDto
         {
             Kind = "Proportional",
@@ -690,14 +698,20 @@ public sealed class MainWindowViewModelTests
         IRootDock? migrated = factory.RestoreLayout(legacyDto);
         Assert.NotNull(migrated);
 
-        var rootPanelIds = tools.Select(t => t.Id).OrderBy(id => id).ToArray();
+        var expectedToolIds = tools.Select(t => t.Id).OrderBy(id => id).ToArray();
+        var expectedDocIds = documents.Select(d => d.Id).OrderBy(id => id).ToArray();
         tools.Clear();
+        documents.Clear();
         docDocks.Clear();
         Walk(migrated!);
-        Assert.Equal(rootPanelIds, tools.Select(t => t.Id).OrderBy(id => id));
 
+        Assert.Equal(expectedToolIds, tools.Select(t => t.Id).OrderBy(id => id));
+        Assert.Equal(expectedDocIds, documents.Select(d => d.Id).OrderBy(id => id));
         Assert.Equal(8, tools.Count);
-        Assert.Empty(docDocks);
+        Assert.Equal(4, documents.Count);
+        IDocumentDock migratedDocDock = Assert.Single(docDocks);
+        Assert.Equal("CenterDocumentDock", migratedDocDock.Id);
+        Assert.False(migratedDocDock.IsCollapsable);
     }
 
     [Fact]
@@ -1903,7 +1917,7 @@ public sealed class MainWindowViewModelTests
         Assert.False(factory2.IsPanelOpen("VectorsTool"));
         Assert.True(factory2.IsPanelOpen("OscilloscopeDoc"));
 
-        // Reopen Toolface after restart (no in-memory anchor) -> lands in RightToolDock on MainSplitDock
+        // Reopen Toolface after restart -> lands in RightToolDock inside RightSplitDock on MainSplitDock
         Assert.True(factory2.SetPanelOpen("ToolfaceTool", true));
         Assert.True(factory2.IsPanelOpen("ToolfaceTool"));
         var mainSplit2 = Assert.IsAssignableFrom<IProportionalDock>(restored!.VisibleDockables![0]);
@@ -1911,10 +1925,12 @@ public sealed class MainWindowViewModelTests
             .Where(d => d is IDock && d is not IProportionalDockSplitter)
             .Cast<IDock>()
             .ToList();
-        Assert.Equal("RightToolDock", mainDocks2[^1].Id);
+        var rightSplit2 = Assert.IsAssignableFrom<IProportionalDock>(mainDocks2[^1]);
+        Assert.Equal("RightSplitDock", rightSplit2.Id);
+        Assert.Contains(rightSplit2.VisibleDockables!, d => d is IToolDock td && td.Id == "RightToolDock");
         Assert.InRange(mainDocks2.Sum(d => d.Proportion), 0.999, 1.001);
 
-        // ShowAllClosedPanels reopens Vectors into BottomToolDock alongside InclinometryTool
+        // ShowAllClosedPanels reopens Vectors cleanly into the bottom zone
         factory2.ShowAllClosedPanels();
         Assert.True(factory2.IsPanelOpen("VectorsTool"));
     }
@@ -1973,9 +1989,11 @@ public sealed class MainWindowViewModelTests
         mainDocks[1].Proportion = double.NaN;
         mainDocks[2].Proportion = double.NaN;
 
-        // 1. Uncheck Toolface (RightToolDock) -> remaining Left & Center must preserve 15:50 ratio (not reset to 50/50!)
+        // 1. Uncheck BOTH right-column panels (Toolface + Inclinometry) -> RightSplitDock collapses and remaining Left & Center preserve 15:50 ratio!
         Assert.True(factory.SetPanelOpen("ToolfaceTool", false));
+        Assert.True(factory.SetPanelOpen("InclinometryTool", false));
         Assert.False(factory.IsPanelOpen("ToolfaceTool"));
+        Assert.False(factory.IsPanelOpen("InclinometryTool"));
 
         var afterCloseDocks = mainSplit.VisibleDockables!
             .Where(d => d is IDock && d is not IProportionalDockSplitter)
@@ -1985,9 +2003,11 @@ public sealed class MainWindowViewModelTests
         Assert.InRange(afterCloseDocks[0].Proportion, 15.0 / 65.0 - 0.005, 15.0 / 65.0 + 0.005);
         Assert.InRange(afterCloseDocks[1].Proportion, 50.0 / 65.0 - 0.005, 50.0 / 65.0 + 0.005);
 
-        // 2. Recheck Toolface -> exact 15% / 50% / 35% proportions and slot order must be restored!
+        // 2. Recheck Inclinometry & Toolface -> exact 15% / 50% / 35% outer column proportions and slot order must be restored!
+        Assert.True(factory.SetPanelOpen("InclinometryTool", true));
         Assert.True(factory.SetPanelOpen("ToolfaceTool", true));
         Assert.True(factory.IsPanelOpen("ToolfaceTool"));
+        Assert.True(factory.IsPanelOpen("InclinometryTool"));
 
         var restoredDocks = mainSplit.VisibleDockables!
             .Where(d => d is IDock && d is not IProportionalDockSplitter)
@@ -1996,24 +2016,29 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(3, restoredDocks.Count);
         Assert.Equal("LeftToolDock", restoredDocks[0].Id);
         Assert.Equal("CenterDock", restoredDocks[1].Id);
-        Assert.Equal("RightToolDock", restoredDocks[2].Id);
+        Assert.Equal("RightSplitDock", restoredDocks[2].Id);
         Assert.InRange(restoredDocks[0].Proportion, 0.145, 0.155);
         Assert.InRange(restoredDocks[1].Proportion, 0.495, 0.505);
         Assert.InRange(restoredDocks[2].Proportion, 0.345, 0.355);
 
         // Verify Owner chain is intact so a second close/reopen cycle works identically
-        IDockable reopenedToolface = Assert.Single(restoredDocks[2].VisibleDockables!);
-        Assert.Same(restoredDocks[2], reopenedToolface.Owner);
-        Assert.Same(mainSplit, restoredDocks[2].Owner);
+        var restoredRightSplit = Assert.IsAssignableFrom<IProportionalDock>(restoredDocks[2]);
+        Assert.Same(mainSplit, restoredRightSplit.Owner);
+        var restoredRightTop = restoredRightSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "RightToolDock");
+        IDockable reopenedToolface = Assert.Single(restoredRightTop.VisibleDockables!);
+        Assert.Same(restoredRightTop, reopenedToolface.Owner);
+        Assert.Same(restoredRightSplit, restoredRightTop.Owner);
 
-        // 3. Second cycle: collapse entire AnalyticsSplitDock (all 3 panels), then reopen Spectrum -> sole child has Proportion 1.0
+        // 3. Second cycle: collapse entire AnalyticsSplitDock (all bottom-right analytics panels), then reopen Spectrum -> sole child has Proportion 1.0
         Assert.True(factory.SetPanelOpen("SpectrumDoc", false));
         Assert.True(factory.SetPanelOpen("SyncCorrelationDoc", false));
         Assert.True(factory.SetPanelOpen("CorrelationDoc", false));
+        Assert.True(factory.SetPanelOpen("VectorsTool", false));
         Assert.True(factory.SetPanelOpen("SpectrumDoc", true));
 
         var centerDock = Assert.IsAssignableFrom<IProportionalDock>(restoredDocks[1]);
-        var analyticsSplit = centerDock.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
+        var bottomZone = centerDock.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "BottomZoneSplit");
+        var analyticsSplit = bottomZone.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
         var soleChild = Assert.IsAssignableFrom<IToolDock>(Assert.Single(analyticsSplit.VisibleDockables!));
         Assert.Equal(1.0, soleChild.Proportion, precision: 3);
     }
@@ -2109,8 +2134,9 @@ public sealed class MainWindowViewModelTests
         IRootDock root = factory.CreateLayout();
         factory.InitLayout(root);
 
-        // 1. All 8 tool panels must disable "Dock as Tabbed Document" because there is no DocumentDock in this layout
-        var allPanels = new List<IDockable>();
+        // 1. All 8 tool panels disable "Dock as Tabbed Document", and all 4 central Documents disable Auto-Hide (CanPin=false).
+        var allTools = new List<ITool>();
+        var allDocs = new List<IDocument>();
         void CollectPanels(IDockable node)
         {
             if (node is IDock dock && dock.VisibleDockables is not null)
@@ -2118,17 +2144,24 @@ public sealed class MainWindowViewModelTests
                 foreach (IDockable child in dock.VisibleDockables)
                     CollectPanels(child);
             }
-            else if (node is not IProportionalDockSplitter)
+            else if (node is ITool tool)
             {
-                allPanels.Add(node);
+                allTools.Add(tool);
+            }
+            else if (node is IDocument doc)
+            {
+                allDocs.Add(doc);
             }
         }
         CollectPanels(root);
-        Assert.Equal(8, allPanels.Count);
-        Assert.All(allPanels, panel => Assert.False(panel.CanDockAsDocument));
+        Assert.Equal(8, allTools.Count);
+        Assert.Equal(4, allDocs.Count);
+        Assert.All(allTools, panel => Assert.False(panel.CanDockAsDocument));
+        Assert.All(allDocs, doc => Assert.False(doc.CanPin));
 
         var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
         var centerDock = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
+        var bottomZone = centerDock.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "BottomZoneSplit");
 
         // 2. Sole-child edge dock (LeftToolDock: UsoControlTool):
         //    Auto-Hide ON must cleanly collapse LeftToolDock (never leaving an empty 0px zombie dock);
@@ -2167,61 +2200,64 @@ public sealed class MainWindowViewModelTests
             Assert.Equal("LeftToolDock", mainChildren[0].Id);
             Assert.Contains(usoTool, mainChildren[0].VisibleDockables!);
             Assert.Same(mainChildren[0], usoTool.Owner);
-            Assert.InRange(mainChildren[0].Proportion, 0.18, 0.25);
+            Assert.InRange(mainChildren[0].Proportion, 0.17, 0.25);
             Assert.InRange(mainChildren.Sum(d => d.Proportion), 0.999, 1.001);
         }
 
-        // 3. Center panel with Alignment.Unset (OscilloscopeDoc): Auto-Hide ON -> pins to Top; Auto-Hide OFF -> returns to CenterDock[0]
-        var oscDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "OscilloscopeDock");
-        Assert.Equal(Alignment.Unset, oscDock.Alignment);
+        // 3. Bottom-zone panel below CenterDocumentDock (OscilloscopeDoc): even if Alignment is Unset,
+        //    strict geometric zone rule pins it to Bottom; Auto-Hide OFF returns it to BottomZoneSplit[0].
+        var oscDock = bottomZone.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "OscilloscopeDock");
+        oscDock.Alignment = Alignment.Unset;
         IDockable oscDoc = Assert.Single(oscDock.VisibleDockables!);
 
         factory.PinDockable(oscDoc);
         Assert.True(factory.IsPanelOpen("OscilloscopeDoc"));
-        Assert.NotNull(root.TopPinnedDockables);
-        Assert.Contains(oscDoc, root.TopPinnedDockables!);
-        Assert.DoesNotContain(centerDock.VisibleDockables!, d => d is IToolDock td && td.Id == "OscilloscopeDock");
+        Assert.NotNull(root.BottomPinnedDockables);
+        Assert.Contains(oscDoc, root.BottomPinnedDockables!);
+        Assert.DoesNotContain(bottomZone.VisibleDockables!, d => d is IToolDock td && td.Id == "OscilloscopeDock");
 
         factory.PinDockable(oscDoc);
         Assert.True(factory.IsPanelOpen("OscilloscopeDoc"));
-        Assert.Empty(root.TopPinnedDockables!);
-        var centerChildren = centerDock.VisibleDockables!
+        Assert.Empty(root.BottomPinnedDockables!);
+        var bottomZoneChildren = bottomZone.VisibleDockables!
             .Where(d => d is IDock && d is not IProportionalDockSplitter)
             .Cast<IDock>()
             .ToList();
-        Assert.Equal("OscilloscopeDock", centerChildren[0].Id);
-        Assert.Contains(oscDoc, centerChildren[0].VisibleDockables!);
-        Assert.InRange(centerChildren[0].Proportion, 0.30, 0.42);
+        Assert.Equal("OscilloscopeDock", bottomZoneChildren[0].Id);
+        Assert.Contains(oscDoc, bottomZoneChildren[0].VisibleDockables!);
+        Assert.InRange(bottomZoneChildren[0].Proportion, 0.40, 0.50);
 
-        // 4. Multi-tab live dock (BottomToolDock: InclinometryTool + VectorsTool) with PinnedDock flyout open:
-        //    Auto-Hide ON -> BottomPinnedDockables; Auto-Hide OFF -> returns cleanly to BottomToolDock[0] without vanishing
-        var bottomDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "BottomToolDock");
-        IDockable inclTool = bottomDock.VisibleDockables!.Single(d => d.Id == "InclinometryTool");
+        // 4. Multi-tab live bottom dock (SyncCorrelationDock: SyncCorrelationDoc + CorrelationDoc + VectorsTool) with PinnedDock flyout open:
+        //    Auto-Hide ON -> BottomPinnedDockables; Auto-Hide OFF -> returns cleanly to SyncCorrelationDock[0] without vanishing
+        var analyticsSplit = bottomZone.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
+        var multiTabBottomDock = analyticsSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "SyncCorrelationDock");
+        IDockable syncCorrTool = multiTabBottomDock.VisibleDockables!.Single(d => d.Id == "SyncCorrelationDoc");
 
-        factory.PinDockable(inclTool);
-        Assert.True(factory.IsPanelOpen("InclinometryTool"));
+        factory.PinDockable(syncCorrTool);
+        Assert.True(factory.IsPanelOpen("SyncCorrelationDoc"));
         Assert.NotNull(root.BottomPinnedDockables);
-        Assert.Contains(inclTool, root.BottomPinnedDockables!);
-        Assert.Single(bottomDock.VisibleDockables!);
+        Assert.Contains(syncCorrTool, root.BottomPinnedDockables!);
+        Assert.Equal(2, multiTabBottomDock.VisibleDockables!.Count);
 
         // Simulate user opening the Auto-Hide flyout and clicking Pin on the flyout chrome
         root.PinnedDock = new Dock.Model.Mvvm.Controls.ToolDock
         {
             Alignment = Alignment.Bottom,
-            VisibleDockables = factory.CreateList<IDockable>(inclTool),
-            ActiveDockable = inclTool,
+            VisibleDockables = factory.CreateList<IDockable>(syncCorrTool),
+            ActiveDockable = syncCorrTool,
             Owner = root,
             Factory = factory
         };
 
         factory.PinDockable(root.PinnedDock);
-        Assert.True(factory.IsPanelOpen("InclinometryTool"));
+        Assert.True(factory.IsPanelOpen("SyncCorrelationDoc"));
         Assert.Empty(root.BottomPinnedDockables!);
         Assert.Null(root.PinnedDock);
-        Assert.Equal(2, bottomDock.VisibleDockables!.Count);
-        Assert.Equal("InclinometryTool", bottomDock.VisibleDockables![0].Id);
-        Assert.Equal("VectorsTool", bottomDock.VisibleDockables![1].Id);
-        Assert.Same(bottomDock, inclTool.Owner);
+        Assert.Equal(3, multiTabBottomDock.VisibleDockables!.Count);
+        Assert.Equal("SyncCorrelationDoc", multiTabBottomDock.VisibleDockables![0].Id);
+        Assert.Equal("CorrelationDoc", multiTabBottomDock.VisibleDockables![1].Id);
+        Assert.Equal("VectorsTool", multiTabBottomDock.VisibleDockables![2].Id);
+        Assert.Same(multiTabBottomDock, syncCorrTool.Owner);
     }
 
     [Fact]
@@ -2289,10 +2325,11 @@ public sealed class MainWindowViewModelTests
         IRootDock root = factory.CreateLayout();
         factory.InitLayout(root);
 
-        // Locate SpectrumDoc in AnalyticsSplitDock -> SpectrumDock
+        // Locate SpectrumDoc in BottomZoneSplit -> AnalyticsSplitDock -> SpectrumDock
         var mainSplit = root.VisibleDockables!.OfType<IProportionalDock>().Single();
         var centerDock = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
-        var analyticsSplit = centerDock.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
+        var bottomZone = centerDock.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "BottomZoneSplit");
+        var analyticsSplit = bottomZone.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
         var specDock = analyticsSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "SpectrumDock");
         IDockable specPanel = specDock.VisibleDockables!.Single(d => d.Id == "SpectrumDoc");
 
@@ -2366,7 +2403,8 @@ public sealed class MainWindowViewModelTests
 
             var mainSplit2 = restoredRoot.VisibleDockables!.OfType<IProportionalDock>().Single();
             var centerDock2 = mainSplit2.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
-            var analyticsSplit2 = centerDock2.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
+            var bottomZone2 = centerDock2.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "BottomZoneSplit");
+            var analyticsSplit2 = bottomZone2.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
             var analyticsDocks = analyticsSplit2.VisibleDockables!.OfType<IToolDock>().ToList();
             Assert.Equal("SpectrumDock", analyticsDocks[0].Id);
             Assert.Contains(analyticsDocks[0].VisibleDockables!, d => d.Id == "SpectrumDoc");
@@ -2443,13 +2481,12 @@ public sealed class MainWindowViewModelTests
         factory.InitLayout(root);
 
         var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
-        var centerDock = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
-        var bottomDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "BottomToolDock");
-        var rightDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "RightToolDock");
+        var existingRightSplit = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "RightSplitDock");
+        var rightDock = existingRightSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "RightToolDock");
+        var existingBottomRightDock = existingRightSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "RightBottomToolDock");
 
         IDockable toolface = Assert.Single(rightDock.VisibleDockables!);
-        IDockable inclinometry = bottomDock.VisibleDockables!.Single(d => d.Id == "InclinometryTool");
-        bottomDock.VisibleDockables!.Remove(inclinometry);
+        IDockable inclinometry = Assert.Single(existingBottomRightDock.VisibleDockables!);
 
         // Simulate Dock 12.2.0 SplitToDock creating a vertical right split with generic IDs ("IProportionalDock" / "IToolDock")
         // and even a stale RightToolDock.Owner still pointing to MainSplitDock.
@@ -2483,7 +2520,7 @@ public sealed class MainWindowViewModelTests
         // Intentionally leave rightDock.Owner pointing to mainSplit (stale Owner bug after SplitToDock)
         rightDock.Owner = mainSplit;
 
-        int rightIdx = mainSplit.VisibleDockables!.IndexOf(rightDock);
+        int rightIdx = mainSplit.VisibleDockables!.IndexOf(existingRightSplit);
         mainSplit.VisibleDockables![rightIdx] = rightSplit;
 
         static List<IDock> ChildrenOf(IProportionalDock prop)
@@ -2567,6 +2604,230 @@ public sealed class MainWindowViewModelTests
         Assert.Contains(incl2, restoredRightChildren[1].VisibleDockables!);
         Assert.InRange(restoredRightChildren[0].Proportion, 0.38, 0.42);
         Assert.InRange(restoredRightChildren[1].Proportion, 0.58, 0.62);
+    }
+
+    [Fact]
+    public void CentralDocumentDock_IsNonCollapsable_CannotPin_AndRestoresClosedOrFloatingDocuments()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            uiDispatcher: a => a(),
+            autoStart: false,
+            stateFilePath: null);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
+        var centerDock = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
+        var docDock = centerDock.VisibleDockables!.OfType<IDocumentDock>().Single(d => d.Id == "CenterDocumentDock");
+
+        Assert.False(docDock.IsCollapsable);
+        Assert.False(docDock.CanCreateDocument);
+        Assert.Equal(4, docDock.VisibleDockables!.Count);
+
+        IDockable surveyDoc = docDock.VisibleDockables!.Single(d => d.Id == "SurveyTableDoc");
+        IDockable logDoc = docDock.VisibleDockables!.Single(d => d.Id == "LogChartDoc");
+        IDockable witsmlDoc = docDock.VisibleDockables!.Single(d => d.Id == "WitsmlProjectDoc");
+        IDockable eventDoc = docDock.VisibleDockables!.Single(d => d.Id == "EventLogDoc");
+
+        Assert.False(surveyDoc.CanPin);
+        Assert.False(logDoc.CanPin);
+        Assert.False(witsmlDoc.CanPin);
+        Assert.False(eventDoc.CanPin);
+
+        // 1. Documents cannot be Auto-Hidden/pinned
+        factory.PinDockable(surveyDoc);
+        Assert.True(root.LeftPinnedDockables is null || root.LeftPinnedDockables.Count == 0);
+        Assert.True(root.RightPinnedDockables is null || root.RightPinnedDockables.Count == 0);
+        Assert.True(root.TopPinnedDockables is null || root.TopPinnedDockables.Count == 0);
+        Assert.True(root.BottomPinnedDockables is null || root.BottomPinnedDockables.Count == 0);
+        Assert.Contains(surveyDoc, docDock.VisibleDockables!);
+
+        // 2. Closing ALL 4 documents keeps CenterDocumentDock intact (non-collapsable IDE skeleton)
+        Assert.True(factory.SetPanelOpen("SurveyTableDoc", false));
+        Assert.True(factory.SetPanelOpen("LogChartDoc", false));
+        Assert.True(factory.SetPanelOpen("WitsmlProjectDoc", false));
+        Assert.True(factory.SetPanelOpen("EventLogDoc", false));
+        Assert.Contains(docDock, centerDock.VisibleDockables!);
+        Assert.Empty(docDock.VisibleDockables!);
+
+        // Snapshot while empty -> after restart CenterDocumentDock stays present & empty
+        DockNodeDto? emptyDocSnapshot = factory.CaptureLayout(root);
+        Assert.NotNull(emptyDocSnapshot);
+        var factory2 = new ProvodkaDockFactory(vm);
+        IRootDock? restored = factory2.RestoreLayout(emptyDocSnapshot);
+        Assert.NotNull(restored);
+        factory2.InitLayout(restored!);
+        Assert.NotNull(FindDockableById(restored!, "CenterDocumentDock"));
+        Assert.False(factory2.IsPanelOpen("SurveyTableDoc"));
+
+        // 3. Reopening documents restores canonical tab order
+        Assert.True(factory2.SetPanelOpen("EventLogDoc", true));
+        Assert.True(factory2.SetPanelOpen("SurveyTableDoc", true));
+        var restoredDocDock = Assert.IsAssignableFrom<IDocumentDock>(FindDockableById(restored!, "CenterDocumentDock"));
+        Assert.Equal("SurveyTableDoc", restoredDocDock.VisibleDockables![0].Id);
+        Assert.Equal("EventLogDoc", restoredDocDock.VisibleDockables![1].Id);
+
+        // 4. Floating a Document and invoking "Dock" (PinDockable) returns it cleanly to CenterDocumentDock
+        IDockable reopenedSurvey = restoredDocDock.VisibleDockables![0];
+        factory2.SplitToWindow(restoredDocDock, reopenedSurvey, 200, 160, 620, 440, null);
+        Assert.True(factory2.IsFloatingInWindow(reopenedSurvey));
+        Assert.NotNull(reopenedSurvey.OriginalOwner);
+
+        factory2.PinDockable(reopenedSurvey);
+        Assert.False(factory2.IsFloatingInWindow(reopenedSurvey));
+        Assert.Contains(reopenedSurvey, restoredDocDock.VisibleDockables!);
+        Assert.Equal("SurveyTableDoc", restoredDocDock.VisibleDockables![0].Id);
+    }
+
+    [Fact]
+    public void StrictAutoHideZones_OverrideStaleAlignment_AndPreserveOuterColumnAndBottomProportions()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            uiDispatcher: a => a(),
+            autoStart: false,
+            stateFilePath: null);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
+        var centerDock = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
+        var rightSplit = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "RightSplitDock");
+        var bottomZone = centerDock.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "BottomZoneSplit");
+
+        double initialRightProp = rightSplit.Proportion;
+        double initialBottomProp = bottomZone.Proportion;
+
+        // 1. Right column panel with STALE Alignment.Bottom (e.g., dragged from bottom into Right column):
+        //    Auto-Hide MUST strictly pin to RightPinnedDockables, NEVER Bottom, and keep RightSplitDock width unchanged!
+        var rightBottomDock = rightSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "RightBottomToolDock");
+        rightBottomDock.Alignment = Alignment.Bottom; // stale alignment!
+        IDockable inclinometry = Assert.Single(rightBottomDock.VisibleDockables!);
+
+        factory.PinDockable(inclinometry);
+        Assert.NotNull(root.RightPinnedDockables);
+        Assert.Contains(inclinometry, root.RightPinnedDockables!);
+        Assert.True(root.BottomPinnedDockables is null || root.BottomPinnedDockables.Count == 0);
+        Assert.Equal(initialRightProp, rightSplit.Proportion, precision: 4);
+
+        // Unpin -> restores exact RightSplitDock slot without changing outer RightSplitDock width
+        factory.PinDockable(inclinometry);
+        Assert.Empty(root.RightPinnedDockables!);
+        Assert.Equal(initialRightProp, rightSplit.Proportion, precision: 4);
+        var restoredRightDocks = rightSplit.VisibleDockables!.OfType<IToolDock>().ToList();
+        Assert.Equal(2, restoredRightDocks.Count);
+        Assert.Contains(inclinometry, restoredRightDocks[1].VisibleDockables!);
+
+        // 2. Bottom zone panel below CenterDocumentDock with STALE Alignment.Right:
+        //    Auto-Hide MUST strictly pin to BottomPinnedDockables, NEVER Right, and keep BottomZoneSplit height unchanged!
+        var oscDock = bottomZone.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "OscilloscopeDock");
+        oscDock.Alignment = Alignment.Right; // stale alignment!
+        IDockable oscDoc = Assert.Single(oscDock.VisibleDockables!);
+
+        factory.PinDockable(oscDoc);
+        Assert.NotNull(root.BottomPinnedDockables);
+        Assert.Contains(oscDoc, root.BottomPinnedDockables!);
+        Assert.True(root.RightPinnedDockables is null || root.RightPinnedDockables.Count == 0);
+        Assert.Equal(initialBottomProp, bottomZone.Proportion, precision: 4);
+
+        // Unpin -> returns to BottomZoneSplit[0] with BottomZoneSplit height still unchanged
+        factory.PinDockable(oscDoc);
+        Assert.Empty(root.BottomPinnedDockables!);
+        Assert.Equal(initialBottomProp, bottomZone.Proportion, precision: 4);
+
+        // 3. Left column panel with STALE Alignment.Bottom -> MUST strictly pin to LeftPinnedDockables!
+        var leftDock = mainSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "LeftToolDock");
+        leftDock.Alignment = Alignment.Bottom; // stale alignment!
+        IDockable usoTool = Assert.Single(leftDock.VisibleDockables!);
+
+        factory.PinDockable(usoTool);
+        Assert.NotNull(root.LeftPinnedDockables);
+        Assert.Contains(usoTool, root.LeftPinnedDockables!);
+        Assert.True(root.BottomPinnedDockables is null || root.BottomPinnedDockables.Count == 0);
+    }
+
+    [Fact]
+    public void LayoutPresets_SwitchPersistCustomizationsPerPreset_AndResetCleanly()
+    {
+        string statePath = Path.Combine(Path.GetTempPath(), $"provodka_presets_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            using (var vm1 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                uiDispatcher: a => a(),
+                autoStart: false,
+                stateFilePath: statePath))
+            {
+                // Default preset is Drilling («Бурение»)
+                Assert.Equal(WorkspaceLayoutPreset.Drilling, vm1.ActiveLayoutPreset);
+                Assert.True(vm1.IsDrillingPresetSelected);
+                Assert.True(vm1.IsVectorsPanelOpen);
+
+                // Customize Drilling by closing VectorsTool
+                vm1.IsVectorsPanelOpen = false;
+                Assert.False(vm1.IsVectorsPanelOpen);
+
+                // Switch to Static («Статика»)
+                vm1.IsStaticPresetSelected = true;
+                Assert.Equal(WorkspaceLayoutPreset.Static, vm1.ActiveLayoutPreset);
+                Assert.True(vm1.IsStaticPresetSelected);
+                Assert.True(vm1.IsVectorsPanelOpen);
+                Assert.Contains(vm1.Layout!.LeftPinnedDockables!, d => d.Id == "UsoControlTool");
+                Assert.Contains(vm1.Layout!.BottomPinnedDockables!, d => d.Id == "OscilloscopeDoc");
+
+                // Customize Static by closing LogChartDoc
+                vm1.IsLogChartPanelOpen = false;
+                Assert.False(vm1.IsLogChartPanelOpen);
+
+                // Switch to UsoDiagnostics («Диагностика УСО»)
+                vm1.IsUsoDiagnosticsPresetSelected = true;
+                Assert.Equal(WorkspaceLayoutPreset.UsoDiagnostics, vm1.ActiveLayoutPreset);
+                Assert.True(vm1.IsUsoDiagnosticsPresetSelected);
+                Assert.True(vm1.IsLogChartPanelOpen);
+                var diagDocDock = Assert.IsAssignableFrom<IDocumentDock>(FindDockableById(vm1.Layout!, "CenterDocumentDock"));
+                Assert.Equal("EventLogDoc", diagDocDock.ActiveDockable?.Id);
+
+                vm1.SaveWorkspaceStateOnClosing();
+            }
+
+            // Reopen fresh MainWindowViewModel -> active preset & per-preset customizations persist across restart!
+            using var vm2 = new MainWindowViewModel(
+                engineFactory: _ => new FakeDspEngine(),
+                usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+                uiDispatcher: a => a(),
+                autoStart: false,
+                stateFilePath: statePath);
+
+            Assert.Equal(WorkspaceLayoutPreset.UsoDiagnostics, vm2.ActiveLayoutPreset);
+            Assert.True(vm2.IsUsoDiagnosticsPresetSelected);
+
+            // Switch back to Drilling -> VectorsTool remains closed from earlier customization
+            vm2.SetLayoutPreset(WorkspaceLayoutPreset.Drilling);
+            Assert.False(vm2.IsVectorsPanelOpen);
+
+            // Switch back to Static -> LogChartDoc remains closed from earlier customization
+            vm2.SetLayoutPreset(WorkspaceLayoutPreset.Static);
+            Assert.False(vm2.IsLogChartPanelOpen);
+
+            // Reset current preset (Static) -> restores factory Static layout with LogChartDoc open
+            vm2.ResetCurrentPresetCommand.Execute(null);
+            Assert.Equal(WorkspaceLayoutPreset.Static, vm2.ActiveLayoutPreset);
+            Assert.True(vm2.IsLogChartPanelOpen);
+            Assert.Contains(vm2.Layout!.LeftPinnedDockables!, d => d.Id == "UsoControlTool");
+        }
+        finally
+        {
+            if (File.Exists(statePath))
+                File.Delete(statePath);
+        }
     }
 
     private static IDockable? FindDockableById(IDockable root, string id)

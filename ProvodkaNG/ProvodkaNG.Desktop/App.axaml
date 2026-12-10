@@ -590,5 +590,236 @@
       </Border>
     </DataTemplate>
 
+    <!-- 9. Центральный документ: Таблицы замеров (Survey / WITSML trajectory) -->
+    <DataTemplate x:DataType="dp:SurveyTableDocument">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" Background="{DynamicResource BgPanelBrush}">
+        <StackPanel Spacing="10" Margin="12">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <StackPanel Grid.Column="0" Spacing="2">
+              <TextBlock Text="ТАБЛИЦЫ ЗАМЕРОВ ИНКЛИНОМЕТРИИ" Classes="section-title" />
+              <TextBlock Text="Текущий оперативный срез телеметрии • готово к подключению траектории WITSML (trajectory_runXX.xml)"
+                         FontSize="11"
+                         Foreground="{DynamicResource TextSecondaryBrush}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+            <Border Grid.Column="1" Classes="kpi-card" VerticalAlignment="Center" Padding="10,4">
+              <TextBlock Text="{Binding Main.FrameNumber, StringFormat='КАДР #{0}'}"
+                         FontSize="12"
+                         FontWeight="Bold"
+                         FontFamily="Consolas, monospace"
+                         Foreground="{DynamicResource AccentCyanBrush}" />
+            </Border>
+          </Grid>
+
+          <Border Classes="kpi-card" Padding="0">
+            <Grid RowDefinitions="Auto,Auto">
+              <Border Grid.Row="0"
+                      Background="{DynamicResource BgCanvasBrush}"
+                      BorderBrush="{DynamicResource BorderSubtleBrush}"
+                      BorderThickness="0,0,0,1"
+                      Padding="10,6">
+                <Grid ColumnDefinitions="*,*,*,*,*,*,*">
+                  <TextBlock Grid.Column="0" Text="ЗУ, °" Classes="kpi-label" />
+                  <TextBlock Grid.Column="1" Text="АЗИМУТ, °" Classes="kpi-label" />
+                  <TextBlock Grid.Column="2" Text="ОТКЛОНИТЕЛЬ" Classes="kpi-label" />
+                  <TextBlock Grid.Column="3" Text="G ОБЩ., g" Classes="kpi-label" />
+                  <TextBlock Grid.Column="4" Text="H ОБЩ., нТл" Classes="kpi-label" />
+                  <TextBlock Grid.Column="5" Text="DIP, °" Classes="kpi-label" />
+                  <TextBlock Grid.Column="6" Text="ГК / ТЕМП." Classes="kpi-label" />
+                </Grid>
+              </Border>
+              <Border Grid.Row="1" Padding="10,8">
+                <Grid ColumnDefinitions="*,*,*,*,*,*,*">
+                  <TextBlock Grid.Column="0" Text="{Binding Main.ZuDeg, StringFormat='{}{0:0.00}'}" Classes.low-rel="{Binding Main.IsZuLowRel}" FontSize="14" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                  <TextBlock Grid.Column="1" Text="{Binding Main.AzimuthDeg, StringFormat='{}{0:0.00}'}" Classes.low-rel="{Binding Main.IsAzimuthLowRel}" FontSize="14" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                  <TextBlock Grid.Column="2" Text="{Binding Main.ToolfaceAngleDeg, StringFormat='{}{0:0.0}°'}" Classes.low-rel="{Binding Main.IsToolfaceLowReliability}" FontSize="14" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                  <TextBlock Grid.Column="3" Text="{Binding Main.GTotal, StringFormat='{}{0:0.000}'}" Classes.low-rel="{Binding Main.IsGTotalLowRel}" FontSize="14" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                  <TextBlock Grid.Column="4" Text="{Binding Main.HTotal, StringFormat='{}{0:0.0}'}" Classes.low-rel="{Binding Main.IsHTotalLowRel}" FontSize="14" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                  <TextBlock Grid.Column="5" Text="{Binding Main.DipCalcDeg, StringFormat='{}{0:0.00}'}" Classes.low-rel="{Binding Main.IsDipLowRel}" FontSize="14" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                  <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="6">
+                    <TextBlock Text="{Binding Main.GkZts, StringFormat='{}{0:0.0}'}" Classes.low-rel="{Binding Main.IsGkLowRel}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                    <TextBlock Text="/" Foreground="{DynamicResource TextSecondaryBrush}" />
+                    <TextBlock Text="{Binding Main.TempZts, StringFormat='{}{0:0.0}°C'}" Classes.low-rel="{Binding Main.IsTempLowRel}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" />
+                  </StackPanel>
+                </Grid>
+              </Border>
+            </Grid>
+          </Border>
+
+          <Border Classes="kpi-card" IsVisible="{Binding Main.IsNdmVisible}">
+            <StackPanel Spacing="6">
+              <TextBlock Text="СРЕЗ НАДДОЛОТНОГО МОДУЛЯ (НДМ)" Classes="kpi-label" />
+              <UniformGrid Columns="6">
+                <TextBlock Text="{Binding Main.ZuNdmDeg, StringFormat='ЗУ НДМ: {0:0.00}°'}" Classes.low-rel="{Binding Main.IsZuNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
+                <TextBlock Text="{Binding Main.GkUpNdm, StringFormat='ГК верх: {0:0.0}'}" Classes.low-rel="{Binding Main.IsGkUpNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
+                <TextBlock Text="{Binding Main.GkDnNdm, StringFormat='ГК низ: {0:0.0}'}" Classes.low-rel="{Binding Main.IsGkDnNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
+                <TextBlock Text="{Binding Main.WobNdm, StringFormat='WOB: {0:0.0} т'}" Classes.low-rel="{Binding Main.IsWobNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
+                <TextBlock Text="{Binding Main.TorqueNdm, StringFormat='Момент: {0:0.0}'}" Classes.low-rel="{Binding Main.IsTorqueNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
+                <TextBlock Text="{Binding Main.PressNdm, StringFormat='Давл.: {0:0.0}'}" Classes.low-rel="{Binding Main.IsPressNdmLowRel}" FontFamily="Consolas, monospace" FontSize="12" />
+              </UniformGrid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+    </DataTemplate>
+
+    <!-- 10. Центральный документ: Каротаж (Log) -->
+    <DataTemplate x:DataType="dp:LogChartDocument">
+      <Grid RowDefinitions="Auto,*" RowSpacing="8" Background="{DynamicResource BgPanelBrush}" Margin="12">
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <StackPanel Grid.Column="0" Spacing="2">
+            <TextBlock Text="КАРОТАЖ (TIME / DEPTH LOG)" Classes="section-title" />
+            <TextBlock Text="Кривые реального времени (ЗУ, Азимут, ГК, Обороты, Вибрация, Температура, НДМ) • планшет WITSML Log"
+                       FontSize="11"
+                       Foreground="{DynamicResource TextSecondaryBrush}"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+          <Border Grid.Column="1" Classes="kpi-card" Padding="10,4" VerticalAlignment="Center">
+            <TextBlock Text="{Binding Main.SyncCorrPct, StringFormat='СП: {0}%'}"
+                       FontSize="12"
+                       FontWeight="Bold"
+                       FontFamily="Consolas, monospace"
+                       Foreground="{DynamicResource AccentAmberBrush}" />
+          </Border>
+        </Grid>
+
+        <Border Grid.Row="1" Classes="kpi-card" Padding="12">
+          <Grid RowDefinitions="Auto,*" RowSpacing="10">
+            <UniformGrid Grid.Row="0" Columns="6">
+              <StackPanel Margin="0,0,8,0">
+                <TextBlock Text="ГК ЗТС" Classes="kpi-label" />
+                <TextBlock Text="{Binding Main.GkZts, StringFormat='{}{0:0.0}'}" FontSize="15" FontWeight="Bold" FontFamily="Consolas, monospace" />
+              </StackPanel>
+              <StackPanel Margin="0,0,8,0">
+                <TextBlock Text="ОБОРОТЫ" Classes="kpi-label" />
+                <TextBlock Text="{Binding Main.RpmZts, StringFormat='{}{0} об/м'}" FontSize="15" FontWeight="Bold" FontFamily="Consolas, monospace" />
+              </StackPanel>
+              <StackPanel Margin="0,0,8,0">
+                <TextBlock Text="ВИБРАЦИЯ" Classes="kpi-label" />
+                <TextBlock Text="{Binding Main.VibrZts}" FontSize="15" FontWeight="Bold" FontFamily="Consolas, monospace" />
+              </StackPanel>
+              <StackPanel Margin="0,0,8,0">
+                <TextBlock Text="ТЕМПЕРАТУРА" Classes="kpi-label" />
+                <TextBlock Text="{Binding Main.TempZts, StringFormat='{}{0:0.0}°C'}" FontSize="15" FontWeight="Bold" FontFamily="Consolas, monospace" />
+              </StackPanel>
+              <StackPanel Margin="0,0,8,0">
+                <TextBlock Text="ПИТАНИЕ" Classes="kpi-label" />
+                <TextBlock Text="{Binding Main.VoltZts, StringFormat='{}{0:0.0} В'}" FontSize="15" FontWeight="Bold" FontFamily="Consolas, monospace" />
+              </StackPanel>
+              <StackPanel>
+                <TextBlock Text="БАТАРЕЯ" Classes="kpi-label" />
+                <TextBlock Text="{Binding Main.BatteryPct, StringFormat='{}{0}%'}" FontSize="15" FontWeight="Bold" FontFamily="Consolas, monospace" />
+              </StackPanel>
+            </UniformGrid>
+
+            <Border Grid.Row="1"
+                    Background="{DynamicResource BgCanvasBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="16">
+              <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="4">
+                <TextBlock Text="Область треков каротажа (WITSML log_time_runXX.xml / log_summary_depth.xml)"
+                           FontSize="12.5"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           HorizontalAlignment="Center" />
+                <TextBlock Text="{Binding Main.TotalSamplesReceived, StringFormat='Принято отсчётов ЦОС: {0}'}"
+                           FontSize="11"
+                           FontFamily="Consolas, monospace"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           HorizontalAlignment="Center" />
+              </StackPanel>
+            </Border>
+          </Grid>
+        </Border>
+      </Grid>
+    </DataTemplate>
+
+    <!-- 11. Центральный документ: Документы WITSML -->
+    <DataTemplate x:DataType="dp:WitsmlProjectDocument">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" Background="{DynamicResource BgPanelBrush}">
+        <StackPanel Spacing="10" Margin="12">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <StackPanel Grid.Column="0" Spacing="2">
+              <TextBlock Text="СТРУКТУРА ПРОЕКТА WITSML 1.4.1.1" Classes="section-title" />
+              <TextBlock Text="Паспорт скважины, ствола, рейсов КНБК и связанных XML-документов"
+                         FontSize="11"
+                         Foreground="{DynamicResource TextSecondaryBrush}" />
+            </StackPanel>
+            <Border Grid.Column="1" Classes="kpi-card" Padding="10,4" VerticalAlignment="Center">
+              <TextBlock Text="{Binding Main.ActiveLayoutPresetDisplayName, StringFormat='Пресет: {0}'}"
+                         FontSize="11.5"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource AccentCyanBrush}" />
+            </Border>
+          </Grid>
+
+          <Border Classes="kpi-card" Padding="12">
+            <StackPanel Spacing="6">
+              <TextBlock Text="Скважина (Well) / Ствол (Wellbore)" FontSize="13" FontWeight="Bold" Foreground="{DynamicResource AccentAmberBrush}" />
+              <StackPanel Margin="14,0,0,0" Spacing="3">
+                <TextBlock Text="• well.xml — паспорт скважины, месторождение, координаты, магнитное склонение" FontSize="12" FontFamily="Consolas, monospace" />
+                <TextBlock Text="• wellbore.xml — параметры ствола, тип и привязка глубин" FontSize="12" FontFamily="Consolas, monospace" />
+                <TextBlock Text="• trajectory_survey.xml — сводная инклинометрия по стволу" FontSize="12" FontFamily="Consolas, monospace" />
+                <TextBlock Text="• log_summary_depth.xml — сводный каротаж по глубине" FontSize="12" FontFamily="Consolas, monospace" />
+                <TextBlock Text="• Рейс_01 / bharun.xml, trajectory_run01.xml, log_time_run01.xml" FontSize="12" FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentCyanBrush}" />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+    </DataTemplate>
+
+    <!-- 12. Центральный документ: Журнал событий -->
+    <DataTemplate x:DataType="dp:EventLogDocument">
+      <Grid RowDefinitions="Auto,*" RowSpacing="8" Background="{DynamicResource BgPanelBrush}" Margin="12">
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <StackPanel Grid.Column="0" Spacing="2">
+            <TextBlock Text="ЖУРНАЛ СОБЫТИЙ СИСТЕМЫ" Classes="section-title" />
+            <TextBlock Text="Оперативный лог УСО32, синхронизации ЦОС и переключений рабочего пространства"
+                       FontSize="11"
+                       Foreground="{DynamicResource TextSecondaryBrush}" />
+          </StackPanel>
+          <Button Grid.Column="1"
+                  Content="Очистить журнал"
+                  Command="{Binding Main.ClearEventLogCommand}"
+                  VerticalAlignment="Center"
+                  Padding="10,4" />
+        </Grid>
+
+        <Border Grid.Row="1"
+                Classes="kpi-card"
+                Padding="6">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding Main.EventLogEntries}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:EventLogEntry">
+                  <Grid ColumnDefinitions="68,96,*" ColumnSpacing="8" Margin="4,2">
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding Timestamp}"
+                               FontSize="11.5"
+                               FontFamily="Consolas, monospace"
+                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding Category}"
+                               FontSize="11"
+                               FontWeight="Bold"
+                               FontFamily="Consolas, monospace"
+                               Foreground="{DynamicResource AccentCyanBrush}" />
+                    <TextBlock Grid.Column="2"
+                               Text="{Binding Message}"
+                               FontSize="11.5"
+                               FontFamily="Consolas, monospace"
+                               TextWrapping="Wrap" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Border>
+      </Grid>
+    </DataTemplate>
+
   </Application.DataTemplates>
 </Application>

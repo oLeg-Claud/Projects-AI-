@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private bool _placementApplied;
     private bool _suppressSaveOnClose;
     private bool _oscMenuAttached;
+    private MainWindowViewModel? _attachedVm;
 
     public MainWindow()
     {
@@ -31,8 +32,16 @@ public partial class MainWindow : Window
 
     private void OnDataContextChanged(object? sender, EventArgs e)
     {
+        if (_attachedVm is not null)
+        {
+            _attachedVm.FloatingWindowsPresentationRequested -= OnFloatingWindowsPresentationRequested;
+            _attachedVm = null;
+        }
+
         if (DataContext is MainWindowViewModel vm)
         {
+            _attachedVm = vm;
+            vm.FloatingWindowsPresentationRequested += OnFloatingWindowsPresentationRequested;
             vm.PickSmpFileAsync = PickSmpFileAsync;
             vm.CaptureWindowPlacement = CaptureWindowPlacement;
             vm.RequestExit = Close;
@@ -44,6 +53,20 @@ public partial class MainWindow : Window
                 OscilloscopeContextMenuHelper.AttachToWindow(this, vm);
             }
         }
+    }
+
+    private void OnFloatingWindowsPresentationRequested(object? sender, EventArgs e)
+    {
+        if (sender is not MainWindowViewModel vm || !IsVisible)
+            return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(DataContext, vm))
+            {
+                vm.PresentRestoredFloatingWindows(ClampFloatingWindowToVisibleScreens);
+            }
+        }, DispatcherPriority.Loaded);
     }
 
     private void OnWindowOpened(object? sender, EventArgs e)

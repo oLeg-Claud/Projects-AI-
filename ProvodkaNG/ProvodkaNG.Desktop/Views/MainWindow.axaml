@@ -106,6 +106,28 @@
           </MenuItem>
 
           <MenuItem Header="_Окна">
+            <MenuItem Header="Таблицы замеров"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsSurveyTablePanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Каротаж (Log)"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsLogChartPanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Документы WITSML"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsWitsmlProjectPanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Журнал событий"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsEventLogPanelOpen, Mode=TwoWay}" />
+            <Separator />
+            <MenuItem Header="УСО32 и ЦОС"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsUsoControlPanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Отклонитель"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsToolfacePanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Инклинометрия и НДМ"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsInclinometryPanelOpen, Mode=TwoWay}" />
             <MenuItem Header="Осциллограф"
                       ToggleType="CheckBox"
                       IsChecked="{Binding IsOscilloscopePanelOpen, Mode=TwoWay}" />
@@ -118,18 +140,27 @@
             <MenuItem Header="Корреляция кодов"
                       ToggleType="CheckBox"
                       IsChecked="{Binding IsCorrelationPanelOpen, Mode=TwoWay}" />
-            <MenuItem Header="Отклонитель"
-                      ToggleType="CheckBox"
-                      IsChecked="{Binding IsToolfacePanelOpen, Mode=TwoWay}" />
-            <MenuItem Header="УСО32 и ЦОС"
-                      ToggleType="CheckBox"
-                      IsChecked="{Binding IsUsoControlPanelOpen, Mode=TwoWay}" />
-            <MenuItem Header="Инклинометрия и НДМ"
-                      ToggleType="CheckBox"
-                      IsChecked="{Binding IsInclinometryPanelOpen, Mode=TwoWay}" />
             <MenuItem Header="Векторы"
                       ToggleType="CheckBox"
                       IsChecked="{Binding IsVectorsPanelOpen, Mode=TwoWay}" />
+            <Separator />
+            <MenuItem Header="Пресеты раскладки">
+              <MenuItem Header="Бурение"
+                        ToggleType="Radio"
+                        GroupName="WorkspaceLayoutPreset"
+                        IsChecked="{Binding IsDrillingPresetSelected, Mode=TwoWay}" />
+              <MenuItem Header="Статика"
+                        ToggleType="Radio"
+                        GroupName="WorkspaceLayoutPreset"
+                        IsChecked="{Binding IsStaticPresetSelected, Mode=TwoWay}" />
+              <MenuItem Header="Диагностика УСО"
+                        ToggleType="Radio"
+                        GroupName="WorkspaceLayoutPreset"
+                        IsChecked="{Binding IsUsoDiagnosticsPresetSelected, Mode=TwoWay}" />
+              <Separator />
+              <MenuItem Header="Сбросить текущий пресет"
+                        Command="{Binding ResetCurrentPresetCommand}" />
+            </MenuItem>
             <Separator />
             <MenuItem Header="Показать все окна" Command="{Binding ShowAllPanelsCommand}" />
             <MenuItem Header="Сбросить раскладку окон" Command="{Binding ResetDockLayoutCommand}" />

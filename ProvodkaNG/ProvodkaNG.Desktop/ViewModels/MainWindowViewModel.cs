@@ -48,6 +48,8 @@ public sealed record VectorCellViewModel(
     public IBrush StatusBrush => IsReliable ? ReliableBrush : UnreliableBrush;
 }
 
+public sealed record EventLogEntry(string Timestamp, string Category, string Message);
+
 /// <summary>
 /// Primary MVVM ViewModel for ПРОВОДКА NG Desktop Shell (Stage 2).
 /// - Exclusively targets legacy USO32 (uco32: 57600 8N1, 6-byte packets, gain 0x90..0x95, freq 0..5, corr 0x71/0x72).
@@ -61,6 +63,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private const int DefaultSignalWindowLength = 1024;
     private const int MaxSignalWindowLength = 4096;
     private const int MaxSyncHistory = 40;
+    private const int MaxEventLogEntries = 300;
     private const int StreamWatchdogTimeoutMs = 3000;
 
     private readonly Action<Action> _dispatchToUi;
@@ -78,7 +81,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly CancellationTokenSource _supervisorCts = new();
     private readonly SemaphoreSlim _wakeupSignal = new(0, 1);
     private readonly ProvodkaDockFactory _dockFactory;
+    private readonly Dictionary<string, DockLayoutPresetDto> _savedPresetLayouts = new(StringComparer.OrdinalIgnoreCase);
     private readonly string? _stateFilePath;
+    private string? _lastLoggedBanner;
 
     private int _ringHead;
     private int _ringFilled;
@@ -105,6 +110,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public event EventHandler<AppThemeMode>? ThemeModeChanged;
     public event EventHandler<DockVisualTheme>? DockThemeChanged;
+    public event EventHandler? FloatingWindowsPresentationRequested;
 
     public Func<Task<string?>>? PickSmpFileAsync { get; set; }
     public Func<WindowPlacementDto?>? CaptureWindowPlacement { get; set; }
@@ -184,9 +190,43 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool _suppressLiveV2Apply;
 
     public ObservableCollection<VectorCellViewModel> DecodedVectors { get; } = [];
+    public ObservableCollection<EventLogEntry> EventLogEntries { get; } = [];
 
-    // --- Avalonia Dock Manager Layout ---
+    // --- Avalonia Dock Manager Layout & Presets ---
     [ObservableProperty] private IRootDock? _layout;
+    [ObservableProperty] private WorkspaceLayoutPreset _activeLayoutPreset = WorkspaceLayoutPreset.Drilling;
+
+    public string ActiveLayoutPresetDisplayName => WorkspaceLayoutPresetHelper.GetDisplayName(ActiveLayoutPreset);
+
+    public bool IsDrillingPresetSelected
+    {
+        get => ActiveLayoutPreset == WorkspaceLayoutPreset.Drilling;
+        set
+        {
+            if (value && ActiveLayoutPreset != WorkspaceLayoutPreset.Drilling)
+                SetLayoutPreset(WorkspaceLayoutPreset.Drilling);
+        }
+    }
+
+    public bool IsStaticPresetSelected
+    {
+        get => ActiveLayoutPreset == WorkspaceLayoutPreset.Static;
+        set
+        {
+            if (value && ActiveLayoutPreset != WorkspaceLayoutPreset.Static)
+                SetLayoutPreset(WorkspaceLayoutPreset.Static);
+        }
+    }
+
+    public bool IsUsoDiagnosticsPresetSelected
+    {
+        get => ActiveLayoutPreset == WorkspaceLayoutPreset.UsoDiagnostics;
+        set
+        {
+            if (value && ActiveLayoutPreset != WorkspaceLayoutPreset.UsoDiagnostics)
+                SetLayoutPreset(WorkspaceLayoutPreset.UsoDiagnostics);
+        }
+    }
 
     // --- Theme & Auto-USO32 Status ---
     [ObservableProperty] private AppThemeMode _themeMode = AppThemeMode.NightShift;
@@ -806,7 +846,30 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ApplySavedSettings(saved?.Settings);
             SavedWindowPlacement = saved?.Window;
 
-            IRootDock? restored = _dockFactory.RestoreLayout(saved?.DockLayout, saved?.FloatingWindows);
+            ActiveLayoutPreset = WorkspaceLayoutPresetHelper.Parse(saved?.ActiveLayoutPreset);
+            if (saved?.LayoutPresets is not null)
+            {
+                foreach ((string key, DockLayoutPresetDto presetDto) in saved.LayoutPresets)
+                {
+                    if (!string.IsNullOrWhiteSpace(key) && presetDto is not null)
+                    {
+                        WorkspaceLayoutPreset normalizedPreset = WorkspaceLayoutPresetHelper.Parse(key);
+                        _savedPresetLayouts[WorkspaceLayoutPresetHelper.ToStoredString(normalizedPreset)] = presetDto;
+                    }
+                }
+            }
+            NotifyLayoutPresetSelectionFlags();
+
+            string activeKey = WorkspaceLayoutPresetHelper.ToStoredString(ActiveLayoutPreset);
+            DockNodeDto? initialLayoutDto = saved?.DockLayout;
+            List<DockFloatingWindowDto>? initialFloatingDto = saved?.FloatingWindows;
+            if (initialLayoutDto is null && _savedPresetLayouts.TryGetValue(activeKey, out DockLayoutPresetDto? storedPreset))
+            {
+                initialLayoutDto = storedPreset.DockLayout;
+                initialFloatingDto = storedPreset.FloatingWindows;
+            }
+
+            IRootDock? restored = _dockFactory.RestoreLayout(initialLayoutDto, initialFloatingDto);
             if (restored is not null)
             {
                 _dockFactory.InitLayout(restored);
@@ -814,13 +877,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
             else
             {
-                ResetDockLayout();
+                IRootDock defaultLayout = _dockFactory.CreateLayout(ActiveLayoutPreset);
+                _dockFactory.InitLayout(defaultLayout);
+                Layout = defaultLayout;
             }
         }
         finally
         {
             _isLoadingState = false;
         }
+
+        AppendEventLog("СИСТЕМА", $"Рабочее пространство инициализировано (пресет «{ActiveLayoutPresetDisplayName}»).");
 
         TryQueryNativeIsa();
 
@@ -1618,14 +1685,110 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsBrowserDockThemeSelected));
     }
 
+    private void NotifyLayoutPresetSelectionFlags()
+    {
+        OnPropertyChanged(nameof(ActiveLayoutPresetDisplayName));
+        OnPropertyChanged(nameof(IsDrillingPresetSelected));
+        OnPropertyChanged(nameof(IsStaticPresetSelected));
+        OnPropertyChanged(nameof(IsUsoDiagnosticsPresetSelected));
+    }
+
+    partial void OnStatusBannerChanged(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || string.Equals(value, _lastLoggedBanner, StringComparison.Ordinal))
+            return;
+
+        _lastLoggedBanner = value;
+        AppendEventLog("УСО / ЦОС", value);
+    }
+
+    public void AppendEventLog(string category, string message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return;
+
+        var entry = new EventLogEntry(
+            DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+            string.IsNullOrWhiteSpace(category) ? "СИСТЕМА" : category,
+            message);
+
+        _dispatchToUi(() =>
+        {
+            EventLogEntries.Insert(0, entry);
+            while (EventLogEntries.Count > MaxEventLogEntries)
+            {
+                EventLogEntries.RemoveAt(EventLogEntries.Count - 1);
+            }
+        });
+    }
+
+    [RelayCommand]
+    private void ClearEventLog()
+    {
+        EventLogEntries.Clear();
+    }
+
+    public void SetLayoutPreset(WorkspaceLayoutPreset preset)
+    {
+        if (ActiveLayoutPreset == preset && Layout is not null)
+            return;
+
+        if (Layout is not null)
+        {
+            string prevKey = WorkspaceLayoutPresetHelper.ToStoredString(ActiveLayoutPreset);
+            _savedPresetLayouts[prevKey] = new DockLayoutPresetDto
+            {
+                DockLayout = _dockFactory.CaptureLayout(Layout),
+                FloatingWindows = _dockFactory.CaptureFloatingWindows(Layout)
+            };
+            _dockFactory.CloseAllFloatingWindows(Layout);
+        }
+
+        ActiveLayoutPreset = preset;
+        NotifyLayoutPresetSelectionFlags();
+
+        string targetKey = WorkspaceLayoutPresetHelper.ToStoredString(preset);
+        IRootDock? nextLayout = null;
+        if (_savedPresetLayouts.TryGetValue(targetKey, out DockLayoutPresetDto? storedPreset) &&
+            storedPreset?.DockLayout is not null)
+        {
+            nextLayout = _dockFactory.RestoreLayout(storedPreset.DockLayout, storedPreset.FloatingWindows);
+        }
+
+        nextLayout ??= _dockFactory.CreateLayout(preset);
+        _dockFactory.InitLayout(nextLayout);
+        Layout = nextLayout;
+
+        NotifyPanelOpenFlags();
+        FloatingWindowsPresentationRequested?.Invoke(this, EventArgs.Empty);
+        AppendEventLog("РАСКЛАДКА", $"Активирован пресет «{ActiveLayoutPresetDisplayName}».");
+        SaveSettingsIfReady();
+    }
+
+    [RelayCommand]
+    private void SelectLayoutPreset(string? presetName)
+    {
+        SetLayoutPreset(WorkspaceLayoutPresetHelper.Parse(presetName));
+    }
+
+    [RelayCommand]
+    private void ResetCurrentPreset()
+    {
+        string activeKey = WorkspaceLayoutPresetHelper.ToStoredString(ActiveLayoutPreset);
+        _savedPresetLayouts.Remove(activeKey);
+        _dockFactory.CloseAllFloatingWindows(Layout);
+        IRootDock layout = _dockFactory.CreateLayout(ActiveLayoutPreset);
+        _dockFactory.InitLayout(layout);
+        Layout = layout;
+        NotifyPanelOpenFlags();
+        AppendEventLog("РАСКЛАДКА", $"Пресет «{ActiveLayoutPresetDisplayName}» сброшен к значениям по умолчанию.");
+        SaveSettingsIfReady();
+    }
+
     [RelayCommand]
     private void ResetDockLayout()
     {
-        _dockFactory.CloseAllFloatingWindows(Layout);
-        IRootDock layout = _dockFactory.CreateLayout();
-        _dockFactory.InitLayout(layout);
-        Layout = layout;
-        SaveSettingsIfReady();
+        ResetCurrentPreset();
     }
 
     public void SaveWorkspaceState(WindowPlacementDto? windowPlacement = null)
@@ -1647,9 +1810,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
         }
 
+        DockNodeDto? currentLayoutDto = _dockFactory.CaptureLayout(Layout);
+        List<DockFloatingWindowDto>? currentFloatingDto = _dockFactory.CaptureFloatingWindows(Layout);
+        string activePresetKey = WorkspaceLayoutPresetHelper.ToStoredString(ActiveLayoutPreset);
+        if (currentLayoutDto is not null || currentFloatingDto is not null)
+        {
+            _savedPresetLayouts[activePresetKey] = new DockLayoutPresetDto
+            {
+                DockLayout = currentLayoutDto,
+                FloatingWindows = currentFloatingDto
+            };
+        }
+
         var dto = new WorkspaceStateDto
         {
-            Version = 1,
+            Version = 2,
             Window = placement,
             Settings = new AppSettingsDto
             {
@@ -1699,8 +1874,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 ToolfaceShowMetrics = ToolfaceShowMetrics,
                 ToolfaceIgnoreLowRel = ToolfaceIgnoreLowRel
             },
-            DockLayout = _dockFactory.CaptureLayout(Layout),
-            FloatingWindows = _dockFactory.CaptureFloatingWindows(Layout)
+            ActiveLayoutPreset = activePresetKey,
+            DockLayout = currentLayoutDto,
+            FloatingWindows = currentFloatingDto,
+            LayoutPresets = _savedPresetLayouts.Count > 0
+                ? new Dictionary<string, DockLayoutPresetDto>(_savedPresetLayouts, StringComparer.OrdinalIgnoreCase)
+                : null
         };
 
         WorkspaceStateStore.Save(dto, _stateFilePath);
@@ -1816,6 +1995,30 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ToolfaceIgnoreLowRel = s.ToolfaceIgnoreLowRel;
     }
 
+    public bool IsSurveyTablePanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("SurveyTableDoc");
+        set => SetPanelOpen("SurveyTableDoc", value);
+    }
+
+    public bool IsLogChartPanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("LogChartDoc");
+        set => SetPanelOpen("LogChartDoc", value);
+    }
+
+    public bool IsWitsmlProjectPanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("WitsmlProjectDoc");
+        set => SetPanelOpen("WitsmlProjectDoc", value);
+    }
+
+    public bool IsEventLogPanelOpen
+    {
+        get => _dockFactory.IsPanelOpen("EventLogDoc");
+        set => SetPanelOpen("EventLogDoc", value);
+    }
+
     public bool IsOscilloscopePanelOpen
     {
         get => _dockFactory.IsPanelOpen("OscilloscopeDoc");
@@ -1905,6 +2108,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void NotifyPanelOpenFlags()
     {
+        OnPropertyChanged(nameof(IsSurveyTablePanelOpen));
+        OnPropertyChanged(nameof(IsLogChartPanelOpen));
+        OnPropertyChanged(nameof(IsWitsmlProjectPanelOpen));
+        OnPropertyChanged(nameof(IsEventLogPanelOpen));
         OnPropertyChanged(nameof(IsOscilloscopePanelOpen));
         OnPropertyChanged(nameof(IsSpectrumPanelOpen));
         OnPropertyChanged(nameof(IsSyncCorrelationPanelOpen));
