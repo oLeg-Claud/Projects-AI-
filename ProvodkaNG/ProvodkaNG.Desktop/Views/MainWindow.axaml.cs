@@ -43,6 +43,8 @@ public partial class MainWindow : Window
             _attachedVm = vm;
             vm.FloatingWindowsPresentationRequested += OnFloatingWindowsPresentationRequested;
             vm.PickSmpFileAsync = PickSmpFileAsync;
+            vm.PickProjectFolderAsync = PickProjectFolderAsync;
+            vm.SaveExportFileAsync = SaveExportFileAsync;
             vm.CaptureWindowPlacement = CaptureWindowPlacement;
             vm.RequestExit = Close;
             ApplySavedPlacementPreOpen(vm.SavedWindowPlacement);
@@ -321,5 +323,34 @@ public partial class MainWindow : Window
         });
 
         return files.Count > 0 ? files[0].TryGetLocalPath() : null;
+    }
+
+    private async Task<string?> PickProjectFolderAsync(string title)
+    {
+        IReadOnlyList<IStorageFolder> folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = false
+        });
+
+        return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+    }
+
+    private async Task<string?> SaveExportFileAsync(string title, string suggestedFileName, string defaultExtension)
+    {
+        string cleanExt = defaultExtension.StartsWith('.') ? defaultExtension : ".txt";
+        IStorageFile? file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = title,
+            SuggestedFileName = suggestedFileName,
+            DefaultExtension = cleanExt.TrimStart('.'),
+            FileTypeChoices =
+            [
+                new FilePickerFileType($"Файл ({cleanExt})") { Patterns = [$"*{cleanExt}"] },
+                FilePickerFileTypes.All
+            ]
+        });
+
+        return file?.TryGetLocalPath();
     }
 }

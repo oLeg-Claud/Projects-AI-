@@ -887,6 +887,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _isLoadingState = false;
         }
 
+        InitializeProjectAndDepthSubsystem();
         AppendEventLog("СИСТЕМА", $"Рабочее пространство инициализировано (пресет «{ActiveLayoutPresetDisplayName}»).");
 
         TryQueryNativeIsa();
@@ -1558,7 +1559,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             DcpThreshold = DcpThreshold,
             EnableStepTrack = EnableStepTrack,
             PlaybackSpeed = SelectedSpeed?.Multiplier ?? 1,
-            FirFilePath = string.Empty
+            FirFilePath = string.Empty,
+            RefHopNt = WellboreRefHopNt,
+            RefDipDeg = WellboreRefDipDeg,
+            RefDecDeg = WellboreRefDecDeg,
+            RefAzOpDeg = WellboreRefAzOpDeg
         };
     }
 
@@ -1620,6 +1625,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public void SaveWorkspaceStateOnClosing(WindowPlacementDto? windowPlacement = null)
     {
+        FlushActiveProjectDocuments();
         SaveWorkspaceState(windowPlacement);
         _suppressSaveDuringShutdown = true;
     }
@@ -1711,6 +1717,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
             string.IsNullOrWhiteSpace(category) ? "СИСТЕМА" : category,
             message);
+
+        MirrorEventToProjectMessages(entry.Category, entry.Message);
 
         _dispatchToUi(() =>
         {
@@ -1882,6 +1890,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 : null
         };
 
+        PopulateProjectAndDepthSettings(dto.Settings);
         WorkspaceStateStore.Save(dto, _stateFilePath);
     }
 
@@ -1993,6 +2002,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ToolfaceShowCrosshairs = s.ToolfaceShowCrosshairs;
         ToolfaceShowMetrics = s.ToolfaceShowMetrics;
         ToolfaceIgnoreLowRel = s.ToolfaceIgnoreLowRel;
+
+        ApplySavedProjectAndDepthSettings(s);
     }
 
     public bool IsSurveyTablePanelOpen
@@ -3468,6 +3479,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             UpdateFrameMinReliabilities(frame);
             NotifyTelemetryReliabilityFlags();
+            RecordFrameToProject(frame);
         });
     }
 
@@ -3756,5 +3768,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _supervisorCts.Dispose();
         _wakeupSignal.Dispose();
         DisposeEngine();
+        FlushActiveProjectDocuments();
+        DisposeProjectAndDepthSubsystem();
     }
 }

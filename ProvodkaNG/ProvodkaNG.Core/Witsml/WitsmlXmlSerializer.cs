@@ -1,0 +1,714 @@
+using System.Globalization;
+using System.Text;
+using System.Xml.Linq;
+
+namespace ProvodkaNG.Core.Witsml;
+
+/// <summary>
+/// Strict Energistics WITSML 1.4.1.1 XML serializer / deserializer for all project documents:
+/// well.xml, wellbore.xml, bharun.xml, trajectory_runXX.xml, trajectory_survey.xml,
+/// log_depth_runXX.xml, log_summary_depth.xml, log_time_runXX.xml, message_runXX.xml.
+/// Uses CultureInfo.InvariantCulture everywhere for decimal dot compliance.
+/// </summary>
+public static class WitsmlXmlSerializer
+{
+    public const string WitsmlVersion = "1.4.1.1";
+    public static readonly XNamespace Ns = "http://www.witsml.org/schemas/1series";
+
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    // -------------------------------------------------------------------------
+    // well.xml
+    // -------------------------------------------------------------------------
+    public static XDocument SerializeWell(WellPassport well)
+    {
+        var el = new XElement(Ns + "well",
+            new XAttribute("uid", well.UidWell),
+            new XElement(Ns + "name", well.Name),
+            new XElement(Ns + "field", well.Field),
+            new XElement(Ns + "operator", well.OperatorName),
+            new XElement(Ns + "country", well.Country),
+            new XElement(Ns + "region", well.Region),
+            new XElement(Ns + "wellheadElevation", new XAttribute("uom", "m"), Fmt(well.AltitudeM, 2)),
+            new XElement(Ns + "wellLocation",
+                new XAttribute("uid", "loc-1"),
+                new XElement(Ns + "latitude", new XAttribute("uom", "dega"), Fmt(well.LatitudeDeg, 6)),
+                new XElement(Ns + "longitude", new XAttribute("uom", "dega"), Fmt(well.LongitudeDeg, 6))),
+            new XElement(Ns + "commonData",
+                new XElement(Ns + "dTimCreation", Iso(well.CreatedUtc)),
+                new XElement(Ns + "dTimLastChange", Iso(well.LastModifiedUtc)),
+                Ext("pad", well.Pad)));
+
+        return Wrap("wells", el);
+    }
+
+    public static WellPassport DeserializeWell(XDocument doc)
+    {
+        var el = doc.Root?.Element(Ns + "well") ?? throw new InvalidDataException("Missing <well> element.");
+        var loc = el.Element(Ns + "wellLocation");
+        var cd = el.Element(Ns + "commonData");
+        return new WellPassport
+        {
+            UidWell = (string?)el.Attribute("uid") ?? string.Empty,
+            Name = Str(el, "name", "Скважина 1"),
+            Field = Str(el, "field", "Месторождение"),
+            OperatorName = Str(el, "operator"),
+            Country = Str(el, "country", "RU"),
+            Region = Str(el, "region"),
+            AltitudeM = Dbl(el, "wellheadElevation", 0.0),
+            LatitudeDeg = loc is not null ? Dbl(loc, "latitude", 0.0) : 0.0,
+            LongitudeDeg = loc is not null ? Dbl(loc, "longitude", 0.0) : 0.0,
+            Pad = ReadExt(cd, "pad", "Куст 1"),
+            CreatedUtc = ParseIso(cd?.Element(Ns + "dTimCreation")?.Value) ?? DateTimeOffset.UtcNow,
+            LastModifiedUtc = ParseIso(cd?.Element(Ns + "dTimLastChange")?.Value) ?? DateTimeOffset.UtcNow
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // wellbore.xml
+    // -------------------------------------------------------------------------
+    public static XDocument SerializeWellbore(WellborePassport wb, string wellName)
+    {
+        var el = new XElement(Ns + "wellbore",
+            new XAttribute("uidWell", wb.UidWell),
+            new XAttribute("uid", wb.UidWellbore),
+            new XElement(Ns + "nameWell", wellName),
+            new XElement(Ns + "name", wb.Name),
+            new XElement(Ns + "statusWellbore", wb.Status),
+            new XElement(Ns + "typeWellbore", wb.WellboreType),
+            new XElement(Ns + "mdKickoff", new XAttribute("uom", "m"), Fmt(wb.KickoffMdM, 2)),
+            new XElement(Ns + "mdPlanned", new XAttribute("uom", "m"), Fmt(wb.PlannedMdM, 2)),
+            new XElement(Ns + "commonData",
+                new XElement(Ns + "dTimLastChange", Iso(wb.LastModifiedUtc)),
+                Ext("refHopNt", Fmt(wb.RefHopNt, 2)),
+                Ext("refDipDeg", Fmt(wb.RefDipDeg, 3)),
+                Ext("refDecDeg", Fmt(wb.RefDecDeg, 3)),
+                Ext("meridianConvergenceDeg", Fmt(wb.MeridianConvergenceDeg, 3)),
+                Ext("refGravityG", Fmt(wb.RefGravityG, 4)),
+                Ext("refAzOpDeg", Fmt(wb.RefAzOpDeg, 2))));
+
+        return Wrap("wellbores", el);
+    }
+
+    public static WellborePassport DeserializeWellbore(XDocument doc)
+    {
+        var el = doc.Root?.Element(Ns + "wellbore") ?? throw new InvalidDataException("Missing <wellbore> element.");
+        var cd = el.Element(Ns + "commonData");
+        return new WellborePassport
+        {
+            UidWell = (string?)el.Attribute("uidWell") ?? string.Empty,
+            UidWellbore = (string?)el.Attribute("uid") ?? string.Empty,
+            Name = Str(el, "name", "Ствол 1"),
+            Status = Str(el, "statusWellbore", "active"),
+            WellboreType = Str(el, "typeWellbore", "initial"),
+            KickoffMdM = Dbl(el, "mdKickoff", 0.0),
+            PlannedMdM = Dbl(el, "mdPlanned", 3000.0),
+            RefHopNt = ParseDbl(ReadExt(cd, "refHopNt", "46500"), 46500.0),
+            RefDipDeg = ParseDbl(ReadExt(cd, "refDipDeg", "71"), 71.0),
+            RefDecDeg = ParseDbl(ReadExt(cd, "refDecDeg", "0"), 0.0),
+            MeridianConvergenceDeg = ParseDbl(ReadExt(cd, "meridianConvergenceDeg", "0"), 0.0),
+            RefGravityG = ParseDbl(ReadExt(cd, "refGravityG", "1"), 1.0),
+            RefAzOpDeg = ParseDbl(ReadExt(cd, "refAzOpDeg", "0"), 0.0),
+            LastModifiedUtc = ParseIso(cd?.Element(Ns + "dTimLastChange")?.Value) ?? DateTimeOffset.UtcNow
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // bharun.xml (BhaRun + Tubular sensor offsets)
+    // -------------------------------------------------------------------------
+    public static XDocument SerializeBhaRun(BhaRunPassport bha, string wellName, string wellboreName)
+    {
+        var bhaEl = new XElement(Ns + "bhaRun",
+            new XAttribute("uidWell", bha.UidWell),
+            new XAttribute("uidWellbore", bha.UidWellbore),
+            new XAttribute("uid", bha.UidBhaRun),
+            new XElement(Ns + "nameWell", wellName),
+            new XElement(Ns + "nameWellbore", wellboreName),
+            new XElement(Ns + "name", bha.Name),
+            new XElement(Ns + "tubular",
+                new XAttribute("uidRef", bha.UidTubular),
+                bha.BhaDescription),
+            new XElement(Ns + "dTimStart", Iso(bha.StartTimeUtc)),
+            bha.EndTimeUtc.HasValue ? new XElement(Ns + "dTimStop", Iso(bha.EndTimeUtc.Value)) : null,
+            new XElement(Ns + "reasonTrip", bha.ReasonTrip),
+            new XElement(Ns + "numBitRun", bha.RunNumber.ToString(Inv)),
+            new XElement(Ns + "customData",
+                new XElement(Ns + "bitDiameterMm", Fmt(bha.BitDiameterMm, 2)),
+                new XElement(Ns + "startMdM", Fmt(bha.StartMdM, 2)),
+                new XElement(Ns + "endMdM", Fmt(bha.EndMdM, 2)),
+                new XElement(Ns + "tubularSensorOffsets",
+                    new XElement(Ns + "sensor",
+                        new XAttribute("uid", "mkonec_zts"),
+                        new XElement(Ns + "typeMeasurement", "directional"),
+                        new XElement(Ns + "offsetBot", new XAttribute("uom", "m"), Fmt(bha.Offsets.MkonecZtsM, 3))),
+                    new XElement(Ns + "sensor",
+                        new XAttribute("uid", "mkonec_gkzts"),
+                        new XElement(Ns + "typeMeasurement", "gamma ray"),
+                        new XElement(Ns + "offsetBot", new XAttribute("uom", "m"), Fmt(bha.Offsets.MkonecGkZtsM, 3))),
+                    new XElement(Ns + "sensor",
+                        new XAttribute("uid", "mkonec_ndm"),
+                        new XElement(Ns + "typeMeasurement", "near-bit MWD"),
+                        new XElement(Ns + "offsetBot", new XAttribute("uom", "m"), Fmt(bha.Offsets.MkonecNdmM, 3))))));
+
+        return Wrap("bhaRuns", bhaEl);
+    }
+
+    public static BhaRunPassport DeserializeBhaRun(XDocument doc)
+    {
+        var el = doc.Root?.Element(Ns + "bhaRun") ?? throw new InvalidDataException("Missing <bhaRun> element.");
+        var tub = el.Element(Ns + "tubular");
+        var custom = el.Element(Ns + "customData");
+        var offsets = new SensorOffsets();
+
+        var sensorsEl = custom?.Element(Ns + "tubularSensorOffsets");
+        if (sensorsEl is not null)
+        {
+            foreach (var s in sensorsEl.Elements(Ns + "sensor"))
+            {
+                string uid = (string?)s.Attribute("uid") ?? string.Empty;
+                double val = Dbl(s, "offsetBot", 0.0);
+                switch (uid)
+                {
+                    case "mkonec_zts": offsets.MkonecZtsM = val; break;
+                    case "mkonec_gkzts": offsets.MkonecGkZtsM = val; break;
+                    case "mkonec_ndm": offsets.MkonecNdmM = val; break;
+                }
+            }
+        }
+
+        return new BhaRunPassport
+        {
+            UidWell = (string?)el.Attribute("uidWell") ?? string.Empty,
+            UidWellbore = (string?)el.Attribute("uidWellbore") ?? string.Empty,
+            UidBhaRun = (string?)el.Attribute("uid") ?? string.Empty,
+            UidTubular = (string?)tub?.Attribute("uidRef") ?? string.Empty,
+            RunNumber = Int(el, "numBitRun", 1),
+            Name = Str(el, "name", "Рейс 01"),
+            ReasonTrip = Str(el, "reasonTrip", "Бурение"),
+            BhaDescription = tub?.Value ?? "КНБК ЗТС + НДМ",
+            BitDiameterMm = custom is not null ? Dbl(custom, "bitDiameterMm", 215.9) : 215.9,
+            StartMdM = custom is not null ? Dbl(custom, "startMdM", 0.0) : 0.0,
+            EndMdM = custom is not null ? Dbl(custom, "endMdM", 0.0) : 0.0,
+            StartTimeUtc = ParseIso(el.Element(Ns + "dTimStart")?.Value) ?? DateTimeOffset.UtcNow,
+            EndTimeUtc = ParseIso(el.Element(Ns + "dTimStop")?.Value),
+            Offsets = offsets
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // trajectory_runXX.xml and trajectory_survey.xml
+    // -------------------------------------------------------------------------
+    public static XDocument SerializeTrajectory(
+        WellPassport well,
+        WellborePassport wellbore,
+        string uidTrajectory,
+        string trajectoryName,
+        IReadOnlyList<TrajectoryStationRecord> stations)
+    {
+        var computed = TrajectoryCalculator.ComputeMinimumCurvature(stations, wellbore.RefAzOpDeg);
+        var computedByUid = computed.ToDictionary(c => c.Station.Uid, StringComparer.Ordinal);
+
+        var ordered = stations.OrderBy(s => s.MdM).ThenBy(s => s.TimestampUtc).ToList();
+        double mdMin = ordered.Count > 0 ? ordered[0].MdM : 0.0;
+        double mdMax = ordered.Count > 0 ? ordered[^1].MdM : 0.0;
+
+        var trajEl = new XElement(Ns + "trajectory",
+            new XAttribute("uidWell", well.UidWell),
+            new XAttribute("uidWellbore", wellbore.UidWellbore),
+            new XAttribute("uid", uidTrajectory),
+            new XElement(Ns + "nameWell", well.Name),
+            new XElement(Ns + "nameWellbore", wellbore.Name),
+            new XElement(Ns + "name", trajectoryName),
+            new XElement(Ns + "mdMn", new XAttribute("uom", "m"), Fmt(mdMin, 2)),
+            new XElement(Ns + "mdMx", new XAttribute("uom", "m"), Fmt(mdMax, 2)),
+            new XElement(Ns + "magDeclUsed", new XAttribute("uom", "dega"), Fmt(wellbore.RefDecDeg, 3)),
+            new XElement(Ns + "gridCorUsed", new XAttribute("uom", "dega"), Fmt(wellbore.MeridianConvergenceDeg, 3)),
+            new XElement(Ns + "aziRef", "true north"));
+
+        foreach (var st in ordered)
+        {
+            computedByUid.TryGetValue(st.Uid, out var calc);
+            var stEl = new XElement(Ns + "trajectoryStation",
+                new XAttribute("uid", st.Uid),
+                new XElement(Ns + "dTimStn", Iso(st.TimestampUtc)),
+                new XElement(Ns + "typeTrajStation", "MWD"),
+                new XElement(Ns + "md", new XAttribute("uom", "m"), Fmt(st.MdM, 2)),
+                new XElement(Ns + "tvd", new XAttribute("uom", "m"), Fmt(calc?.TvdM ?? 0.0, 2)),
+                new XElement(Ns + "incl", new XAttribute("uom", "dega"), Fmt(st.InclinationDeg, 2)),
+                new XElement(Ns + "azi", new XAttribute("uom", "dega"), Fmt(st.AzimuthTrueDeg, 2)),
+                new XElement(Ns + "mtf", new XAttribute("uom", "dega"), Fmt(st.OtkStaticDeg, 2)),
+                new XElement(Ns + "dispNs", new XAttribute("uom", "m"), Fmt(calc?.NorthM ?? 0.0, 2)),
+                new XElement(Ns + "dispEw", new XAttribute("uom", "m"), Fmt(calc?.EastM ?? 0.0, 2)),
+                new XElement(Ns + "vertSect", new XAttribute("uom", "m"), Fmt(calc?.VerticalSectionM ?? 0.0, 2)),
+                new XElement(Ns + "dls", new XAttribute("uom", "dega/30m"), Fmt(calc?.DoglegDegPer30M ?? 0.0, 3)),
+                new XElement(Ns + "gravTotalUncert", new XAttribute("uom", "g"), Fmt(st.GTotal, 4)),
+                new XElement(Ns + "magTotalUncert", new XAttribute("uom", "nT"), Fmt(st.HTotal, 1)),
+                new XElement(Ns + "dipAngleUncert", new XAttribute("uom", "dega"), Fmt(st.DipCalcDeg, 2)),
+                new XElement(Ns + "rawData",
+                    new XElement(Ns + "gravAxialRaw", new XAttribute("uom", "g"), Fmt(st.Gz, 4)),
+                    new XElement(Ns + "gravTran1Raw", new XAttribute("uom", "g"), Fmt(st.Gx, 4)),
+                    new XElement(Ns + "gravTran2Raw", new XAttribute("uom", "g"), Fmt(st.Gy, 4)),
+                    new XElement(Ns + "magAxialRaw", new XAttribute("uom", "nT"), Fmt(st.Hz, 1)),
+                    new XElement(Ns + "magTran1Raw", new XAttribute("uom", "nT"), Fmt(st.Hx, 1)),
+                    new XElement(Ns + "magTran2Raw", new XAttribute("uom", "nT"), Fmt(st.Hy, 1))),
+                new XElement(Ns + "statusTrajStation", st.IsApproved ? "position" : "rejected"),
+                new XElement(Ns + "commonData",
+                    Ext("runNumber", st.RunNumber.ToString(Inv)),
+                    Ext("uidBhaRun", st.UidBhaRun),
+                    Ext("bitMdM", Fmt(st.BitMdM, 2)),
+                    Ext("aziMagDeg", Fmt(st.AzimuthMagDeg, 2)),
+                    Ext("aziRawDeg", Fmt(st.AzimuthRawDeg, 2)),
+                    Ext("zuNdmDeg", double.IsNaN(st.ZuNdmDeg) ? "" : Fmt(st.ZuNdmDeg, 2)),
+                    Ext("refHopNt", Fmt(st.RefHopNt, 1)),
+                    Ext("refGravityG", Fmt(st.RefGravityG, 4)),
+                    Ext("qualityPct", st.QualityPct.ToString(Inv)),
+                    Ext("crcValid", st.CrcValid.ToString(Inv)),
+                    Ext("approved", st.IsApproved ? "1" : "0"),
+                    Ext("comment", st.Comment)));
+
+            trajEl.Add(stEl);
+        }
+
+        return Wrap("trajectorys", trajEl);
+    }
+
+    public static List<TrajectoryStationRecord> DeserializeTrajectory(XDocument doc)
+    {
+        var traj = doc.Root?.Element(Ns + "trajectory");
+        var list = new List<TrajectoryStationRecord>();
+        if (traj is null) return list;
+
+        foreach (var st in traj.Elements(Ns + "trajectoryStation"))
+        {
+            var raw = st.Element(Ns + "rawData");
+            var cd = st.Element(Ns + "commonData");
+            string zuNdmStr = ReadExt(cd, "zuNdmDeg", "");
+            double zuNdm = string.IsNullOrWhiteSpace(zuNdmStr) ? double.NaN : ParseDbl(zuNdmStr, double.NaN);
+            string approvedExt = ReadExt(cd, "approved", "");
+            bool approved = !string.IsNullOrEmpty(approvedExt)
+                ? approvedExt == "1"
+                : !string.Equals(Str(st, "statusTrajStation", "position"), "rejected", StringComparison.OrdinalIgnoreCase);
+
+            list.Add(new TrajectoryStationRecord
+            {
+                Uid = (string?)st.Attribute("uid") ?? Guid.NewGuid().ToString("N")[..12],
+                TimestampUtc = ParseIso(st.Element(Ns + "dTimStn")?.Value) ?? DateTimeOffset.UtcNow,
+                MdM = Dbl(st, "md", 0.0),
+                InclinationDeg = Dbl(st, "incl", 0.0),
+                AzimuthTrueDeg = Dbl(st, "azi", 0.0),
+                OtkStaticDeg = Dbl(st, "mtf", 0.0),
+                GTotal = Dbl(st, "gravTotalUncert", 1.0),
+                HTotal = Dbl(st, "magTotalUncert", 0.0),
+                DipCalcDeg = Dbl(st, "dipAngleUncert", 0.0),
+                Gx = raw is not null ? Dbl(raw, "gravTran1Raw", 0.0) : 0.0,
+                Gy = raw is not null ? Dbl(raw, "gravTran2Raw", 0.0) : 0.0,
+                Gz = raw is not null ? Dbl(raw, "gravAxialRaw", 0.0) : 0.0,
+                Hx = raw is not null ? Dbl(raw, "magTran1Raw", 0.0) : 0.0,
+                Hy = raw is not null ? Dbl(raw, "magTran2Raw", 0.0) : 0.0,
+                Hz = raw is not null ? Dbl(raw, "magAxialRaw", 0.0) : 0.0,
+                RunNumber = ParseInt(ReadExt(cd, "runNumber", "1"), 1),
+                UidBhaRun = ReadExt(cd, "uidBhaRun"),
+                BitMdM = ParseDbl(ReadExt(cd, "bitMdM", Fmt(Dbl(st, "md", 0.0), 2)), Dbl(st, "md", 0.0)),
+                AzimuthMagDeg = ParseDbl(ReadExt(cd, "aziMagDeg", Fmt(Dbl(st, "azi", 0.0), 2)), Dbl(st, "azi", 0.0)),
+                AzimuthRawDeg = ParseDbl(ReadExt(cd, "aziRawDeg", Fmt(Dbl(st, "azi", 0.0), 2)), Dbl(st, "azi", 0.0)),
+                ZuNdmDeg = zuNdm,
+                RefHopNt = ParseDbl(ReadExt(cd, "refHopNt", "46500"), 46500.0),
+                RefGravityG = ParseDbl(ReadExt(cd, "refGravityG", "1"), 1.0),
+                QualityPct = ParseInt(ReadExt(cd, "qualityPct", "100"), 100),
+                CrcValid = ParseInt(ReadExt(cd, "crcValid", "1"), 1),
+                IsApproved = approved,
+                Comment = ReadExt(cd, "comment")
+            });
+        }
+
+        return list;
+    }
+
+    // -------------------------------------------------------------------------
+    // log_depth_runXX.xml and log_summary_depth.xml
+    // -------------------------------------------------------------------------
+    private static readonly (string Mnemonic, string Unit, string Desc)[] DepthCurves =
+    [
+        ("DEPTH", "m", "Measured depth (ZTS sensor)"),
+        ("BIT_MD", "m", "Bit measured depth"),
+        ("BH_MD", "m", "Bottom-hole measured depth"),
+        ("GK_MD", "m", "Gamma-ray sensor measured depth"),
+        ("NDM_MD", "m", "Near-bit module measured depth"),
+        ("ZENIT_ZTS", "dega", "Inclination ZTS"),
+        ("AZmag_ZTS", "dega", "Magnetic azimuth ZTS"),
+        ("AZist_ZTS", "dega", "True azimuth ZTS"),
+        ("OTK_ZTS", "dega", "Toolface ZTS"),
+        ("GK_ZTS", "uR/h", "Gamma ray ZTS"),
+        ("TEMP_ZTS", "degC", "Temperature ZTS"),
+        ("RPM_ZTS", "rpm", "RPM ZTS"),
+        ("VIBR_ZTS", "unitless", "Vibration ZTS"),
+        ("ZENIT_NDM", "dega", "Inclination NDM"),
+        ("GK_UP_NDM", "uR/h", "Upper gamma ray NDM"),
+        ("GK_DN_NDM", "uR/h", "Lower gamma ray NDM"),
+        ("WOB_NDM", "t", "Weight on bit NDM"),
+        ("TRQ_NDM", "kN.m", "Torque NDM"),
+        ("PRESS_NDM", "MPa", "Annular/internal pressure NDM"),
+        ("RUN_NO", "unitless", "BHA run number"),
+        ("TIME_UTC", "s", "Timestamp ISO-8601")
+    ];
+
+    public static XDocument SerializeDepthLog(
+        WellPassport well,
+        WellborePassport wellbore,
+        string uidLog,
+        string logName,
+        IReadOnlyList<DepthLogRecord> rows)
+    {
+        var ordered = rows.OrderBy(r => r.MdM).ThenBy(r => r.TimestampUtc).ToList();
+        double startIdx = ordered.Count > 0 ? ordered[0].MdM : 0.0;
+        double endIdx = ordered.Count > 0 ? ordered[^1].MdM : 0.0;
+
+        var logEl = new XElement(Ns + "log",
+            new XAttribute("uidWell", well.UidWell),
+            new XAttribute("uidWellbore", wellbore.UidWellbore),
+            new XAttribute("uid", uidLog),
+            new XElement(Ns + "nameWell", well.Name),
+            new XElement(Ns + "nameWellbore", wellbore.Name),
+            new XElement(Ns + "name", logName),
+            new XElement(Ns + "indexType", "measured depth"),
+            new XElement(Ns + "startIndex", new XAttribute("uom", "m"), Fmt(startIdx, 2)),
+            new XElement(Ns + "endIndex", new XAttribute("uom", "m"), Fmt(endIdx, 2)),
+            new XElement(Ns + "direction", "increasing"),
+            new XElement(Ns + "indexCurve", "DEPTH"),
+            new XElement(Ns + "nullValue", "-9999.000"));
+
+        foreach (var c in DepthCurves)
+        {
+            logEl.Add(new XElement(Ns + "logCurveInfo",
+                new XAttribute("uid", c.Mnemonic),
+                new XElement(Ns + "mnemonic", c.Mnemonic),
+                new XElement(Ns + "unit", c.Unit),
+                new XElement(Ns + "curveDescription", c.Desc),
+                new XElement(Ns + "typeLogData", c.Mnemonic == "TIME_UTC" ? "date time" : "double")));
+        }
+
+        var logDataEl = new XElement(Ns + "logData",
+            new XElement(Ns + "mnemonicList", string.Join(",", DepthCurves.Select(c => c.Mnemonic))),
+            new XElement(Ns + "unitList", string.Join(",", DepthCurves.Select(c => c.Unit))));
+
+        foreach (var r in ordered)
+        {
+            string line = string.Join(",",
+                FmtOpt(r.MdM, 2),
+                FmtOpt(r.BitMdM, 2),
+                FmtOpt(r.BottomHoleMdM, 2),
+                FmtOpt(r.GkZtsMdM, 2),
+                FmtOpt(r.NdmMdM, 2),
+                FmtOpt(r.ZuZtsDeg, 2),
+                FmtOpt(r.AzMagZtsDeg, 2),
+                FmtOpt(r.AzTrueZtsDeg, 2),
+                FmtOpt(r.OtkZtsDeg, 2),
+                FmtOpt(r.GkZts, 2),
+                FmtOpt(r.TempZtsC, 1),
+                FmtOpt(r.RpmZts, 0),
+                FmtOpt(r.VibrZts, 0),
+                FmtOpt(r.ZuNdmDeg, 2),
+                FmtOpt(r.GkUpNdm, 2),
+                FmtOpt(r.GkDnNdm, 2),
+                FmtOpt(r.WobNdm, 2),
+                FmtOpt(r.TorqueNdm, 2),
+                FmtOpt(r.PressNdm, 2),
+                r.RunNumber.ToString(Inv),
+                Iso(r.TimestampUtc));
+
+            logDataEl.Add(new XElement(Ns + "data", line));
+        }
+
+        logEl.Add(logDataEl);
+        return Wrap("logs", logEl);
+    }
+
+    public static List<DepthLogRecord> DeserializeDepthLog(XDocument doc)
+    {
+        var list = new List<DepthLogRecord>();
+        var dataEl = doc.Root?.Element(Ns + "log")?.Element(Ns + "logData");
+        if (dataEl is null) return list;
+
+        foreach (var rowEl in dataEl.Elements(Ns + "data"))
+        {
+            var p = rowEl.Value.Split(',');
+            if (p.Length < 10) continue;
+
+            list.Add(new DepthLogRecord
+            {
+                MdM = ParseDbl(p[0], 0.0),
+                BitMdM = ParseDbl(p[1], 0.0),
+                BottomHoleMdM = ParseDbl(p[2], 0.0),
+                GkZtsMdM = ParseDbl(p[3], 0.0),
+                NdmMdM = ParseDbl(p[4], 0.0),
+                ZuZtsDeg = ParseOptDbl(p[5]),
+                AzMagZtsDeg = ParseOptDbl(p[6]),
+                AzTrueZtsDeg = ParseOptDbl(p[7]),
+                OtkZtsDeg = ParseOptDbl(p[8]),
+                GkZts = ParseOptDbl(p[9]),
+                TempZtsC = p.Length > 10 ? ParseOptDbl(p[10]) : double.NaN,
+                RpmZts = p.Length > 11 ? ParseOptDbl(p[11]) : double.NaN,
+                VibrZts = p.Length > 12 ? ParseOptDbl(p[12]) : double.NaN,
+                ZuNdmDeg = p.Length > 13 ? ParseOptDbl(p[13]) : double.NaN,
+                GkUpNdm = p.Length > 14 ? ParseOptDbl(p[14]) : double.NaN,
+                GkDnNdm = p.Length > 15 ? ParseOptDbl(p[15]) : double.NaN,
+                WobNdm = p.Length > 16 ? ParseOptDbl(p[16]) : double.NaN,
+                TorqueNdm = p.Length > 17 ? ParseOptDbl(p[17]) : double.NaN,
+                PressNdm = p.Length > 18 ? ParseOptDbl(p[18]) : double.NaN,
+                RunNumber = p.Length > 19 ? ParseInt(p[19], 1) : 1,
+                TimestampUtc = p.Length > 20 ? (ParseIso(p[20]) ?? DateTimeOffset.UtcNow) : DateTimeOffset.UtcNow
+            });
+        }
+
+        return list;
+    }
+
+    // -------------------------------------------------------------------------
+    // log_time_runXX.xml
+    // -------------------------------------------------------------------------
+    private static readonly (string Mnemonic, string Unit)[] TimeCurves =
+    [
+        ("TIME", "s"),
+        ("FRAME", "unitless"),
+        ("STATIC", "unitless"),
+        ("BIT_MD", "m"),
+        ("BH_MD", "m"),
+        ("ZENIT_ZTS", "dega"),
+        ("AZist_ZTS", "dega"),
+        ("OTK_ZTS", "dega"),
+        ("GK_ZTS", "uR/h"),
+        ("TEMP_ZTS", "degC"),
+        ("VOLT_ZTS", "V"),
+        ("RPM_ZTS", "rpm"),
+        ("VIBR_ZTS", "unitless"),
+        ("BATT_PCT", "%"),
+        ("SYNC_PCT", "%"),
+        ("ZENIT_NDM", "dega"),
+        ("GK_UP_NDM", "uR/h"),
+        ("GK_DN_NDM", "uR/h")
+    ];
+
+    public static XDocument SerializeTimeLog(
+        WellPassport well,
+        WellborePassport wellbore,
+        string uidLog,
+        string logName,
+        IReadOnlyList<TimeLogRecord> rows)
+    {
+        var logEl = new XElement(Ns + "log",
+            new XAttribute("uidWell", well.UidWell),
+            new XAttribute("uidWellbore", wellbore.UidWellbore),
+            new XAttribute("uid", uidLog),
+            new XElement(Ns + "nameWell", well.Name),
+            new XElement(Ns + "nameWellbore", wellbore.Name),
+            new XElement(Ns + "name", logName),
+            new XElement(Ns + "indexType", "date time"),
+            rows.Count > 0 ? new XElement(Ns + "startDateTimeIndex", Iso(rows[0].TimestampUtc)) : null,
+            rows.Count > 0 ? new XElement(Ns + "endDateTimeIndex", Iso(rows[^1].TimestampUtc)) : null,
+            new XElement(Ns + "direction", "increasing"),
+            new XElement(Ns + "indexCurve", "TIME"),
+            new XElement(Ns + "nullValue", "-9999.000"));
+
+        foreach (var c in TimeCurves)
+        {
+            logEl.Add(new XElement(Ns + "logCurveInfo",
+                new XAttribute("uid", c.Mnemonic),
+                new XElement(Ns + "mnemonic", c.Mnemonic),
+                new XElement(Ns + "unit", c.Unit),
+                new XElement(Ns + "typeLogData", c.Mnemonic == "TIME" ? "date time" : "double")));
+        }
+
+        var logDataEl = new XElement(Ns + "logData",
+            new XElement(Ns + "mnemonicList", string.Join(",", TimeCurves.Select(c => c.Mnemonic))),
+            new XElement(Ns + "unitList", string.Join(",", TimeCurves.Select(c => c.Unit))));
+
+        foreach (var r in rows)
+        {
+            string line = string.Join(",",
+                Iso(r.TimestampUtc),
+                r.FrameNumber.ToString(Inv),
+                r.IsStaticMode ? "1" : "0",
+                FmtOpt(r.BitMdM, 2),
+                FmtOpt(r.BottomHoleMdM, 2),
+                FmtOpt(r.ZuZtsDeg, 2),
+                FmtOpt(r.AzTrueZtsDeg, 2),
+                FmtOpt(r.OtkDeg, 2),
+                FmtOpt(r.GkZts, 2),
+                FmtOpt(r.TempZtsC, 1),
+                FmtOpt(r.VoltZts, 2),
+                r.RpmZts.ToString(Inv),
+                r.VibrZts.ToString(Inv),
+                r.BatteryPct.ToString(Inv),
+                r.SyncCorrPct.ToString(Inv),
+                FmtOpt(r.ZuNdmDeg, 2),
+                FmtOpt(r.GkUpNdm, 2),
+                FmtOpt(r.GkDnNdm, 2));
+
+            logDataEl.Add(new XElement(Ns + "data", line));
+        }
+
+        logEl.Add(logDataEl);
+        return Wrap("logs", logEl);
+    }
+
+    public static List<TimeLogRecord> DeserializeTimeLog(XDocument doc)
+    {
+        var list = new List<TimeLogRecord>();
+        var dataEl = doc.Root?.Element(Ns + "log")?.Element(Ns + "logData");
+        if (dataEl is null) return list;
+
+        foreach (var rowEl in dataEl.Elements(Ns + "data"))
+        {
+            var p = rowEl.Value.Split(',');
+            if (p.Length < 15) continue;
+
+            list.Add(new TimeLogRecord
+            {
+                TimestampUtc = ParseIso(p[0]) ?? DateTimeOffset.UtcNow,
+                FrameNumber = ParseInt(p[1], 0),
+                IsStaticMode = p[2] == "1",
+                BitMdM = ParseDbl(p[3], 0.0),
+                BottomHoleMdM = ParseDbl(p[4], 0.0),
+                ZuZtsDeg = ParseDbl(p[5], 0.0),
+                AzTrueZtsDeg = ParseDbl(p[6], 0.0),
+                OtkDeg = ParseDbl(p[7], 0.0),
+                GkZts = ParseDbl(p[8], 0.0),
+                TempZtsC = ParseDbl(p[9], 0.0),
+                VoltZts = ParseDbl(p[10], 0.0),
+                RpmZts = ParseInt(p[11], 0),
+                VibrZts = ParseInt(p[12], 0),
+                BatteryPct = ParseInt(p[13], 0),
+                SyncCorrPct = ParseInt(p[14], 0),
+                ZuNdmDeg = p.Length > 15 ? ParseOptDbl(p[15]) : double.NaN,
+                GkUpNdm = p.Length > 16 ? ParseOptDbl(p[16]) : double.NaN,
+                GkDnNdm = p.Length > 17 ? ParseOptDbl(p[17]) : double.NaN
+            });
+        }
+
+        return list;
+    }
+
+    // -------------------------------------------------------------------------
+    // message_runXX.xml
+    // -------------------------------------------------------------------------
+    public static XDocument SerializeMessages(
+        WellPassport well,
+        WellborePassport wellbore,
+        IReadOnlyList<RunMessageRecord> messages)
+    {
+        var root = new XElement(Ns + "messages", new XAttribute("version", WitsmlVersion));
+        foreach (var m in messages)
+        {
+            root.Add(new XElement(Ns + "message",
+                new XAttribute("uidWell", well.UidWell),
+                new XAttribute("uidWellbore", wellbore.UidWellbore),
+                new XAttribute("uid", m.Uid),
+                new XElement(Ns + "nameWell", well.Name),
+                new XElement(Ns + "nameWellbore", wellbore.Name),
+                new XElement(Ns + "name", m.Category),
+                new XElement(Ns + "dTim", Iso(m.TimestampUtc)),
+                m.MdM.HasValue ? new XElement(Ns + "md", new XAttribute("uom", "m"), Fmt(m.MdM.Value, 2)) : null,
+                new XElement(Ns + "typeMessage", m.Severity),
+                new XElement(Ns + "messageText", m.MessageText)));
+        }
+        return new XDocument(new XDeclaration("1.0", "utf-8", "yes"), root);
+    }
+
+    public static List<RunMessageRecord> DeserializeMessages(XDocument doc)
+    {
+        var list = new List<RunMessageRecord>();
+        if (doc.Root is null) return list;
+
+        foreach (var m in doc.Root.Elements(Ns + "message"))
+        {
+            var mdEl = m.Element(Ns + "md");
+            list.Add(new RunMessageRecord
+            {
+                Uid = (string?)m.Attribute("uid") ?? Guid.NewGuid().ToString("N")[..12],
+                TimestampUtc = ParseIso(m.Element(Ns + "dTim")?.Value) ?? DateTimeOffset.UtcNow,
+                MdM = mdEl is not null ? ParseDbl(mdEl.Value, 0.0) : null,
+                Category = Str(m, "name", "ИНФО"),
+                Severity = Str(m, "typeMessage", "informational"),
+                MessageText = Str(m, "messageText")
+            });
+        }
+
+        return list;
+    }
+
+    public static string ToXmlString(XDocument doc)
+    {
+        var sb = new StringBuilder();
+        using var sw = new Utf8StringWriter(sb);
+        doc.Save(sw, SaveOptions.None);
+        return sb.ToString();
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+    private static XDocument Wrap(string pluralRoot, XElement child) =>
+        new(
+            new XDeclaration("1.0", "utf-8", "yes"),
+            new XElement(Ns + pluralRoot,
+                new XAttribute("version", WitsmlVersion),
+                child));
+
+    private static XElement Ext(string name, string value) =>
+        new(Ns + "extensionNameValue",
+            new XElement(Ns + "name", name),
+            new XElement(Ns + "value", value));
+
+    private static string ReadExt(XElement? commonData, string name, string fallback = "")
+    {
+        if (commonData is null) return fallback;
+        foreach (var e in commonData.Elements(Ns + "extensionNameValue"))
+        {
+            if (string.Equals(e.Element(Ns + "name")?.Value, name, StringComparison.Ordinal))
+                return e.Element(Ns + "value")?.Value ?? fallback;
+        }
+        return fallback;
+    }
+
+    private static string Str(XElement parent, string name, string fallback = "") =>
+        parent.Element(Ns + name)?.Value ?? fallback;
+
+    private static double Dbl(XElement parent, string name, double fallback) =>
+        ParseDbl(parent.Element(Ns + name)?.Value, fallback);
+
+    private static int Int(XElement parent, string name, int fallback) =>
+        ParseInt(parent.Element(Ns + name)?.Value, fallback);
+
+    private static double ParseDbl(string? text, double fallback) =>
+        double.TryParse(text, NumberStyles.Float, Inv, out double v) ? v : fallback;
+
+    private static double ParseOptDbl(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return double.NaN;
+        if (!double.TryParse(text, NumberStyles.Float, Inv, out double v)) return double.NaN;
+        return Math.Abs(v + 9999.0) < 1e-3 ? double.NaN : v;
+    }
+
+    private static int ParseInt(string? text, int fallback) =>
+        int.TryParse(text, NumberStyles.Integer, Inv, out int v) ? v : fallback;
+
+    private static DateTimeOffset? ParseIso(string? text) =>
+        !string.IsNullOrWhiteSpace(text) && DateTimeOffset.TryParse(text, Inv, DateTimeStyles.RoundtripKind, out var dto)
+            ? dto
+            : null;
+
+    private static string Iso(DateTimeOffset dto) =>
+        dto.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", Inv);
+
+    private static string Fmt(double value, int decimals) =>
+        (double.IsNaN(value) || double.IsInfinity(value) ? 0.0 : value).ToString($"F{decimals}", Inv);
+
+    private static string FmtOpt(double value, int decimals) =>
+        (double.IsNaN(value) || double.IsInfinity(value)) ? "" : value.ToString($"F{decimals}", Inv);
+
+    private sealed class Utf8StringWriter : StringWriter
+    {
+        public Utf8StringWriter(StringBuilder sb) : base(sb, Inv) { }
+        public override Encoding Encoding => Encoding.UTF8;
+    }
+}

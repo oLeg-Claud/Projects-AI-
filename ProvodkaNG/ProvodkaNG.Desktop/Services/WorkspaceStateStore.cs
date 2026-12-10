@@ -82,6 +82,16 @@ public sealed class AppSettingsDto
     public bool ToolfaceShowCrosshairs { get; set; } = true;
     public bool ToolfaceShowMetrics { get; set; } = true;
     public bool ToolfaceIgnoreLowRel { get; set; } = false;
+
+    // WITSML Project, Depth Dispatcher, and Outbox preferences
+    public string? LastProjectPath { get; set; }
+    public int ActiveRunNumber { get; set; } = 1;
+    public string? DepthSource { get; set; }
+    public double DepthStepDz { get; set; } = 1.0;
+    public string? DepthRemoteHost { get; set; }
+    public int DepthRemotePort { get; set; } = 5000;
+    public string? WitsmlServerUrl { get; set; }
+    public bool LogChartIsDepthMode { get; set; } = true;
 }
 
 public sealed class DockNodeDto
