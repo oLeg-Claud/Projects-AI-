@@ -129,9 +129,23 @@ public sealed class ProvodkaDockFactory : Factory
 
         if (layout is IRootDock rootLayout)
         {
+            // Migrate any legacy TopPinnedDockables into BottomPinnedDockables: only Left / Right / Bottom Auto-Hide strips exist.
+            if (rootLayout.TopPinnedDockables is { Count: > 0 } legacyTopPinned)
+            {
+                var mergedBottom = new List<IDockable>();
+                if (rootLayout.BottomPinnedDockables is not null)
+                    mergedBottom.AddRange(rootLayout.BottomPinnedDockables);
+                foreach (IDockable item in legacyTopPinned)
+                {
+                    if (!mergedBottom.Any(b => IsSameDockable(b, item)))
+                        mergedBottom.Add(item);
+                }
+                rootLayout.BottomPinnedDockables = CreateList<IDockable>(mergedBottom.ToArray());
+                rootLayout.TopPinnedDockables = CreateList<IDockable>();
+            }
+
             InitPinnedCollection(rootLayout, rootLayout.LeftPinnedDockables, Alignment.Left);
             InitPinnedCollection(rootLayout, rootLayout.RightPinnedDockables, Alignment.Right);
-            InitPinnedCollection(rootLayout, rootLayout.TopPinnedDockables, Alignment.Top);
             InitPinnedCollection(rootLayout, rootLayout.BottomPinnedDockables, Alignment.Bottom);
 
             if (rootLayout.Window is null)
@@ -1463,12 +1477,20 @@ public sealed class ProvodkaDockFactory : Factory
             }
 
             IRootDock root = WrapRoot(built);
+            if (topPinned.Count > 0)
+            {
+                // Migrate legacy TopPinnedIds into BottomPinnedDockables: top Auto-Hide strip is forbidden.
+                foreach (IDockable item in topPinned)
+                {
+                    if (!bottomPinned.Any(b => IsSameDockable(b, item)))
+                        bottomPinned.Add(item);
+                }
+            }
+
             if (leftPinned.Count > 0)
                 root.LeftPinnedDockables = CreateList<IDockable>(leftPinned.ToArray());
             if (rightPinned.Count > 0)
                 root.RightPinnedDockables = CreateList<IDockable>(rightPinned.ToArray());
-            if (topPinned.Count > 0)
-                root.TopPinnedDockables = CreateList<IDockable>(topPinned.ToArray());
             if (bottomPinned.Count > 0)
                 root.BottomPinnedDockables = CreateList<IDockable>(bottomPinned.ToArray());
 
@@ -1684,7 +1706,7 @@ public sealed class ProvodkaDockFactory : Factory
         if (_mainRootDock is null)
             return false;
 
-        Alignment edge = pinnedAnchor.Edge == Alignment.Unset ? Alignment.Left : pinnedAnchor.Edge;
+        Alignment edge = NormalizeAllowedPinEdge(pinnedAnchor.Edge, dockable);
 
         InitDockable(dockable, _mainRootDock);
         dockable.Owner = _mainRootDock;
@@ -2538,6 +2560,7 @@ public sealed class ProvodkaDockFactory : Factory
 
     private void InsertIntoPinnedCollection(IRootDock root, Alignment edge, IDockable dockable, int targetIndex)
     {
+        edge = NormalizeAllowedPinEdge(edge, dockable);
         IList<IDockable>? existing = GetPinnedCollection(root, edge);
         var items = new List<IDockable>((existing?.Count ?? 0) + 1);
         if (existing is not null)
@@ -2563,24 +2586,22 @@ public sealed class ProvodkaDockFactory : Factory
             Alignment.Right => root.RightPinnedDockables,
             Alignment.Top => root.TopPinnedDockables,
             Alignment.Bottom => root.BottomPinnedDockables,
-            _ => root.LeftPinnedDockables
+            _ => root.BottomPinnedDockables
         };
 
     private static void SetPinnedCollection(IRootDock root, Alignment edge, IList<IDockable> collection)
     {
         switch (edge)
         {
+            case Alignment.Left:
+                root.LeftPinnedDockables = collection;
+                break;
             case Alignment.Right:
                 root.RightPinnedDockables = collection;
                 break;
-            case Alignment.Top:
-                root.TopPinnedDockables = collection;
-                break;
-            case Alignment.Bottom:
-                root.BottomPinnedDockables = collection;
-                break;
             default:
-                root.LeftPinnedDockables = collection;
+                // Alignment.Bottom (and any legacy Top/Unset) always maps to BottomPinnedDockables.
+                root.BottomPinnedDockables = collection;
                 break;
         }
     }
@@ -2628,10 +2649,11 @@ public sealed class ProvodkaDockFactory : Factory
     }
 
     /// <summary>
-    /// Strict geometric Auto-Hide zone resolver:
-    /// Always determines the pin edge (Left / Right / Bottom / Top) FIRST from the panel's live branch
-    /// position relative to the central DocumentDock (CenterDocumentDock / CenterDock), overriding any
-    /// stale ToolDock.Alignment left over after dragging a panel between zones.
+    /// Strict geometric Auto-Hide zone resolver (ONLY Left / Right / Bottom — Top is strictly forbidden):
+    /// Determines the pin edge FIRST from the panel's live column position relative to the central
+    /// DocumentDock (CenterDocumentDock / CenterDock) inside the outermost Horizontal workspace split,
+    /// overriding any stale ToolDock.Alignment left over after dragging or splitting panels.
+    /// Any panel inside the central column (below, above, or split beside CenterDocumentDock) ALWAYS pins to Bottom.
     /// </summary>
     private Alignment ResolvePinEdgeForDock(IToolDock? sourceToolDock, IDockable dockable)
     {
@@ -2639,132 +2661,116 @@ public sealed class ProvodkaDockFactory : Factory
         {
             Alignment zoneEdge = ResolveZonePinEdge(_mainRootDock, sourceToolDock);
             if (zoneEdge != Alignment.Unset)
-                return zoneEdge;
+                return NormalizeAllowedPinEdge(zoneEdge, dockable);
         }
 
         if (sourceToolDock is not null && sourceToolDock.Alignment != Alignment.Unset)
-            return sourceToolDock.Alignment;
+            return NormalizeAllowedPinEdge(sourceToolDock.Alignment, dockable);
 
-        return dockable.Id switch
+        return DefaultPinEdgeForPanel(dockable);
+    }
+
+    private static Alignment NormalizeAllowedPinEdge(Alignment edge, IDockable? dockable)
+        => edge switch
+        {
+            Alignment.Left => Alignment.Left,
+            Alignment.Right => Alignment.Right,
+            Alignment.Bottom => Alignment.Bottom,
+            Alignment.Top => Alignment.Bottom,
+            _ => DefaultPinEdgeForPanel(dockable)
+        };
+
+    private static Alignment DefaultPinEdgeForPanel(IDockable? dockable)
+        => dockable?.Id switch
         {
             "UsoControlTool" => Alignment.Left,
             "ToolfaceTool" or "InclinometryTool" => Alignment.Right,
             "OscilloscopeDoc" or "SpectrumDoc" or "SyncCorrelationDoc" or "CorrelationDoc" or "VectorsTool" => Alignment.Bottom,
-            _ => Alignment.Left
+            _ => Alignment.Bottom
         };
-    }
 
     private static Alignment ResolveZonePinEdge(IRootDock root, IDock targetDock)
     {
-        IProportionalDock? mainSplit = root.VisibleDockables?.OfType<IProportionalDock>().FirstOrDefault();
-        if (mainSplit is null)
-            return Alignment.Unset;
+        IDock? centerAnchor = FindInTree<IDocumentDock>(root, null, "CenterDocumentDock");
+        centerAnchor ??= FindFirstInTree<IDocumentDock>(root);
+        centerAnchor ??= FindInTree<IProportionalDock>(root, null, "CenterDock");
 
-        IDocumentDock? centerDocDock = FindInTree<IDocumentDock>(mainSplit, null, "CenterDocumentDock")
-            ?? FindFirstInTree<IDocumentDock>(mainSplit);
-
-        List<IDock> topChildren = GetNonSplitterChildren(mainSplit);
-        int centerBranchIdx = -1;
-        int targetBranchIdx = -1;
-
-        for (int i = 0; i < topChildren.Count; i++)
+        if (centerAnchor is not null)
         {
-            if (centerBranchIdx < 0)
+            IProportionalDock? horizontalSplit = FindOutermostHorizontalSplitContaining(root, centerAnchor);
+            if (horizontalSplit is not null)
             {
-                if ((centerDocDock is not null && ContainsReference(topChildren[i], centerDocDock)) ||
-                    (centerDocDock is null && string.Equals(topChildren[i].Id, "CenterDock", StringComparison.Ordinal)))
+                List<IDock> columns = GetNonSplitterChildren(horizontalSplit);
+                int centerColIdx = -1;
+                int targetColIdx = -1;
+
+                for (int i = 0; i < columns.Count; i++)
                 {
-                    centerBranchIdx = i;
+                    if (centerColIdx < 0 && ContainsReference(columns[i], centerAnchor))
+                        centerColIdx = i;
+                    if (targetColIdx < 0 && ContainsReference(columns[i], targetDock))
+                        targetColIdx = i;
+                }
+
+                if (centerColIdx >= 0)
+                {
+                    if (targetColIdx < 0)
+                    {
+                        // targetDock is outside the horizontal column split (e.g. full-width panel above/below MainSplitDock).
+                        // Top Auto-Hide strip is forbidden -> strictly Bottom.
+                        return Alignment.Bottom;
+                    }
+
+                    // Strictly left of the central workspace column -> Left Auto-Hide strip
+                    if (targetColIdx < centerColIdx)
+                        return Alignment.Left;
+
+                    // Strictly right of the central workspace column -> Right Auto-Hide strip
+                    if (targetColIdx > centerColIdx)
+                        return Alignment.Right;
+
+                    // Same column as CenterDocumentDock (below, above, or split horizontally inside CenterDock) -> strictly Bottom!
+                    return Alignment.Bottom;
                 }
             }
 
-            if (targetBranchIdx < 0 && ContainsReference(topChildren[i], targetDock))
-            {
-                targetBranchIdx = i;
-            }
-        }
-
-        if (mainSplit.Orientation == Orientation.Horizontal && centerBranchIdx >= 0 && targetBranchIdx >= 0)
-        {
-            // Left of central DocumentDock -> strictly Left Auto-Hide strip
-            if (targetBranchIdx < centerBranchIdx)
-                return Alignment.Left;
-
-            // Right of central DocumentDock (top, middle, or bottom of right column) -> strictly Right Auto-Hide strip
-            if (targetBranchIdx > centerBranchIdx)
-                return Alignment.Right;
-
-            // Inside the same column as CenterDocumentDock -> resolve relative to CenterDocumentDock via lowest common split
-            if (centerDocDock is not null)
-            {
-                Alignment relativeToDoc = ResolveRelativeToAnchorInSubtree(topChildren[centerBranchIdx], centerDocDock, targetDock);
-                if (relativeToDoc != Alignment.Unset)
-                    return relativeToDoc;
-            }
-        }
-
-        // Fallback when no CenterDocumentDock/CenterDock anchor is present (e.g. heavily customized or legacy layout)
-        if (topChildren.Count >= 2)
-        {
-            if (mainSplit.Orientation == Orientation.Horizontal)
-            {
-                if (ContainsReference(topChildren[0], targetDock))
-                    return Alignment.Left;
-                if (ContainsReference(topChildren[^1], targetDock))
-                    return Alignment.Right;
-            }
-            else
-            {
-                if (ContainsReference(topChildren[0], targetDock))
-                    return Alignment.Top;
-                if (ContainsReference(topChildren[^1], targetDock))
-                    return Alignment.Bottom;
-            }
+            // No horizontal split around centerAnchor (single-column workspace) -> strictly Bottom (never Top/Left).
+            return Alignment.Bottom;
         }
 
         return Alignment.Unset;
     }
 
-    private static Alignment ResolveRelativeToAnchorInSubtree(IDock subtree, IDock anchor, IDock target)
+    private static IProportionalDock? FindOutermostHorizontalSplitContaining(IDockable? node, IDock anchor)
     {
-        if (subtree is not IProportionalDock prop)
-            return Alignment.Unset;
+        if (node is null || !ContainsReference(node, anchor))
+            return null;
 
-        List<IDock> children = GetNonSplitterChildren(prop);
-        int anchorIdx = -1;
-        int targetIdx = -1;
+        if (node is IProportionalDock prop && prop.Orientation == Orientation.Horizontal)
+            return prop;
 
-        for (int i = 0; i < children.Count; i++)
+        if (node is IDock dock && dock.VisibleDockables is not null)
         {
-            if (anchorIdx < 0 && ContainsReference(children[i], anchor))
-                anchorIdx = i;
-            if (targetIdx < 0 && ContainsReference(children[i], target))
-                targetIdx = i;
+            foreach (IDockable child in dock.VisibleDockables)
+            {
+                if (child is IProportionalDockSplitter)
+                    continue;
+                IProportionalDock? hit = FindOutermostHorizontalSplitContaining(child, anchor);
+                if (hit is not null)
+                    return hit;
+            }
         }
 
-        if (anchorIdx < 0 || targetIdx < 0)
-            return Alignment.Unset;
-
-        if (anchorIdx == targetIdx)
-        {
-            return ResolveRelativeToAnchorInSubtree(children[anchorIdx], anchor, target);
-        }
-
-        if (prop.Orientation == Orientation.Vertical)
-        {
-            return targetIdx > anchorIdx ? Alignment.Bottom : Alignment.Top;
-        }
-
-        return targetIdx < anchorIdx ? Alignment.Left : Alignment.Right;
+        return null;
     }
 
     private Alignment ResolvePinnedEdgeFallback(IDockable dockable)
     {
         if (dockable.OriginalOwner is IToolDock originalToolDock && originalToolDock.Alignment != Alignment.Unset)
-            return originalToolDock.Alignment;
+            return NormalizeAllowedPinEdge(originalToolDock.Alignment, dockable);
 
         if (dockable.Owner is IToolDock ownerToolDock && ownerToolDock.Alignment != Alignment.Unset)
-            return ownerToolDock.Alignment;
+            return NormalizeAllowedPinEdge(ownerToolDock.Alignment, dockable);
 
         return ResolvePinEdgeForDock(null, dockable);
     }
@@ -3956,11 +3962,17 @@ public sealed class ProvodkaDockFactory : Factory
 
         if (_mainRootDock is not null)
         {
-            IDock? fromMain = (IDock?)FindContainingToolDock(_mainRootDock, dockable)
-                ?? FindContainingDocumentDock(_mainRootDock, dockable)
-                ?? (dockable is IDock childDock ? FindParentProportionalDock(_mainRootDock, childDock) : null);
-            if (fromMain is not null)
-                return fromMain;
+            if (FindContainingToolDock(_mainRootDock, dockable) is IDock toolOwner)
+                return toolOwner;
+
+            if (FindContainingDocumentDock(_mainRootDock, dockable) is IDock docOwner)
+                return docOwner;
+
+            if (dockable is IDock childDock &&
+                FindParentProportionalDock(_mainRootDock, childDock) is IDock propOwner)
+            {
+                return propOwner;
+            }
         }
 
         return dockable.Owner as IDock;

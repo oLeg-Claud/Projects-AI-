@@ -2842,6 +2842,85 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public void CenterPanels_AlwaysPinToBottom_NeverTopOrLeft_AndMigrateLegacyTopPinned()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new FakeDspEngine(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            uiDispatcher: a => a(),
+            autoStart: false,
+            stateFilePath: null);
+
+        var factory = new ProvodkaDockFactory(vm);
+        IRootDock root = factory.CreateLayout();
+        factory.InitLayout(root);
+
+        var mainSplit = Assert.IsAssignableFrom<IProportionalDock>(root.VisibleDockables![0]);
+        var centerDock = mainSplit.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "CenterDock");
+        var docDock = centerDock.VisibleDockables!.OfType<IDocumentDock>().Single(d => d.Id == "CenterDocumentDock");
+        var bottomZone = centerDock.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "BottomZoneSplit");
+        var oscDock = bottomZone.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "OscilloscopeDock");
+        var analyticsSplit = bottomZone.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
+        var specDock = analyticsSplit.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "SpectrumDock");
+
+        // 1. Even if a user dragged OscilloscopeDock ABOVE CenterDocumentDock with stale Alignment.Top
+        //    AND hid LeftToolDock (making CenterDock index 0 of MainSplitDock), pinning it MUST go to Bottom (NEVER Top/Left)!
+        Assert.True(factory.SetPanelOpen("UsoControlTool", false));
+        bottomZone.VisibleDockables!.Remove(oscDock);
+        oscDock.Alignment = Alignment.Top;
+        oscDock.Owner = centerDock;
+        centerDock.VisibleDockables!.Insert(0, new Dock.Model.Mvvm.Controls.ProportionalDockSplitter());
+        centerDock.VisibleDockables!.Insert(0, oscDock);
+
+        IDockable oscDoc = Assert.Single(oscDock.VisibleDockables!);
+        factory.PinDockable(oscDoc);
+        Assert.Contains(oscDoc, root.BottomPinnedDockables!);
+        Assert.True(root.TopPinnedDockables is null || root.TopPinnedDockables.Count == 0);
+        Assert.True(root.LeftPinnedDockables is null || root.LeftPinnedDockables.Count == 0);
+
+        // 2. Even if SpectrumDock is split horizontally to the LEFT of CenterDocumentDock inside CenterDock
+        //    with stale Alignment.Left, pinning it MUST go to Bottom (NEVER Left/Top)!
+        analyticsSplit.VisibleDockables!.Remove(specDock);
+        specDock.Alignment = Alignment.Left;
+        var innerHoriz = new Dock.Model.Mvvm.Controls.ProportionalDock
+        {
+            Id = "InnerCenterHoriz",
+            Orientation = Orientation.Horizontal,
+            Proportion = 0.50,
+            IsCollapsable = true,
+            VisibleDockables = factory.CreateList<IDockable>(
+                specDock,
+                new Dock.Model.Mvvm.Controls.ProportionalDockSplitter(),
+                docDock),
+            Owner = centerDock,
+            Factory = factory
+        };
+        specDock.Owner = innerHoriz;
+        docDock.Owner = innerHoriz;
+        int docIdx = centerDock.VisibleDockables!.IndexOf(docDock);
+        centerDock.VisibleDockables![docIdx] = innerHoriz;
+
+        IDockable specDoc = Assert.Single(specDock.VisibleDockables!);
+        factory.PinDockable(specDoc);
+        Assert.Contains(specDoc, root.BottomPinnedDockables!);
+        Assert.True(root.TopPinnedDockables is null || root.TopPinnedDockables.Count == 0);
+        Assert.True(root.LeftPinnedDockables is null || root.LeftPinnedDockables.Count == 0);
+
+        // 3. Legacy JSON containing TopPinnedIds must migrate cleanly into BottomPinnedDockables on RestoreLayout
+        DockNodeDto? snapshot = factory.CaptureLayout(root);
+        Assert.NotNull(snapshot);
+        snapshot!.TopPinnedIds = ["OscilloscopeDoc"];
+        snapshot.BottomPinnedIds = snapshot.BottomPinnedIds?.Where(id => id != "OscilloscopeDoc").ToList();
+
+        var factory2 = new ProvodkaDockFactory(vm);
+        IRootDock? root2 = factory2.RestoreLayout(snapshot);
+        Assert.NotNull(root2);
+        factory2.InitLayout(root2!);
+        Assert.Contains(root2!.BottomPinnedDockables!, d => d.Id == "OscilloscopeDoc");
+        Assert.True(root2.TopPinnedDockables is null || root2.TopPinnedDockables.Count == 0);
+    }
+
+    [Fact]
     public void LayoutPresets_SwitchPersistCustomizationsPerPreset_AndResetCleanly()
     {
         string statePath = Path.Combine(Path.GetTempPath(), $"provodka_presets_test_{Guid.NewGuid():N}.json");
