@@ -824,7 +824,7 @@
                   <Button Content="Создать заезд..." Command="{Binding Main.CreateProjectCommand}" Padding="9,4" FontSize="11.5" />
                   <Button Content="Открыть..." Command="{Binding Main.OpenProjectCommand}" Padding="9,4" FontSize="11.5" />
                   <Button Content="+ Новый рейс" Command="{Binding Main.CreateNewRunCommand}" IsEnabled="{Binding Main.HasActiveProject}" Padding="9,4" FontSize="11.5" />
-                  <Button Content="Сохранить XML" Command="{Binding Main.SaveProjectDocumentsCommand}" IsEnabled="{Binding Main.HasActiveProject}" FontWeight="SemiBold" Padding="9,4" FontSize="11.5" />
+                  <Button Content="Сохранить XML" Command="{Binding Main.SaveProjectDocumentsCommand}" IsEnabled="{Binding Main.CanSaveProjectDocuments}" FontWeight="SemiBold" Padding="9,4" FontSize="11.5" />
                 </StackPanel>
               </Grid>
 

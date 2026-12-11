@@ -73,7 +73,7 @@
                       IsEnabled="{Binding HasActiveProject}" />
             <MenuItem Header="Сохранить документы WITSML"
                       Command="{Binding SaveProjectDocumentsCommand}"
-                      IsEnabled="{Binding HasActiveProject}" />
+                      IsEnabled="{Binding CanSaveProjectDocuments}" />
             <MenuItem Header="Зафиксировать замер статики"
                       Command="{Binding CaptureStaticSurveyCommand}"
                       IsEnabled="{Binding HasActiveProject}" />

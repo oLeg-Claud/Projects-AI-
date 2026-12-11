@@ -100,8 +100,20 @@ public sealed partial class MainWindowViewModel
     public ObservableCollection<SurveyStationRowViewModel> SurveyStations { get; } = new();
 
     // ==================== PROJECT & PASSPORT STATE ====================
-    [ObservableProperty] private bool _hasActiveProject;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSaveProjectDocuments))]
+    [NotifyCanExecuteChangedFor(nameof(SaveProjectDocumentsCommand))]
+    private bool _hasActiveProject;
+
     [ObservableProperty] private bool _hasActiveRun;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSaveProjectDocuments))]
+    [NotifyCanExecuteChangedFor(nameof(SaveProjectDocumentsCommand))]
+    private bool _hasUnsavedProjectChanges;
+
+    public bool CanSaveProjectDocuments => HasActiveProject && HasUnsavedProjectChanges;
+
     [ObservableProperty] private string _projectRootPath = string.Empty;
     [ObservableProperty] private string _projectHeaderBadge = "Заезд не открыт";
     [ObservableProperty] private string _activeRunBadge = "Рейсов нет";
@@ -201,6 +213,7 @@ public sealed partial class MainWindowViewModel
 
         HasActiveProject = false;
         HasActiveRun = false;
+        HasUnsavedProjectChanges = false;
         ProjectRootPath = string.Empty;
         SelectedRunNumber = 0;
         ProjectHeaderBadge = "Заезд не открыт";
@@ -323,6 +336,64 @@ public sealed partial class MainWindowViewModel
     partial void OnShowAllRunsInSurveyTableChanged(bool value)
     {
         RefreshSurveyTableView();
+    }
+
+    partial void OnWellFieldNameChanged(string value) => UpdateUnsavedProjectChangesState();
+    partial void OnWellPadNameChanged(string value) => UpdateUnsavedProjectChangesState();
+    partial void OnWellNameChanged(string value) => UpdateUnsavedProjectChangesState();
+    partial void OnWellboreNameChanged(string value) => UpdateUnsavedProjectChangesState();
+    partial void OnWellOperatorNameChanged(string value) => UpdateUnsavedProjectChangesState();
+    partial void OnWellboreRefHopNtChanged(double value) => UpdateUnsavedProjectChangesState();
+    partial void OnWellboreRefDipDegChanged(double value) => UpdateUnsavedProjectChangesState();
+    partial void OnWellboreRefDecDegChanged(double value) => UpdateUnsavedProjectChangesState();
+    partial void OnWellboreMeridianConvDegChanged(double value) => UpdateUnsavedProjectChangesState();
+    partial void OnWellboreRefAzOpDegChanged(double value) => UpdateUnsavedProjectChangesState();
+    partial void OnWellborePlannedMdMChanged(double value) => UpdateUnsavedProjectChangesState();
+    partial void OnBhaDescriptionChanged(string value) => UpdateUnsavedProjectChangesState();
+    partial void OnBhaBitDiameterMmChanged(double value) => UpdateUnsavedProjectChangesState();
+    partial void OnOffsetMkonecZtsMChanged(double value) => UpdateUnsavedProjectChangesState();
+    partial void OnOffsetMkonecGkZtsMChanged(double value) => UpdateUnsavedProjectChangesState();
+    partial void OnOffsetMkonecNdmMChanged(double value) => UpdateUnsavedProjectChangesState();
+
+    private void UpdateUnsavedProjectChangesState()
+    {
+        if (_activeProject is null)
+        {
+            HasUnsavedProjectChanges = false;
+            return;
+        }
+
+        static bool StrDiff(string? a, string? b) =>
+            !string.Equals(a ?? string.Empty, b ?? string.Empty, StringComparison.Ordinal);
+
+        static bool DblDiff(double a, double b) =>
+            Math.Abs(a - b) > 1e-6;
+
+        bool dirty =
+            StrDiff(WellFieldName, _activeProject.Well.Field) ||
+            StrDiff(WellPadName, _activeProject.Well.Pad) ||
+            StrDiff(WellName, _activeProject.Well.Name) ||
+            StrDiff(WellOperatorName, _activeProject.Well.OperatorName) ||
+            StrDiff(WellboreName, _activeProject.Wellbore.Name) ||
+            DblDiff(WellboreRefHopNt, _activeProject.Wellbore.RefHopNt) ||
+            DblDiff(WellboreRefDipDeg, _activeProject.Wellbore.RefDipDeg) ||
+            DblDiff(WellboreRefDecDeg, _activeProject.Wellbore.RefDecDeg) ||
+            DblDiff(WellboreMeridianConvDeg, _activeProject.Wellbore.MeridianConvergenceDeg) ||
+            DblDiff(WellboreRefAzOpDeg, _activeProject.Wellbore.RefAzOpDeg) ||
+            DblDiff(WellborePlannedMdM, _activeProject.Wellbore.PlannedMdM);
+
+        var run = _activeProject.GetActiveRun();
+        if (!dirty && run is not null)
+        {
+            dirty =
+                StrDiff(BhaDescription, run.BhaRun.BhaDescription) ||
+                DblDiff(BhaBitDiameterMm, run.BhaRun.BitDiameterMm) ||
+                DblDiff(OffsetMkonecZtsM, run.BhaRun.Offsets.MkonecZtsM) ||
+                DblDiff(OffsetMkonecGkZtsM, run.BhaRun.Offsets.MkonecGkZtsM) ||
+                DblDiff(OffsetMkonecNdmM, run.BhaRun.Offsets.MkonecNdmM);
+        }
+
+        HasUnsavedProjectChanges = dirty;
     }
 
     private async Task SwitchDepthSourceInternalAsync(DepthSourceKind kind, bool autoConnectTcp)
@@ -477,6 +548,7 @@ public sealed partial class MainWindowViewModel
             ProjectRuns.Add(r);
 
         SelectRunInternal(ws.ActiveRunNumber);
+        UpdateUnsavedProjectChangesState();
         RefreshProjectViews();
         ApplyLiveConfigIfRunning();
     }
@@ -496,6 +568,7 @@ public sealed partial class MainWindowViewModel
             ActiveRunBadge = "Рейсов нет";
             _depthDispatcher.UpdateOffsets(BuildCurrentOffsets());
             _depthDispatcher.ResetDrillingTracker(null);
+            UpdateUnsavedProjectChangesState();
             return;
         }
 
@@ -516,6 +589,8 @@ public sealed partial class MainWindowViewModel
 
         if (_depthDispatcher.ActiveSourceKind == DepthSourceKind.Manual && lastBit > 0 && BitMdM <= 0)
             _depthDispatcher.ManualProvider.SetDepth(lastBit, lastBit);
+
+        UpdateUnsavedProjectChangesState();
     }
 
     [RelayCommand]
@@ -669,7 +744,7 @@ public sealed partial class MainWindowViewModel
         SaveSettingsIfReady();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanSaveProjectDocuments))]
     private void SaveProjectDocuments()
     {
         if (_activeProject is null)
@@ -705,6 +780,7 @@ public sealed partial class MainWindowViewModel
 
         _projectStore.RebuildAndSaveSummaries(_activeProject);
         ProjectHeaderBadge = $"{_activeProject.Well.Field} / {_activeProject.Well.Name} ({_activeProject.Wellbore.Name})";
+        UpdateUnsavedProjectChangesState();
         RefreshProjectViews();
         ApplyLiveConfigIfRunning();
         AppendEventLog("WITSML", run is not null

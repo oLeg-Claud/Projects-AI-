@@ -248,6 +248,24 @@ public sealed class WitsmlDepthExportTests : IDisposable
 
         var run1 = vm.CreateRunFromDialogResult(runResult!);
         Assert.True(vm.HasActiveRun);
+        Assert.False(vm.CanSaveProjectDocuments);
+        Assert.False(vm.SaveProjectDocumentsCommand.CanExecute(null));
+
+        // Editing a passport/BHA field activates "Сохранить XML"; reverting disables it again
+        vm.WellOperatorName = "Газпромнефть";
+        Assert.True(vm.CanSaveProjectDocuments);
+        Assert.True(vm.SaveProjectDocumentsCommand.CanExecute(null));
+        vm.WellOperatorName = string.Empty;
+        Assert.False(vm.CanSaveProjectDocuments);
+
+        vm.OffsetMkonecZtsM = 12.25;
+        Assert.True(vm.CanSaveProjectDocuments);
+        vm.SaveProjectDocumentsCommand.Execute(null);
+        Assert.False(vm.CanSaveProjectDocuments);
+        vm.OffsetMkonecZtsM = 11.8;
+        vm.SaveProjectDocumentsCommand.Execute(null);
+        Assert.False(vm.CanSaveProjectDocuments);
+
         Assert.Equal(1, run1.BhaRun.RunNumber);
         Assert.Equal("Смена долота", run1.BhaRun.ReasonTrip);
         Assert.Equal(155.6, run1.BhaRun.BitDiameterMm, 2);
