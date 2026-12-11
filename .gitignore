@@ -5,6 +5,7 @@
 # Root AI Studio / web scaffold files & directories
 .aistudio/
 .vscode/
+Pro/
 node_modules/
 bun.lock
 index.html
