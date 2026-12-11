@@ -73,13 +73,16 @@ public sealed class WitsmlProjectStore
             RootDirectory = rootDir,
             Well = well,
             Wellbore = wellbore,
-            ActiveRunNumber = 1
+            ActiveRunNumber = 0
         };
 
         SavePassports(workspace);
 
-        var run = CreateNextRun(workspace, initialRun);
-        workspace.ActiveRunNumber = run.BhaRun.RunNumber;
+        if (initialRun is not null)
+        {
+            var run = CreateNextRun(workspace, initialRun);
+            workspace.ActiveRunNumber = run.BhaRun.RunNumber;
+        }
 
         RebuildAndSaveSummaries(workspace);
         SaveOutbox(workspace);
@@ -141,10 +144,9 @@ public sealed class WitsmlProjectStore
 
         workspace.Runs.Sort((a, b) => a.BhaRun.RunNumber.CompareTo(b.BhaRun.RunNumber));
 
-        if (workspace.Runs.Count == 0)
-            CreateNextRun(workspace);
-
-        workspace.ActiveRunNumber = workspace.Runs[^1].BhaRun.RunNumber;
+        workspace.ActiveRunNumber = workspace.Runs.Count > 0
+            ? workspace.Runs[^1].BhaRun.RunNumber
+            : 0;
 
         // Load or rebuild summaries
         string sumTrajPath = Path.Combine(rootDirectory, SummaryTrajectoryFileName);
@@ -182,9 +184,9 @@ public sealed class WitsmlProjectStore
             ReasonTrip = template?.ReasonTrip ?? "Бурение",
             BhaDescription = template?.BhaDescription ?? prevRun?.BhaRun.BhaDescription ?? "КНБК ЗТС + НДМ",
             BitDiameterMm = template?.BitDiameterMm > 0 ? template.BitDiameterMm : (prevRun?.BhaRun.BitDiameterMm ?? 215.9),
-            StartMdM = template?.StartMdM > 0 ? template.StartMdM : defaultStartMd,
-            EndMdM = template?.EndMdM ?? defaultStartMd,
-            StartTimeUtc = DateTimeOffset.UtcNow,
+            StartMdM = template is not null ? Math.Max(0.0, template.StartMdM) : defaultStartMd,
+            EndMdM = template is not null ? Math.Max(Math.Max(0.0, template.StartMdM), template.EndMdM) : defaultStartMd,
+            StartTimeUtc = template is not null && template.StartTimeUtc != default ? template.StartTimeUtc : DateTimeOffset.UtcNow,
             Offsets = template?.Offsets.Clone() ?? prevRun?.BhaRun.Offsets.Clone() ?? new SensorOffsets()
         };
 

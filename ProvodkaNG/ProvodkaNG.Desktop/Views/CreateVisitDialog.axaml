@@ -15,7 +15,7 @@
 
   <Grid RowDefinitions="Auto,*,Auto" Margin="14" RowSpacing="10">
     <!-- Header -->
-    <StackPanel Grid.Row="0" Spacing="3">
+    <StackPanel Grid.Row="0" Spacing="5">
       <TextBlock Text="СОЗДАНИЕ ЗАЕЗДА (ПАСПОРТ WITSML 1.4.1.1)"
                  FontSize="16"
                  FontWeight="Bold"
@@ -24,6 +24,19 @@
                  FontSize="11.5"
                  Foreground="{DynamicResource TextSecondaryBrush}"
                  TextWrapping="Wrap" />
+      <Border IsVisible="{Binding StartupNotice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource AccentAmberBrush}"
+              BorderThickness="1.5"
+              CornerRadius="4"
+              Padding="10,7"
+              Margin="0,2,0,0">
+        <TextBlock Text="{Binding StartupNotice}"
+                   Foreground="{DynamicResource AccentAmberBrush}"
+                   FontSize="11.5"
+                   FontWeight="SemiBold"
+                   TextWrapping="Wrap" />
+      </Border>
     </StackPanel>
 
     <!-- Main Form -->

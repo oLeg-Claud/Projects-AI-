@@ -113,6 +113,8 @@ public sealed class WitsmlDepthExportTests : IDisposable
         };
         var wb = new WellborePassport { Name = "Ствол 1" };
         var ws = store.CreateProject(_tempRoot, well, wb);
+        Assert.Empty(ws.Runs);
+        store.CreateNextRun(ws);
 
         // 1. well.xml: no empty <operator>/<region>, <wellheadElevation> AFTER <wellLocation>, uid on <extensionNameValue>
         var wellDoc = XDocument.Load(Path.Combine(ws.RootDirectory, "well.xml"));
@@ -159,24 +161,22 @@ public sealed class WitsmlDepthExportTests : IDisposable
     }
 
     [Fact]
-    public void CreateVisitDialogViewModel_EnforcesRequiredWellAndWellboreFields_AndCreatesProject()
+    public async Task CreateVisitDialogViewModel_EnforcesRequiredWellAndWellboreFields_AndCreatesProject()
     {
         var dlg = new CreateVisitDialogViewModel(recentWorkDirs: [_tempRoot]);
 
-        // Initially Field / Pad / WellName / WellboreName are empty -> dialog MUST block completion/close
+        // Initially Field / Pad / WellName / WellboreName are empty -> CanCreate is false
         Assert.False(dlg.AreRequiredFieldsValid);
         Assert.False(dlg.CanCreate);
         Assert.False(dlg.TryBuildResult(out _));
-        dlg.NotifyCloseBlocked();
-        Assert.False(string.IsNullOrWhiteSpace(dlg.CloseBlockedMessage));
 
-        // Fill well.xml required fields, leave wellbore.xml name empty -> still blocked
+        // Fill well.xml required fields, leave wellbore.xml name empty -> still invalid
         dlg.Field = "Приобское";
         dlg.Pad = "Куст 24";
         dlg.WellName = "Скв 2401";
         Assert.False(dlg.AreRequiredFieldsValid);
 
-        // Fill wellbore name, enter invalid geomagnetic H_op -> still blocked
+        // Fill wellbore name, enter invalid geomagnetic H_op -> still invalid
         dlg.WellboreName = "Ствол 1";
         dlg.RefHopNtText = "100";
         Assert.False(dlg.AreRequiredFieldsValid);
@@ -193,7 +193,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
         Assert.NotNull(result);
         Assert.Contains("Заезд_Приобское_Куст_24_Скв_2401_Ствол_1", result!.FullProjectDirectory);
 
-        // End-to-end creation through MainWindowViewModel
+        // End-to-end creation through MainWindowViewModel -> MUST start with 0 runs
         string stateFile = Path.Combine(_tempRoot, "state_visit.json");
         using var vm = new MainWindowViewModel(
             engineFactory: _ => new StubEngineClient(),
@@ -205,6 +205,10 @@ public sealed class WitsmlDepthExportTests : IDisposable
         var ws = vm.CreateProjectFromDialogResult(result);
         Assert.True(File.Exists(Path.Combine(ws.RootDirectory, "well.xml")));
         Assert.True(File.Exists(Path.Combine(ws.RootDirectory, "wellbore.xml")));
+        Assert.Empty(ws.Runs);
+        Assert.False(vm.HasActiveRun);
+        Assert.False(Directory.Exists(Path.Combine(ws.RootDirectory, "Рейс_01")));
+        Assert.Empty(vm.ProjectStore.OpenProject(ws.RootDirectory).Runs);
         Assert.Equal("Приобское", ws.Well.Field);
         Assert.Equal("Куст 24", ws.Well.Pad);
         Assert.Equal("Скв 2401", ws.Well.Name);
@@ -219,16 +223,16 @@ public sealed class WitsmlDepthExportTests : IDisposable
         dlg.ConfirmOverwrite = true;
         Assert.True(dlg.CanCreate);
 
-        // Create Run 2 via CreateRunDialogViewModel -> validates bharun.xml required fields
+        // Create Run 1 via CreateRunDialogViewModel -> validates bharun.xml required fields & persists XML
         var runDlg = vm.BuildCreateRunDialogViewModel();
-        Assert.Equal(2, runDlg.NextRunNumber);
+        Assert.Equal(1, runDlg.NextRunNumber);
         Assert.True(runDlg.CanCreate);
 
         runDlg.BhaDescription = "";
         Assert.False(runDlg.CanCreate);
         Assert.False(runDlg.TryBuildResult(out _));
 
-        runDlg.BhaDescription = "КНБК 155.6 ЗТС+НДМ (Рейс 2)";
+        runDlg.BhaDescription = "КНБК 155.6 ЗТС+НДМ (Рейс 1)";
         runDlg.BitDiameterMmText = "0";
         Assert.False(runDlg.CanCreate);
 
@@ -242,13 +246,51 @@ public sealed class WitsmlDepthExportTests : IDisposable
         Assert.True(runDlg.TryBuildResult(out var runResult));
         Assert.NotNull(runResult);
 
-        var run2 = vm.CreateRunFromDialogResult(runResult!);
-        Assert.Equal(2, run2.BhaRun.RunNumber);
-        Assert.Equal("Смена долота", run2.BhaRun.ReasonTrip);
-        Assert.Equal(155.6, run2.BhaRun.BitDiameterMm, 2);
-        Assert.Equal(11.8, run2.BhaRun.Offsets.MkonecZtsM, 3);
+        var run1 = vm.CreateRunFromDialogResult(runResult!);
+        Assert.True(vm.HasActiveRun);
+        Assert.Equal(1, run1.BhaRun.RunNumber);
+        Assert.Equal("Смена долота", run1.BhaRun.ReasonTrip);
+        Assert.Equal(155.6, run1.BhaRun.BitDiameterMm, 2);
+        Assert.Equal(1450.5, run1.BhaRun.StartMdM, 2);
+        Assert.Equal(11.8, run1.BhaRun.Offsets.MkonecZtsM, 3);
         Assert.Equal(11.8, vm.OffsetMkonecZtsM, 3);
-        Assert.True(File.Exists(Path.Combine(ws.RootDirectory, "Рейс_02", "bharun.xml")));
+        string bhaXmlPath = Path.Combine(ws.RootDirectory, "Рейс_01", "bharun.xml");
+        Assert.True(File.Exists(bhaXmlPath));
+
+        var reopenedWithRun = vm.ProjectStore.OpenProject(ws.RootDirectory);
+        Assert.Single(reopenedWithRun.Runs);
+        Assert.Equal("Смена долота", reopenedWithRun.Runs[0].BhaRun.ReasonTrip);
+        Assert.Equal(155.6, reopenedWithRun.Runs[0].BhaRun.BitDiameterMm, 2);
+        Assert.Equal(1450.5, reopenedWithRun.Runs[0].BhaRun.StartMdM, 2);
+        Assert.Equal(11.8, reopenedWithRun.Runs[0].BhaRun.Offsets.MkonecZtsM, 3);
+
+        // Simulate closing the app, deleting the active visit folder on disk, and relaunching
+        vm.SaveWorkspaceStateOnClosing();
+        Directory.Delete(ws.RootDirectory, recursive: true);
+
+        using var vmAfterDelete = new MainWindowViewModel(
+            engineFactory: _ => new StubEngineClient(),
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM1", false, 0, DspStatusCode.PortOpenError),
+            autoStart: false,
+            stateFilePath: stateFile);
+
+        Assert.False(vmAfterDelete.HasActiveProject);
+        Assert.False(vmAfterDelete.HasActiveRun);
+        Assert.True(vmAfterDelete.HasPendingMissingProjectPrompt);
+        Assert.Contains("не найден", vmAfterDelete.StatusBanner, StringComparison.OrdinalIgnoreCase);
+
+        CreateVisitDialogViewModel? promptedDlg = null;
+        vmAfterDelete.ShowCreateVisitDialogAsync = d =>
+        {
+            promptedDlg = d;
+            return Task.FromResult<CreateVisitDialogResult?>(null); // Cancel allowed
+        };
+
+        await vmAfterDelete.HandleStartupProjectPromptAsync();
+        Assert.NotNull(promptedDlg);
+        Assert.Contains(ws.RootDirectory, promptedDlg!.StartupNotice);
+        Assert.False(vmAfterDelete.HasPendingMissingProjectPrompt);
     }
 
     [Fact]
@@ -256,7 +298,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
     {
         var store = new WitsmlProjectStore();
         var ws = store.CreateProject(_tempRoot, new WellPassport { Name = "W1" }, new WellborePassport { Name = "WB1" });
-        var run1 = ws.Runs[0];
+        var run1 = store.CreateNextRun(ws);
 
         store.AddOrUpdateStation(ws, run1, new TrajectoryStationRecord { Uid = "st1", MdM = 100.0, BitMdM = 112.5, InclinationDeg = 2.0, AzimuthTrueDeg = 90.0, IsApproved = true });
         store.AddOrUpdateStation(ws, run1, new TrajectoryStationRecord { Uid = "st2", MdM = 150.0, BitMdM = 162.5, InclinationDeg = 5.0, AzimuthTrueDeg = 91.0, IsApproved = true });
@@ -288,7 +330,8 @@ public sealed class WitsmlDepthExportTests : IDisposable
     {
         var store = new WitsmlProjectStore();
         var ws = store.CreateProject(_tempRoot, new WellPassport { Name = "W_OB" }, new WellborePassport { Name = "WB1" });
-        store.AddOrUpdateStation(ws, ws.Runs[0], new TrajectoryStationRecord { MdM = 300.0, BitMdM = 312.5, InclinationDeg = 12.0, AzimuthTrueDeg = 180.0 });
+        var run1 = store.CreateNextRun(ws);
+        store.AddOrUpdateStation(ws, run1, new TrajectoryStationRecord { MdM = 300.0, BitMdM = 312.5, InclinationDeg = 12.0, AzimuthTrueDeg = 180.0 });
         Assert.Single(ws.Outbox);
 
         // 1. Server returns WITSML error -405 -> item MUST remain in Outbox
@@ -408,7 +451,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
             new WellPassport { Field = "Приобское", Pad = "К1", Name = "Скв1", OperatorName = "Оператор" },
             new WellborePassport { Name = "Ст1", RefHopNt = 51000, RefDipDeg = 72, RefDecDeg = 8.5, RefAzOpDeg = 90.0 });
 
-        var run = ws.Runs[0];
+        var run = store.CreateNextRun(ws);
         store.AddOrUpdateStation(ws, run, new TrajectoryStationRecord
         {
             MdM = 500.0,
@@ -504,7 +547,15 @@ public sealed class WitsmlDepthExportTests : IDisposable
 
         var ws = vm.CreateProjectInDirectory(_tempRoot, createNamedSubfolder: true);
         Assert.True(vm.HasActiveProject);
+        Assert.False(vm.HasActiveRun);
+        Assert.Empty(ws.Runs);
         Assert.Equal(53100.0, vm.BuildSettings(DspSourceType.FilePlayer, "test.smp").RefHopNt, 2);
+
+        // Create Run 1 via dialog ViewModel before capturing static surveys
+        var runDlg = vm.BuildCreateRunDialogViewModel();
+        Assert.True(runDlg.TryBuildResult(out var runRes));
+        vm.CreateRunFromDialogResult(runRes!);
+        Assert.True(vm.HasActiveRun);
 
         vm.ManualDepthInputM = 1212.5;
         vm.ApplyManualDepthCommand.Execute(null);

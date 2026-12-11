@@ -91,6 +91,7 @@ public partial class MainWindow : Window
                 if (ReferenceEquals(DataContext, vm))
                 {
                     vm.PresentRestoredFloatingWindows(ClampFloatingWindowToVisibleScreens);
+                    _ = vm.HandleStartupProjectPromptAsync();
                 }
             }, DispatcherPriority.Loaded);
         }

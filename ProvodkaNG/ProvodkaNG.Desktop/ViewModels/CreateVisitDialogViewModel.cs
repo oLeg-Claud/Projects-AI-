@@ -34,8 +34,10 @@ public sealed partial class CreateVisitDialogViewModel : ObservableObject
         double defaultRefDecDeg = 0.0,
         double defaultMeridianConvDeg = 0.0,
         double defaultRefAzOpDeg = 0.0,
-        double defaultPlannedMdM = 3000.0)
+        double defaultPlannedMdM = 3000.0,
+        string? startupNotice = null)
     {
+        StartupNotice = startupNotice ?? string.Empty;
         if (recentWorkDirs is not null)
         {
             foreach (string dir in recentWorkDirs)
@@ -139,6 +141,7 @@ public sealed partial class CreateVisitDialogViewModel : ObservableObject
     [ObservableProperty] private bool _canCreate;
     [ObservableProperty] private string _validationSummary = string.Empty;
     [ObservableProperty] private string _closeBlockedMessage = string.Empty;
+    [ObservableProperty] private string _startupNotice = string.Empty;
 
     public void AddWorkDir(string folder)
     {

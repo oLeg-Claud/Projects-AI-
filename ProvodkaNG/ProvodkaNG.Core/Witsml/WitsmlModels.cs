@@ -301,7 +301,7 @@ public sealed class WellProjectWorkspace
     public List<TrajectoryStationRecord> SummaryTrajectory { get; set; } = new();
     public List<DepthLogRecord> SummaryDepthLogs { get; set; } = new();
     public List<WitsmlOutboxItem> Outbox { get; set; } = new();
-    public int ActiveRunNumber { get; set; } = 1;
+    public int ActiveRunNumber { get; set; }
 
     public RunWorkspace? GetActiveRun() =>
         Runs.FirstOrDefault(r => r.BhaRun.RunNumber == ActiveRunNumber) ?? Runs.LastOrDefault();

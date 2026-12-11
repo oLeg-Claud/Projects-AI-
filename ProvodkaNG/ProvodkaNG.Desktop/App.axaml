@@ -848,7 +848,14 @@
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
+                  <TextBlock Text="Рейсов нет — нажмите «+ Новый рейс»"
+                             IsVisible="{Binding !Main.HasActiveRun}"
+                             FontSize="11.5"
+                             FontStyle="Italic"
+                             Foreground="{DynamicResource AccentAmberBrush}"
+                             VerticalAlignment="Center" />
                   <TextBlock Text="{Binding Main.ActiveRunBadge, StringFormat='Активный: {0}'}"
+                             IsVisible="{Binding Main.HasActiveRun}"
                              FontSize="11.5"
                              FontWeight="Bold"
                              Foreground="{DynamicResource AccentCyanBrush}"

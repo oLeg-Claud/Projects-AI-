@@ -63,8 +63,12 @@ public sealed partial class MainWindowViewModel
     private FrameSnapshot? _lastCompletedFrame;
     private int _timeLogFlushCounter;
     private string? _savedLastProjectPath;
-    private int _savedActiveRunNumber = 1;
+    private int _savedActiveRunNumber;
+    private string? _pendingMissingProjectNotice;
     private readonly List<string> _recentProjectDirs = new();
+
+    /// <summary>True when startup detected a deleted or unreadable previously active visit folder.</summary>
+    public bool HasPendingMissingProjectPrompt => !string.IsNullOrWhiteSpace(_pendingMissingProjectNotice);
 
     /// <summary>Folder picker delegate wired by MainWindow.axaml.cs (StorageProvider.OpenFolderPickerAsync).</summary>
     public Func<string, Task<string?>>? PickProjectFolderAsync { get; set; }
@@ -97,10 +101,11 @@ public sealed partial class MainWindowViewModel
 
     // ==================== PROJECT & PASSPORT STATE ====================
     [ObservableProperty] private bool _hasActiveProject;
+    [ObservableProperty] private bool _hasActiveRun;
     [ObservableProperty] private string _projectRootPath = string.Empty;
     [ObservableProperty] private string _projectHeaderBadge = "Заезд не открыт";
-    [ObservableProperty] private string _activeRunBadge = "Рейс —";
-    [ObservableProperty] private int _selectedRunNumber = 1;
+    [ObservableProperty] private string _activeRunBadge = "Рейсов нет";
+    [ObservableProperty] private int _selectedRunNumber;
 
     // Editable Well / Wellbore / BHA passport fields
     [ObservableProperty] private string _wellFieldName = "Приобское";
@@ -164,23 +169,95 @@ public sealed partial class MainWindowViewModel
             _ = SwitchDepthSourceInternalAsync(SelectedDepthSource.Kind, autoConnectTcp: false);
         }
 
-        if (!string.IsNullOrWhiteSpace(_savedLastProjectPath) && Directory.Exists(_savedLastProjectPath))
+        if (!string.IsNullOrWhiteSpace(_savedLastProjectPath))
         {
-            try
+            string lastPath = _savedLastProjectPath;
+            string wellPath = Path.Combine(lastPath, WitsmlProjectStore.WellFileName);
+            string wbPath = Path.Combine(lastPath, WitsmlProjectStore.WellboreFileName);
+
+            if (!Directory.Exists(lastPath) || !File.Exists(wellPath) || !File.Exists(wbPath))
             {
-                LoadProjectFromDirectory(_savedLastProjectPath, _savedActiveRunNumber);
+                HandleMissingStartupProject(lastPath, "Папка предыдущего заезда не найдена или была удалена");
             }
-            catch
+            else
             {
-                // Ignore broken or moved last project folder on startup
+                try
+                {
+                    LoadProjectFromDirectory(lastPath, _savedActiveRunNumber > 0 ? _savedActiveRunNumber : null);
+                }
+                catch (Exception ex)
+                {
+                    HandleMissingStartupProject(lastPath, $"Не удалось открыть предыдущий заезд ({ex.Message})");
+                }
             }
+        }
+    }
+
+    private void HandleMissingStartupProject(string missingPath, string reason)
+    {
+        _activeProject = null;
+        _savedLastProjectPath = null;
+        _savedActiveRunNumber = 0;
+
+        HasActiveProject = false;
+        HasActiveRun = false;
+        ProjectRootPath = string.Empty;
+        SelectedRunNumber = 0;
+        ProjectHeaderBadge = "Заезд не открыт";
+        ActiveRunBadge = "Рейсов нет";
+        ProjectRuns.Clear();
+
+        _pendingMissingProjectNotice =
+            $"{reason}:\n{missingPath}\nСоздайте новый заезд или нажмите «Отмена» и откройте существующий.";
+
+        string folderHint = Path.GetFileName(missingPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (string.IsNullOrWhiteSpace(folderHint))
+            folderHint = missingPath;
+
+        StatusBanner = $"Предыдущий заезд не найден ({folderHint}). Создайте новый или откройте существующий.";
+        AppendEventLog("ПРОЕКТ", $"{reason}: {missingPath}. Создайте новый заезд или откройте существующий.");
+        RefreshProjectViews();
+        SaveSettingsIfReady();
+    }
+
+    /// <summary>
+    /// Invoked once after MainWindow opens: if the previously saved visit folder was deleted or unreadable,
+    /// prompts the operator via CreateVisitDialog with an explicit alert banner (Cancel remains allowed).
+    /// </summary>
+    public async Task HandleStartupProjectPromptAsync()
+    {
+        if (HasActiveProject || string.IsNullOrWhiteSpace(_pendingMissingProjectNotice))
+            return;
+
+        string notice = _pendingMissingProjectNotice;
+        _pendingMissingProjectNotice = null;
+
+        if (ShowCreateVisitDialogAsync is null)
+            return;
+
+        var dialogVm = BuildCreateVisitDialogViewModel(startupNotice: notice);
+        CreateVisitDialogResult? result = await ShowCreateVisitDialogAsync(dialogVm);
+        if (result is null)
+        {
+            StatusBanner = "Предыдущий заезд был удалён. Создайте новый заезд или откройте существующий.";
+            return;
+        }
+
+        try
+        {
+            CreateProjectFromDialogResult(result);
+        }
+        catch (Exception ex)
+        {
+            StatusBanner = $"Ошибка создания заезда: {ex.Message}";
+            AppendEventLog("ПРОЕКТ", StatusBanner);
         }
     }
 
     private void ApplySavedProjectAndDepthSettings(AppSettingsDto s)
     {
         _savedLastProjectPath = s.LastProjectPath;
-        _savedActiveRunNumber = Math.Max(1, s.ActiveRunNumber);
+        _savedActiveRunNumber = Math.Max(0, s.ActiveRunNumber);
         DepthStepDzM = s.DepthStepDz > 0.01 ? s.DepthStepDz : 1.0;
         DepthRemoteHost = string.IsNullOrWhiteSpace(s.DepthRemoteHost) ? "127.0.0.1" : s.DepthRemoteHost;
         DepthRemotePort = s.DepthRemotePort > 0 ? s.DepthRemotePort : 5000;
@@ -304,24 +381,15 @@ public sealed partial class MainWindowViewModel
             RefAzOpDeg = WellboreRefAzOpDeg,
             PlannedMdM = WellborePlannedMdM
         };
-        var initialRun = new BhaRunPassport
-        {
-            RunNumber = 1,
-            Name = "Рейс 01",
-            BhaDescription = BhaDescription,
-            BitDiameterMm = BhaBitDiameterMm,
-            Offsets = BuildCurrentOffsets()
-        };
-
-        var ws = _projectStore.CreateProject(parentDirectory, well, wb, initialRun, createNamedSubfolder);
+        var ws = _projectStore.CreateProject(parentDirectory, well, wb, initialRun: null, createNamedSubfolder);
         AttachWorkspace(ws);
-        AppendEventLog("ПРОЕКТ", $"Создан заезд WITSML: {Path.GetFileName(ws.RootDirectory)}");
-        StatusBanner = $"Создан заезд WITSML: {ws.Well.Name} / {ws.Wellbore.Name} (Рейс 01)";
+        AppendEventLog("ПРОЕКТ", $"Создан заезд WITSML: {Path.GetFileName(ws.RootDirectory)} (рейсы отсутствуют).");
+        StatusBanner = $"Создан заезд WITSML: {ws.Well.Name} / {ws.Wellbore.Name} (рейсы отсутствуют — создайте рейс)";
         SaveSettingsIfReady();
         return ws;
     }
 
-    public CreateVisitDialogViewModel BuildCreateVisitDialogViewModel()
+    public CreateVisitDialogViewModel BuildCreateVisitDialogViewModel(string? startupNotice = null)
     {
         var dirs = new List<string>(_recentProjectDirs);
         if (!string.IsNullOrWhiteSpace(ProjectRootPath))
@@ -338,7 +406,8 @@ public sealed partial class MainWindowViewModel
             defaultRefDecDeg: WellboreRefDecDeg,
             defaultMeridianConvDeg: WellboreMeridianConvDeg,
             defaultRefAzOpDeg: WellboreRefAzOpDeg,
-            defaultPlannedMdM: WellborePlannedMdM);
+            defaultPlannedMdM: WellborePlannedMdM,
+            startupNotice: startupNotice);
     }
 
     public WellProjectWorkspace CreateProjectFromDialogResult(CreateVisitDialogResult result)
@@ -353,25 +422,16 @@ public sealed partial class MainWindowViewModel
             }
         }
 
-        var initialRun = new BhaRunPassport
-        {
-            RunNumber = 1,
-            Name = "Рейс 01",
-            BhaDescription = BhaDescription,
-            BitDiameterMm = BhaBitDiameterMm,
-            Offsets = BuildCurrentOffsets()
-        };
-
         var ws = _projectStore.CreateProject(
             result.FullProjectDirectory,
             result.Well,
             result.Wellbore,
-            initialRun,
+            initialRun: null,
             createNamedSubfolder: false);
 
         AttachWorkspace(ws);
-        AppendEventLog("ПРОЕКТ", $"Создан заезд WITSML: {Path.GetFileName(ws.RootDirectory)} ({ws.Well.Field} / {ws.Well.Name} / {ws.Wellbore.Name})");
-        StatusBanner = $"Создан заезд WITSML: {ws.Well.Name} / {ws.Wellbore.Name} (Рейс 01)";
+        AppendEventLog("ПРОЕКТ", $"Создан заезд WITSML: {Path.GetFileName(ws.RootDirectory)} ({ws.Well.Field} / {ws.Well.Name} / {ws.Wellbore.Name}), рейсов: 0");
+        StatusBanner = $"Создан заезд WITSML: {ws.Well.Name} / {ws.Wellbore.Name} (рейсы отсутствуют — создайте рейс)";
         SaveSettingsIfReady();
         return ws;
     }
@@ -384,7 +444,9 @@ public sealed partial class MainWindowViewModel
 
         AttachWorkspace(ws);
         AppendEventLog("ПРОЕКТ", $"Открыт заезд WITSML: {Path.GetFileName(ws.RootDirectory)} (рейсов: {ws.Runs.Count})");
-        StatusBanner = $"Открыт заезд: {ws.Well.Name} / {ws.Wellbore.Name} (Рейс {ws.ActiveRunNumber:D2})";
+        StatusBanner = ws.Runs.Count > 0
+            ? $"Открыт заезд: {ws.Well.Name} / {ws.Wellbore.Name} (Рейс {ws.ActiveRunNumber:D2})"
+            : $"Открыт заезд: {ws.Well.Name} / {ws.Wellbore.Name} (рейсов нет)";
         SaveSettingsIfReady();
         return ws;
     }
@@ -392,9 +454,11 @@ public sealed partial class MainWindowViewModel
     private void AttachWorkspace(WellProjectWorkspace ws)
     {
         _activeProject = ws;
+        _pendingMissingProjectNotice = null;
         HasActiveProject = true;
         ProjectRootPath = ws.RootDirectory;
         _savedLastProjectPath = ws.RootDirectory;
+        ProjectHeaderBadge = $"{ws.Well.Field} / {ws.Well.Name} ({ws.Wellbore.Name})";
 
         WellFieldName = ws.Well.Field;
         WellPadName = ws.Well.Pad;
@@ -420,14 +484,25 @@ public sealed partial class MainWindowViewModel
     private void SelectRunInternal(int runNumber)
     {
         if (_activeProject is null) return;
+        ProjectHeaderBadge = $"{_activeProject.Well.Field} / {_activeProject.Well.Name} ({_activeProject.Wellbore.Name})";
+
         var run = _activeProject.Runs.FirstOrDefault(r => r.BhaRun.RunNumber == runNumber)
                   ?? _activeProject.Runs.LastOrDefault();
-        if (run is null) return;
+        if (run is null)
+        {
+            _activeProject.ActiveRunNumber = 0;
+            SelectedRunNumber = 0;
+            HasActiveRun = false;
+            ActiveRunBadge = "Рейсов нет";
+            _depthDispatcher.UpdateOffsets(BuildCurrentOffsets());
+            _depthDispatcher.ResetDrillingTracker(null);
+            return;
+        }
 
         _activeProject.ActiveRunNumber = run.BhaRun.RunNumber;
         SelectedRunNumber = run.BhaRun.RunNumber;
+        HasActiveRun = true;
         ActiveRunBadge = run.RunCode;
-        ProjectHeaderBadge = $"{_activeProject.Well.Field} / {_activeProject.Well.Name} ({_activeProject.Wellbore.Name})";
 
         BhaDescription = run.BhaRun.BhaDescription;
         BhaBitDiameterMm = run.BhaRun.BitDiameterMm;
@@ -529,12 +604,14 @@ public sealed partial class MainWindowViewModel
 
         SaveProjectDocuments();
         var nextRun = _projectStore.CreateNextRun(_activeProject, result.BhaRun);
+        _projectStore.SaveRunDocuments(_activeProject, nextRun, enqueueOutbox: false);
+        _projectStore.RebuildAndSaveSummaries(_activeProject);
 
         ProjectRuns.Add(nextRun);
         SelectRunInternal(nextRun.BhaRun.RunNumber);
         RefreshProjectViews();
-        AppendEventLog("ПРОЕКТ", $"Открыт новый рейс {nextRun.RunCode} ({nextRun.BhaRun.Name}, {nextRun.BhaRun.BhaDescription}).");
-        StatusBanner = $"Создан новый рейс: {nextRun.RunCode}";
+        AppendEventLog("ПРОЕКТ", $"Создан и сохранён рейс {nextRun.RunCode} ({nextRun.BhaRun.Name}, {nextRun.BhaRun.BhaDescription}) -> bharun.xml.");
+        StatusBanner = $"Создан и сохранён рейс: {nextRun.RunCode} (bharun.xml)";
         SaveSettingsIfReady();
         return nextRun;
     }
@@ -630,7 +707,9 @@ public sealed partial class MainWindowViewModel
         ProjectHeaderBadge = $"{_activeProject.Well.Field} / {_activeProject.Well.Name} ({_activeProject.Wellbore.Name})";
         RefreshProjectViews();
         ApplyLiveConfigIfRunning();
-        AppendEventLog("WITSML", "Документы заезда и КНБК (bharun.xml / well.xml / wellbore.xml) сохранены.");
+        AppendEventLog("WITSML", run is not null
+            ? "Документы заезда и КНБК (bharun.xml / well.xml / wellbore.xml) сохранены."
+            : "Документы заезда (well.xml / wellbore.xml) сохранены (рейсы отсутствуют).");
         StatusBanner = "Документы WITSML сохранены.";
     }
 
@@ -646,7 +725,11 @@ public sealed partial class MainWindowViewModel
         }
 
         var run = _activeProject.GetActiveRun();
-        if (run is null) return;
+        if (run is null)
+        {
+            StatusBanner = "Сначала создайте рейс (+ Новый рейс) перед фиксацией замера статики.";
+            return;
+        }
 
         var depths = _depthDispatcher.CurrentDepths;
         var f = _lastCompletedFrame;
