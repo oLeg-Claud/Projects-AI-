@@ -159,6 +159,68 @@ public sealed class WitsmlDepthExportTests : IDisposable
     }
 
     [Fact]
+    public void CreateVisitDialogViewModel_EnforcesRequiredWellAndWellboreFields_AndCreatesProject()
+    {
+        var dlg = new CreateVisitDialogViewModel(recentWorkDirs: [_tempRoot]);
+
+        // Initially Field / Pad / WellName / WellboreName are empty -> dialog MUST block completion/close
+        Assert.False(dlg.AreRequiredFieldsValid);
+        Assert.False(dlg.CanCreate);
+        Assert.False(dlg.TryBuildResult(out _));
+        dlg.NotifyCloseBlocked();
+        Assert.False(string.IsNullOrWhiteSpace(dlg.CloseBlockedMessage));
+
+        // Fill well.xml required fields, leave wellbore.xml name empty -> still blocked
+        dlg.Field = "Приобское";
+        dlg.Pad = "Куст 24";
+        dlg.WellName = "Скв 2401";
+        Assert.False(dlg.AreRequiredFieldsValid);
+
+        // Fill wellbore name, enter invalid geomagnetic H_op -> still blocked
+        dlg.WellboreName = "Ствол 1";
+        dlg.RefHopNtText = "100";
+        Assert.False(dlg.AreRequiredFieldsValid);
+        Assert.False(string.IsNullOrEmpty(dlg.RefHopNtError));
+
+        // Fix H_op -> all required well.xml + wellbore.xml fields valid
+        dlg.RefHopNtText = "53400";
+        dlg.RefDipDegText = "73.5";
+        dlg.RefDecDegText = "11.2";
+        dlg.PlannedMdText = "3650";
+        Assert.True(dlg.AreRequiredFieldsValid);
+        Assert.True(dlg.CanCreate);
+        Assert.True(dlg.TryBuildResult(out var result));
+        Assert.NotNull(result);
+        Assert.Contains("Заезд_Приобское_Куст_24_Скв_2401_Ствол_1", result!.FullProjectDirectory);
+
+        // End-to-end creation through MainWindowViewModel
+        string stateFile = Path.Combine(_tempRoot, "state_visit.json");
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new StubEngineClient(),
+            uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM1", false, 0, DspStatusCode.PortOpenError),
+            autoStart: false,
+            stateFilePath: stateFile);
+
+        var ws = vm.CreateProjectFromDialogResult(result);
+        Assert.True(File.Exists(Path.Combine(ws.RootDirectory, "well.xml")));
+        Assert.True(File.Exists(Path.Combine(ws.RootDirectory, "wellbore.xml")));
+        Assert.Equal("Приобское", ws.Well.Field);
+        Assert.Equal("Куст 24", ws.Well.Pad);
+        Assert.Equal("Скв 2401", ws.Well.Name);
+        Assert.Equal("Ствол 1", ws.Wellbore.Name);
+        Assert.Equal(53400.0, ws.Wellbore.RefHopNt, 2);
+        Assert.Equal(3650.0, ws.Wellbore.PlannedMdM, 2);
+
+        // Re-validating against now-occupied folder warns & blocks until ConfirmOverwrite is checked
+        dlg.Revalidate();
+        Assert.True(dlg.IsTargetOccupied);
+        Assert.False(dlg.CanCreate);
+        dlg.ConfirmOverwrite = true;
+        Assert.True(dlg.CanCreate);
+    }
+
+    [Fact]
     public void WitsmlProjectStore_MultiRunStitching_ExcludesRejectedAndResolvesOverlap()
     {
         var store = new WitsmlProjectStore();

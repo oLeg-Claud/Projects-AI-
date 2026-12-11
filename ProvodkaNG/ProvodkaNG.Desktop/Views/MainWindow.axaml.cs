@@ -44,6 +44,7 @@ public partial class MainWindow : Window
             vm.FloatingWindowsPresentationRequested += OnFloatingWindowsPresentationRequested;
             vm.PickSmpFileAsync = PickSmpFileAsync;
             vm.PickProjectFolderAsync = PickProjectFolderAsync;
+            vm.ShowCreateVisitDialogAsync = ShowCreateVisitDialogAsync;
             vm.SaveExportFileAsync = SaveExportFileAsync;
             vm.CaptureWindowPlacement = CaptureWindowPlacement;
             vm.RequestExit = Close;
@@ -334,6 +335,12 @@ public partial class MainWindow : Window
         });
 
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+    }
+
+    private async Task<CreateVisitDialogResult?> ShowCreateVisitDialogAsync(CreateVisitDialogViewModel dialogVm)
+    {
+        var dialog = new CreateVisitDialog(dialogVm);
+        return await dialog.ShowDialog<CreateVisitDialogResult?>(this);
     }
 
     private async Task<string?> SaveExportFileAsync(string title, string suggestedFileName, string defaultExtension)

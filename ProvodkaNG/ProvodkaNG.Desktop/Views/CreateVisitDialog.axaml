@@ -1,0 +1,320 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:ProvodkaNG.Desktop.ViewModels"
+        x:Class="ProvodkaNG.Desktop.Views.CreateVisitDialog"
+        x:DataType="vm:CreateVisitDialogViewModel"
+        Title="Создание нового заезда WITSML 1.4.1.1"
+        Width="860"
+        Height="680"
+        MinWidth="780"
+        MinHeight="600"
+        CanResize="True"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource BgCanvasBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}">
+
+  <Grid RowDefinitions="Auto,*,Auto" Margin="14" RowSpacing="10">
+    <!-- Header -->
+    <StackPanel Grid.Row="0" Spacing="3">
+      <TextBlock Text="СОЗДАНИЕ ЗАЕЗДА (ПАСПОРТ WITSML 1.4.1.1)"
+                 FontSize="16"
+                 FontWeight="Bold"
+                 Foreground="{DynamicResource AccentCyanBrush}" />
+      <TextBlock Text="Заполните обязательные поля well.xml и wellbore.xml (отмечены *). Закрытие окна заблокировано до заполнения всех обязательных полей."
+                 FontSize="11.5"
+                 Foreground="{DynamicResource TextSecondaryBrush}"
+                 TextWrapping="Wrap" />
+    </StackPanel>
+
+    <!-- Main Form -->
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+      <StackPanel Spacing="10" Margin="0,0,6,0">
+        <!-- Block 1: Placement & Folder Name (example/CreateVisitVD style) -->
+        <Border Classes="kpi-card" Padding="10">
+          <StackPanel Spacing="7">
+            <TextBlock Text="РАСПОЛОЖЕНИЕ И ПАПКА ЗАЕЗДА" Classes="kpi-label" Foreground="{DynamicResource AccentAmberBrush}" />
+
+            <Grid ColumnDefinitions="150,*,Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="5" ColumnSpacing="6">
+              <TextBlock Grid.Row="0" Grid.Column="0" Text="Расположение *" VerticalAlignment="Center" FontSize="11.5" />
+              <TextBox Grid.Row="0" Grid.Column="1"
+                       Text="{Binding RootDir, Mode=TwoWay}"
+                       PlaceholderText="Выберите или введите корневую папку проектов"
+                       HorizontalAlignment="Stretch"
+                       FontFamily="Consolas, monospace"
+                       FontSize="11.5" />
+              <Button Grid.Row="0" Grid.Column="2"
+                      Content="..."
+                      Width="38"
+                      ToolTip.Tip="Выбрать папку размещения"
+                      Click="BrowseFolderButton_Click" />
+              <Button Grid.Row="0" Grid.Column="3"
+                      Content="✕"
+                      Width="32"
+                      ToolTip.Tip="Удалить выбранный путь из списка"
+                      Click="RemoveWorkDirButton_Click" />
+
+              <TextBlock Grid.Row="1" Grid.Column="0" Text="История папок" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3"
+                        ItemsSource="{Binding WorkDirs}"
+                        SelectedItem="{Binding SelectedWorkDir, Mode=TwoWay}"
+                        HorizontalAlignment="Stretch"
+                        FontFamily="Consolas, monospace"
+                        FontSize="11" />
+
+              <TextBlock Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="3"
+                         Text="{Binding RootDirError}"
+                         IsVisible="{Binding RootDirError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                         Foreground="{DynamicResource StatusAlarmBrush}"
+                         FontSize="11"
+                         FontStyle="Italic" />
+
+              <TextBlock Grid.Row="3" Grid.Column="0" Text="Папка заезда *" VerticalAlignment="Center" FontSize="11.5" />
+              <TextBox Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="3"
+                       Text="{Binding VisitFolderName, Mode=TwoWay}"
+                       PlaceholderText="Заезд_Месторождение_Куст_Скважина_Ствол"
+                       FontFamily="Consolas, monospace"
+                       FontSize="11.5" />
+
+              <TextBlock Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="3"
+                         Text="{Binding VisitFolderNameError}"
+                         IsVisible="{Binding VisitFolderNameError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                         Foreground="{DynamicResource StatusAlarmBrush}"
+                         FontSize="11"
+                         FontStyle="Italic" />
+            </Grid>
+
+            <Border Background="{DynamicResource BgPanelBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="8,5">
+              <StackPanel Spacing="3">
+                <TextBlock Text="Заезд будет создан в:" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Text="{Binding FullPath}"
+                           FontSize="11.5"
+                           FontFamily="Consolas, monospace"
+                           Foreground="{DynamicResource AccentCyanBrush}"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+
+            <!-- Warning if folder already occupied -->
+            <Border IsVisible="{Binding IsTargetOccupied}"
+                    Background="{DynamicResource BgPanelBrush}"
+                    BorderBrush="{DynamicResource StatusWarnBrush}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="8,6">
+              <StackPanel Spacing="4">
+                <TextBlock Text="{Binding WarningMessage}"
+                           Foreground="{DynamicResource StatusWarnBrush}"
+                           FontSize="11.5"
+                           TextWrapping="Wrap" />
+                <CheckBox Content="Подтвердить запись в существующую папку заезда"
+                          IsChecked="{Binding ConfirmOverwrite, Mode=TwoWay}"
+                          FontSize="11.5" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </Border>
+
+        <!-- Block 2 & 3: well.xml and wellbore.xml side-by-side -->
+        <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+          <!-- well.xml -->
+          <Border Grid.Column="0" Classes="kpi-card" Padding="10">
+            <StackPanel Spacing="6">
+              <TextBlock Text="ПАСПОРТ СКВАЖИНЫ (well.xml)" Classes="kpi-label" Foreground="{DynamicResource AccentAmberBrush}" />
+
+              <StackPanel Spacing="2">
+                <TextBlock Text="Месторождение * (&lt;field&gt;)" FontSize="11.5" />
+                <TextBox Text="{Binding Field, Mode=TwoWay}" PlaceholderText="Например: Приобское" FontSize="11.5" />
+                <TextBlock Text="{Binding FieldError}"
+                           IsVisible="{Binding FieldError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic" />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <TextBlock Text="Куст * (extensionNameValue: pad)" FontSize="11.5" />
+                <TextBox Text="{Binding Pad, Mode=TwoWay}" PlaceholderText="Например: Куст 12" FontSize="11.5" />
+                <TextBlock Text="{Binding PadError}"
+                           IsVisible="{Binding PadError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic" />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <TextBlock Text="Скважина * (&lt;name&gt;)" FontSize="11.5" />
+                <TextBox Text="{Binding WellName, Mode=TwoWay}" PlaceholderText="Например: Скв 1205" FontSize="11.5" />
+                <TextBlock Text="{Binding WellNameError}"
+                           IsVisible="{Binding WellNameError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic" />
+              </StackPanel>
+
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="Страна * (&lt;country&gt;)" FontSize="11.5" />
+                  <TextBox Text="{Binding Country, Mode=TwoWay}" PlaceholderText="RU" FontSize="11.5" />
+                  <TextBlock Text="{Binding CountryError}"
+                             IsVisible="{Binding CountryError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                             Foreground="{DynamicResource StatusAlarmBrush}"
+                             FontSize="10.5"
+                             FontStyle="Italic" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Text="Альтитуда устья (м)" FontSize="11.5" />
+                  <TextBox Text="{Binding AltitudeText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                  <TextBlock Text="{Binding AltitudeError}"
+                             IsVisible="{Binding AltitudeError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                             Foreground="{DynamicResource StatusAlarmBrush}"
+                             FontSize="10.5"
+                             FontStyle="Italic" />
+                </StackPanel>
+              </Grid>
+
+              <StackPanel Spacing="2">
+                <TextBlock Text="Заказчик / Оператор (необязательно)" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBox Text="{Binding OperatorName, Mode=TwoWay}" PlaceholderText="Оставьте пустым, если не задан" FontSize="11.5" />
+              </StackPanel>
+
+              <StackPanel Spacing="2">
+                <TextBlock Text="Регион (необязательно)" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBox Text="{Binding Region, Mode=TwoWay}" PlaceholderText="Например: ХМАО-Югра" FontSize="11.5" />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <!-- wellbore.xml -->
+          <Border Grid.Column="1" Classes="kpi-card" Padding="10">
+            <StackPanel Spacing="6">
+              <TextBlock Text="ПАСПОРТ СТВОЛА (wellbore.xml)" Classes="kpi-label" Foreground="{DynamicResource AccentCyanBrush}" />
+
+              <StackPanel Spacing="2">
+                <TextBlock Text="Ствол * (&lt;name&gt;)" FontSize="11.5" />
+                <TextBox Text="{Binding WellboreName, Mode=TwoWay}" PlaceholderText="Например: Ствол 1" FontSize="11.5" />
+                <TextBlock Text="{Binding WellboreNameError}"
+                           IsVisible="{Binding WellboreNameError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic" />
+              </StackPanel>
+
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="Статус ствола *" FontSize="11.5" />
+                  <ComboBox ItemsSource="{Binding WellboreStatusOptions}"
+                            SelectedItem="{Binding WellboreStatus, Mode=TwoWay}"
+                            HorizontalAlignment="Stretch"
+                            FontSize="11.5" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Text="Тип ствола *" FontSize="11.5" />
+                  <ComboBox ItemsSource="{Binding WellboreTypeOptions}"
+                            SelectedItem="{Binding WellboreType, Mode=TwoWay}"
+                            HorizontalAlignment="Stretch"
+                            FontSize="11.5" />
+                </StackPanel>
+              </Grid>
+
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="Проектный забой MD (м) *" FontSize="11.5" />
+                  <TextBox Text="{Binding PlannedMdText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                  <TextBlock Text="{Binding PlannedMdError}"
+                             IsVisible="{Binding PlannedMdError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                             Foreground="{DynamicResource StatusAlarmBrush}"
+                             FontSize="10.5"
+                             FontStyle="Italic" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Text="H_оп (нТл) *" FontSize="11.5" />
+                  <TextBox Text="{Binding RefHopNtText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                  <TextBlock Text="{Binding RefHopNtError}"
+                             IsVisible="{Binding RefHopNtError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                             Foreground="{DynamicResource StatusAlarmBrush}"
+                             FontSize="10.5"
+                             FontStyle="Italic" />
+                </StackPanel>
+              </Grid>
+
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="Наклонение Dip (°) *" FontSize="11.5" />
+                  <TextBox Text="{Binding RefDipDegText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                  <TextBlock Text="{Binding RefDipDegError}"
+                             IsVisible="{Binding RefDipDegError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                             Foreground="{DynamicResource StatusAlarmBrush}"
+                             FontSize="10.5"
+                             FontStyle="Italic" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Text="Склонение Dec (°) *" FontSize="11.5" />
+                  <TextBox Text="{Binding RefDecDegText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                  <TextBlock Text="{Binding RefDecDegError}"
+                             IsVisible="{Binding RefDecDegError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                             Foreground="{DynamicResource StatusAlarmBrush}"
+                             FontSize="10.5"
+                             FontStyle="Italic" />
+                </StackPanel>
+              </Grid>
+
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="Сближ. меридианов (°) *" FontSize="11.5" />
+                  <TextBox Text="{Binding MeridianConvDegText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                  <TextBlock Text="{Binding MeridianConvDegError}"
+                             IsVisible="{Binding MeridianConvDegError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                             Foreground="{DynamicResource StatusAlarmBrush}"
+                             FontSize="10.5"
+                             FontStyle="Italic" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Text="Азимут профиля Az_оп (°) *" FontSize="11.5" />
+                  <TextBox Text="{Binding RefAzOpDegText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                  <TextBlock Text="{Binding RefAzOpDegError}"
+                             IsVisible="{Binding RefAzOpDegError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                             Foreground="{DynamicResource StatusAlarmBrush}"
+                             FontSize="10.5"
+                             FontStyle="Italic" />
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </Border>
+        </Grid>
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Footer: Validation summary + Action buttons -->
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+      <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+        <TextBlock Text="{Binding CloseBlockedMessage}"
+                   IsVisible="{Binding CloseBlockedMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                   Foreground="{DynamicResource StatusAlarmBrush}"
+                   FontSize="11.5"
+                   FontWeight="SemiBold"
+                   TextWrapping="Wrap" />
+        <TextBlock Text="{Binding ValidationSummary}"
+                   Foreground="{DynamicResource TextSecondaryBrush}"
+                   FontSize="11"
+                   TextWrapping="Wrap" />
+      </StackPanel>
+
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <Button Content="Создать заезд"
+                IsEnabled="{Binding CanCreate}"
+                IsDefault="True"
+                FontWeight="SemiBold"
+                Padding="16,6"
+                Click="CreateButton_Click" />
+        <Button Content="Отмена"
+                Padding="14,6"
+                ToolTip.Tip="Отменить создание заезда"
+                Click="CancelButton_Click" />
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>

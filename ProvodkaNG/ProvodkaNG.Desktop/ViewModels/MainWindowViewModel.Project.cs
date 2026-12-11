@@ -64,9 +64,13 @@ public sealed partial class MainWindowViewModel
     private int _timeLogFlushCounter;
     private string? _savedLastProjectPath;
     private int _savedActiveRunNumber = 1;
+    private readonly List<string> _recentProjectDirs = new();
 
     /// <summary>Folder picker delegate wired by MainWindow.axaml.cs (StorageProvider.OpenFolderPickerAsync).</summary>
     public Func<string, Task<string?>>? PickProjectFolderAsync { get; set; }
+
+    /// <summary>Modal CreateVisitDialog delegate wired by MainWindow.axaml.cs.</summary>
+    public Func<CreateVisitDialogViewModel, Task<CreateVisitDialogResult?>>? ShowCreateVisitDialogAsync { get; set; }
 
     /// <summary>File save picker delegate wired by MainWindow.axaml.cs (StorageProvider.SaveFilePickerAsync).</summary>
     public Func<string, string, string, Task<string?>>? SaveExportFileAsync { get; set; }
@@ -180,6 +184,19 @@ public sealed partial class MainWindowViewModel
         WitsmlServerUrl = s.WitsmlServerUrl ?? string.Empty;
         LogChartIsDepthMode = s.LogChartIsDepthMode;
 
+        _recentProjectDirs.Clear();
+        if (s.RecentProjectDirs is not null)
+        {
+            foreach (string dir in s.RecentProjectDirs)
+            {
+                if (!string.IsNullOrWhiteSpace(dir) &&
+                    !_recentProjectDirs.Contains(dir.Trim(), StringComparer.OrdinalIgnoreCase))
+                {
+                    _recentProjectDirs.Add(dir.Trim());
+                }
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(s.DepthSource) &&
             Enum.TryParse<DepthSourceKind>(s.DepthSource, ignoreCase: true, out var kind))
         {
@@ -199,6 +216,7 @@ public sealed partial class MainWindowViewModel
         dto.DepthRemotePort = DepthRemotePort;
         dto.WitsmlServerUrl = WitsmlServerUrl;
         dto.LogChartIsDepthMode = LogChartIsDepthMode;
+        dto.RecentProjectDirs = _recentProjectDirs.Count > 0 ? new List<string>(_recentProjectDirs) : null;
     }
 
     partial void OnSelectedDepthSourceChanged(DepthSourceOption value)
@@ -300,6 +318,61 @@ public sealed partial class MainWindowViewModel
         return ws;
     }
 
+    public CreateVisitDialogViewModel BuildCreateVisitDialogViewModel()
+    {
+        var dirs = new List<string>(_recentProjectDirs);
+        if (!string.IsNullOrWhiteSpace(ProjectRootPath))
+        {
+            string? parent = Path.GetDirectoryName(ProjectRootPath);
+            if (!string.IsNullOrWhiteSpace(parent) && !dirs.Contains(parent, StringComparer.OrdinalIgnoreCase))
+                dirs.Insert(0, parent);
+        }
+
+        return new CreateVisitDialogViewModel(
+            recentWorkDirs: dirs,
+            defaultRefHopNt: WellboreRefHopNt,
+            defaultRefDipDeg: WellboreRefDipDeg,
+            defaultRefDecDeg: WellboreRefDecDeg,
+            defaultMeridianConvDeg: WellboreMeridianConvDeg,
+            defaultRefAzOpDeg: WellboreRefAzOpDeg,
+            defaultPlannedMdM: WellborePlannedMdM);
+    }
+
+    public WellProjectWorkspace CreateProjectFromDialogResult(CreateVisitDialogResult result)
+    {
+        _recentProjectDirs.Clear();
+        foreach (string dir in result.UpdatedWorkDirs)
+        {
+            if (!string.IsNullOrWhiteSpace(dir) &&
+                !_recentProjectDirs.Contains(dir.Trim(), StringComparer.OrdinalIgnoreCase))
+            {
+                _recentProjectDirs.Add(dir.Trim());
+            }
+        }
+
+        var initialRun = new BhaRunPassport
+        {
+            RunNumber = 1,
+            Name = "Рейс 01",
+            BhaDescription = BhaDescription,
+            BitDiameterMm = BhaBitDiameterMm,
+            Offsets = BuildCurrentOffsets()
+        };
+
+        var ws = _projectStore.CreateProject(
+            result.FullProjectDirectory,
+            result.Well,
+            result.Wellbore,
+            initialRun,
+            createNamedSubfolder: false);
+
+        AttachWorkspace(ws);
+        AppendEventLog("ПРОЕКТ", $"Создан заезд WITSML: {Path.GetFileName(ws.RootDirectory)} ({ws.Well.Field} / {ws.Well.Name} / {ws.Wellbore.Name})");
+        StatusBanner = $"Создан заезд WITSML: {ws.Well.Name} / {ws.Wellbore.Name} (Рейс 01)";
+        SaveSettingsIfReady();
+        return ws;
+    }
+
     public WellProjectWorkspace LoadProjectFromDirectory(string projectDirectory, int? selectRunNumber = null)
     {
         var ws = _projectStore.OpenProject(projectDirectory);
@@ -370,6 +443,24 @@ public sealed partial class MainWindowViewModel
     [RelayCommand]
     private async Task CreateProjectAsync()
     {
+        if (ShowCreateVisitDialogAsync is not null)
+        {
+            var dialogVm = BuildCreateVisitDialogViewModel();
+            CreateVisitDialogResult? result = await ShowCreateVisitDialogAsync(dialogVm);
+            if (result is null) return;
+
+            try
+            {
+                CreateProjectFromDialogResult(result);
+            }
+            catch (Exception ex)
+            {
+                StatusBanner = $"Ошибка создания заезда: {ex.Message}";
+                AppendEventLog("ПРОЕКТ", StatusBanner);
+            }
+            return;
+        }
+
         if (PickProjectFolderAsync is null) return;
         string? parentDir = await PickProjectFolderAsync("Выберите родительскую папку для нового заезда WITSML");
         if (string.IsNullOrWhiteSpace(parentDir)) return;

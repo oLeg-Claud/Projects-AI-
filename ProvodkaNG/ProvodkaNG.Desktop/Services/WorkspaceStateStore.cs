@@ -92,6 +92,7 @@ public sealed class AppSettingsDto
     public int DepthRemotePort { get; set; } = 5000;
     public string? WitsmlServerUrl { get; set; }
     public bool LogChartIsDepthMode { get; set; } = true;
+    public List<string>? RecentProjectDirs { get; set; }
 
     // Phase 3: Rig Gateway (WITS Level 0 + Driller Panel)
     public string? WitsMode { get; set; }
