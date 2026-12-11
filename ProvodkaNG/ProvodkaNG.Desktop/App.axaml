@@ -930,7 +930,7 @@
                       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                         <TextBox Grid.Column="0"
                                  Text="{Binding Main.WitsmlServerUrl, Mode=TwoWay}"
-                                 Watermark="https://witsml.server/WMLS.asmx"
+                                 PlaceholderText="https://witsml.server/WMLS.asmx"
                                  FontFamily="Consolas, monospace"
                                  FontSize="11.5" />
                         <Button Grid.Column="1"

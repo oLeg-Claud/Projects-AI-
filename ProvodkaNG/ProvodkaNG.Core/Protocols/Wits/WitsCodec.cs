@@ -8,7 +8,7 @@ using ProvodkaNG.Core.Witsml;
 namespace ProvodkaNG.Core.Protocols.Wits;
 
 /// <summary>
-/// Strict WITS Level 0 packet encoder and parser ("&&\r\n<4-digit-code><value>\r\n!!\r\n").
+/// Strict WITS Level 0 packet encoder and parser ("&amp;&amp;\r\n&lt;4-digit-code&gt;&lt;value&gt;\r\n!!\r\n").
 /// Guarantees CultureInfo.InvariantCulture (decimal dot '.') on every numeric value.
 /// </summary>
 public static class WitsCodec

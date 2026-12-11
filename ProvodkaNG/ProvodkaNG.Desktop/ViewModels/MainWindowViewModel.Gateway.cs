@@ -146,12 +146,12 @@ public sealed partial class MainWindowViewModel
 
     private void InitializeGatewaySubsystem()
     {
-        _selectedWitsMode ??= WitsModeOptions[0];
-        _selectedWitsLengthUnit ??= WitsLengthUnitOptions[0];
-        _selectedWitsPressureUnit ??= WitsPressureUnitOptions[0];
-        _selectedWitsForceUnit ??= WitsForceUnitOptions[0];
-        _selectedDrillerTransport ??= DrillerTransportOptions[0];
-        _selectedDrillerProtocol ??= DrillerProtocolOptions[0];
+        SelectedWitsMode ??= WitsModeOptions[0];
+        SelectedWitsLengthUnit ??= WitsLengthUnitOptions[0];
+        SelectedWitsPressureUnit ??= WitsPressureUnitOptions[0];
+        SelectedWitsForceUnit ??= WitsForceUnitOptions[0];
+        SelectedDrillerTransport ??= DrillerTransportOptions[0];
+        SelectedDrillerProtocol ??= DrillerProtocolOptions[0];
 
         string stateDir = !string.IsNullOrWhiteSpace(_stateFilePath)
             ? (Path.GetDirectoryName(_stateFilePath) ?? AppContext.BaseDirectory)
@@ -163,9 +163,9 @@ public sealed partial class MainWindowViewModel
         var profile = _stateFilePath is not null
             ? WitsMappingProfile.LoadOrCreate(_witsMappingFilePath)
             : WitsMappingProfile.CreateDefault();
-        profile.LengthUnit = _selectedWitsLengthUnit.Unit;
-        profile.PressureUnit = _selectedWitsPressureUnit.Unit;
-        profile.ForceUnit = _selectedWitsForceUnit.Unit;
+        profile.LengthUnit = SelectedWitsLengthUnit.Unit;
+        profile.PressureUnit = SelectedWitsPressureUnit.Unit;
+        profile.ForceUnit = SelectedWitsForceUnit.Unit;
         _witsGateway.Profile = profile;
 
         PopulateWitsMappingRows(profile);
@@ -181,7 +181,7 @@ public sealed partial class MainWindowViewModel
         if (!string.IsNullOrWhiteSpace(s.WitsMode) &&
             Enum.TryParse<WitsTransportMode>(s.WitsMode, true, out var wm))
         {
-            _selectedWitsMode = WitsModeOptions.FirstOrDefault(o => o.Mode == wm) ?? WitsModeOptions[0];
+            SelectedWitsMode = WitsModeOptions.FirstOrDefault(o => o.Mode == wm) ?? WitsModeOptions[0];
         }
 
         if (!string.IsNullOrWhiteSpace(s.WitsHost)) WitsHost = s.WitsHost;
@@ -191,22 +191,22 @@ public sealed partial class MainWindowViewModel
         WitsPriorityOtkEnabled = s.WitsPriorityOtk;
 
         if (!string.IsNullOrWhiteSpace(s.WitsLengthUnit) && Enum.TryParse<WitsLengthUnit>(s.WitsLengthUnit, true, out var lu))
-            _selectedWitsLengthUnit = WitsLengthUnitOptions.FirstOrDefault(o => o.Unit == lu) ?? WitsLengthUnitOptions[0];
+            SelectedWitsLengthUnit = WitsLengthUnitOptions.FirstOrDefault(o => o.Unit == lu) ?? WitsLengthUnitOptions[0];
         if (!string.IsNullOrWhiteSpace(s.WitsPressureUnit) && Enum.TryParse<WitsPressureUnit>(s.WitsPressureUnit, true, out var pu))
-            _selectedWitsPressureUnit = WitsPressureUnitOptions.FirstOrDefault(o => o.Unit == pu) ?? WitsPressureUnitOptions[0];
+            SelectedWitsPressureUnit = WitsPressureUnitOptions.FirstOrDefault(o => o.Unit == pu) ?? WitsPressureUnitOptions[0];
         if (!string.IsNullOrWhiteSpace(s.WitsForceUnit) && Enum.TryParse<WitsForceUnit>(s.WitsForceUnit, true, out var fu))
-            _selectedWitsForceUnit = WitsForceUnitOptions.FirstOrDefault(o => o.Unit == fu) ?? WitsForceUnitOptions[0];
+            SelectedWitsForceUnit = WitsForceUnitOptions.FirstOrDefault(o => o.Unit == fu) ?? WitsForceUnitOptions[0];
 
         if (!string.IsNullOrWhiteSpace(s.DrillerPanelTransport) &&
             Enum.TryParse<DrillerPanelTransportMode>(s.DrillerPanelTransport, true, out var dt))
         {
-            _selectedDrillerTransport = DrillerTransportOptions.FirstOrDefault(o => o.Mode == dt) ?? DrillerTransportOptions[0];
+            SelectedDrillerTransport = DrillerTransportOptions.FirstOrDefault(o => o.Mode == dt) ?? DrillerTransportOptions[0];
         }
 
         if (!string.IsNullOrWhiteSpace(s.DrillerPanelProtocol) &&
             Enum.TryParse<DrillerPanelProtocolKind>(s.DrillerPanelProtocol, true, out var dp))
         {
-            _selectedDrillerProtocol = DrillerProtocolOptions.FirstOrDefault(o => o.Protocol == dp) ?? DrillerProtocolOptions[0];
+            SelectedDrillerProtocol = DrillerProtocolOptions.FirstOrDefault(o => o.Protocol == dp) ?? DrillerProtocolOptions[0];
         }
 
         if (!string.IsNullOrWhiteSpace(s.DrillerPanelSerialPort)) DrillerSerialPort = s.DrillerPanelSerialPort;

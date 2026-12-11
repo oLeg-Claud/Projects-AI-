@@ -2566,7 +2566,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Autonomous USO32 & SMP supervisor loop:
+    /// Autonomous USO32 &amp; SMP supervisor loop:
     /// 1. In USO32 mode: scans all COM/ttyUSB ports -> opens uco32 -> monitors live packet heartbeat -> auto-reinits on fault.
     /// 2. In SMP mode: opens .smp file -> streams samples -> loops or waits until closed -> resumes USO32 automatically.
     /// </summary>

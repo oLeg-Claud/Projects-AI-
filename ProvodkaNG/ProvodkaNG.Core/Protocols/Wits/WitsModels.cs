@@ -40,7 +40,7 @@ public sealed class WitsChannelMapItem
 }
 
 /// <summary>
-/// Editable JSON-backed WITS Level 0 channel mapping & unit conversion profile (based on legacy WitsCodesMWD).
+/// Editable JSON-backed WITS Level 0 channel mapping &amp; unit conversion profile (based on legacy WitsCodesMWD).
 /// </summary>
 public sealed class WitsMappingProfile
 {

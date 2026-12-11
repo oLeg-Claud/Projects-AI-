@@ -425,8 +425,11 @@ public sealed class ProvodkaDockFactory : Factory
         }
     }
 
-    public override void PinDockable(IDockable dockable)
+    public override void PinDockable(IDockable? dockable)
     {
+        if (dockable is null)
+            return;
+
         IToolDock? passedToolDock = dockable as IToolDock;
         // Unwrap if a Dock theme/chrome passes the ToolDock container (e.g. PinnedDock flyout) instead of its active Tool.
         if (passedToolDock is not null)

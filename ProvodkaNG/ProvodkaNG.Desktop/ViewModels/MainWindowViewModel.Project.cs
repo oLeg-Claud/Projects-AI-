@@ -147,14 +147,14 @@ public sealed partial class MainWindowViewModel
 
     private void InitializeProjectAndDepthSubsystem()
     {
-        _selectedDepthSource ??= DepthSourceOptions[0];
+        SelectedDepthSource ??= DepthSourceOptions[0];
         _depthDispatcher.SensorDepthsUpdated += OnSensorDepthsUpdated;
         _depthDispatcher.StatusChanged += OnDepthStatusChanged;
         _depthDispatcher.UpdateOffsets(BuildCurrentOffsets());
 
-        if (_selectedDepthSource.Kind != DepthSourceKind.Manual)
+        if (SelectedDepthSource.Kind != DepthSourceKind.Manual)
         {
-            _ = SwitchDepthSourceInternalAsync(_selectedDepthSource.Kind, autoConnectTcp: false);
+            _ = SwitchDepthSourceInternalAsync(SelectedDepthSource.Kind, autoConnectTcp: false);
         }
 
         if (!string.IsNullOrWhiteSpace(_savedLastProjectPath) && Directory.Exists(_savedLastProjectPath))
@@ -185,7 +185,7 @@ public sealed partial class MainWindowViewModel
         {
             var match = DepthSourceOptions.FirstOrDefault(o => o.Kind == kind);
             if (match is not null)
-                _selectedDepthSource = match;
+                SelectedDepthSource = match;
         }
     }
 
@@ -206,10 +206,12 @@ public sealed partial class MainWindowViewModel
         if (value is null) return;
         OnPropertyChanged(nameof(IsManualDepthSource));
         OnPropertyChanged(nameof(IsTcpDepthSource));
-        if (value.DefaultPort > 0 && !_isLoadingState)
-            DepthRemotePort = value.DefaultPort;
-
-        _ = SwitchDepthSourceInternalAsync(value.Kind, autoConnectTcp: false);
+        if (!_isLoadingState)
+        {
+            if (value.DefaultPort > 0)
+                DepthRemotePort = value.DefaultPort;
+            _ = SwitchDepthSourceInternalAsync(value.Kind, autoConnectTcp: false);
+        }
         SaveSettingsIfReady();
     }
 

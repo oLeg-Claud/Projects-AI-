@@ -210,7 +210,7 @@ public abstract class TcpDepthProviderBase : IDepthProvider
 
 /// <summary>
 /// WITS Level 0 depth provider: extracts bottom-hole depth (0108) and bit depth (0110)
-/// from incoming && ... !! frames over TCP or direct WITS gateway push.
+/// from incoming &amp;&amp; ... !! frames over TCP or direct WITS gateway push.
 /// </summary>
 public sealed class WitsDepthProvider : TcpDepthProviderBase
 {

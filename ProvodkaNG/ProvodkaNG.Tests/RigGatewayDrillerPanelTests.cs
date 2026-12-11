@@ -85,7 +85,7 @@ public sealed class RigGatewayDrillerPanelTests : IDisposable
     public void WitsCodec_EncodesRecords07_08_09_WithDecimalDot_AndParsesInboundFeetToMeters()
     {
         var profile = WitsMappingProfile.CreateDefault();
-        var depths = new SensorDepths(1500.5, 1500.25, 1487.75, 1486.25, 1498.25, DepthSourceKind.Manual, DateTimeOffset.UtcNow);
+        var depths = new SensorDepths(DepthSourceKind.Manual, 1500.5, 1500.25, 1487.75, 1486.25, 1498.25, DateTimeOffset.UtcNow);
 
         // Priority OTK (Record 07)
         var tf = new ToolfaceReading(12345, DspToolfaceChannel.Gravity, 0, 142.6, 95, 0.18);
