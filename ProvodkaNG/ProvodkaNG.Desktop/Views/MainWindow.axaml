@@ -274,6 +274,9 @@
                          Foreground="{DynamicResource AccentCyanBrush}" />
             </Border>
             <TextBlock Text="{Binding DetectedUsoLabel}"
+                       MaxWidth="260"
+                       TextTrimming="CharacterEllipsis"
+                       ToolTip.Tip="{Binding DetectedUsoLabel}"
                        FontSize="11.5"
                        FontFamily="Consolas, monospace"
                        Foreground="{DynamicResource TextPrimaryBrush}"

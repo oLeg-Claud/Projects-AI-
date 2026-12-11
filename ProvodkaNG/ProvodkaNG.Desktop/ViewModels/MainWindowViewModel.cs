@@ -99,6 +99,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool _isLoadingState;
     private bool _systemIsDark;
     private volatile bool _forceReinitRequested;
+    private volatile bool _isUsoNotFoundIdle;
+    private string? _lastUsoNotFoundDetails;
     private volatile string? _pendingSmpPath;
     private volatile bool _isSmpMode;
 
@@ -2152,6 +2154,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _pendingSmpPath = null;
         IsSmpPlayerActive = false;
         ActiveSmpFileName = string.Empty;
+        _isUsoNotFoundIdle = false;
+        _lastUsoNotFoundDetails = null;
         _forceReinitRequested = true;
         WakeSupervisor();
         StatusBanner = "Принудительный поиск и переинициализация УСО32...";
@@ -2227,6 +2231,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _pendingSmpPath = null;
         IsSmpPlayerActive = false;
         ActiveSmpFileName = string.Empty;
+        _isUsoNotFoundIdle = false;
+        _lastUsoNotFoundDetails = null;
         _forceReinitRequested = true;
         WakeSupervisor();
         StatusBanner = "Плеер .smp закрыт — возврат к автопоиску УСО32...";
@@ -2614,18 +2620,28 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private async Task RunUso32SessionAsync(CancellationToken ct)
     {
+        bool forceReinit = _forceReinitRequested;
         _forceReinitRequested = false;
-        DisposeEngine();
-        ResetSignalBuffers();
-
-        _dispatchToUi(() =>
+        if (forceReinit)
         {
-            IsConnected = false;
-            IsUsoV2Active = false;
-            ModeBadge = "ПОИСК УСО32";
-            DetectedUsoLabel = "Сканирование портов...";
-            StatusBanner = "Поиск УСО32 по COM-портам...";
-        });
+            _isUsoNotFoundIdle = false;
+            _lastUsoNotFoundDetails = null;
+        }
+
+        if (!_isUsoNotFoundIdle)
+        {
+            DisposeEngine();
+            ResetSignalBuffers();
+
+            _dispatchToUi(() =>
+            {
+                IsConnected = false;
+                IsUsoV2Active = false;
+                ModeBadge = "ПОИСК УСО32";
+                DetectedUsoLabel = "Поиск УСО32...";
+                StatusBanner = "Поиск УСО32 по COM-портам...";
+            });
+        }
 
         UsoProbeResult probe = _usoScanner();
         if (!probe.Detected || string.IsNullOrEmpty(probe.PortName))
@@ -2633,14 +2649,30 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             string details = string.IsNullOrWhiteSpace(probe.Diagnostics)
                 ? "порты не ответили"
                 : probe.Diagnostics;
-            _dispatchToUi(() =>
+
+            bool shouldUpdateText = !_isUsoNotFoundIdle ||
+                                    !string.Equals(details, _lastUsoNotFoundDetails, StringComparison.Ordinal);
+            _isUsoNotFoundIdle = true;
+            _lastUsoNotFoundDetails = details;
+
+            if (shouldUpdateText)
             {
-                DetectedUsoLabel = $"Нет УСО32 ({details})";
-                StatusBanner = $"УСО32 не найдено [{details}] — повтор через 1.5 с...";
-            });
+                _dispatchToUi(() =>
+                {
+                    IsConnected = false;
+                    IsUsoV2Active = false;
+                    ModeBadge = "НЕТ УСО32";
+                    DetectedUsoLabel = $"Нет УСО32 ({details})";
+                    StatusBanner = $"УСО32 не найдено ({details}) — ожидание подключения...";
+                });
+            }
+
             await DelayWithWakeupAsync(1500, ct);
             return;
         }
+
+        _isUsoNotFoundIdle = false;
+        _lastUsoNotFoundDetails = null;
 
         DspSettings cfg = BuildSettings(DspSourceType.LegacySerial, probe.PortName);
         if (!TryStartEngine(cfg, out DspStatusCode startRc))
@@ -2742,6 +2774,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private async Task RunSmpSessionAsync(string smpPath, CancellationToken ct)
     {
         _forceReinitRequested = false;
+        _isUsoNotFoundIdle = false;
+        _lastUsoNotFoundDetails = null;
         DisposeEngine();
         ResetSignalBuffers();
 
