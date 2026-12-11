@@ -45,6 +45,7 @@ public partial class MainWindow : Window
             vm.PickSmpFileAsync = PickSmpFileAsync;
             vm.PickProjectFolderAsync = PickProjectFolderAsync;
             vm.ShowCreateVisitDialogAsync = ShowCreateVisitDialogAsync;
+            vm.ShowCreateRunDialogAsync = ShowCreateRunDialogAsync;
             vm.SaveExportFileAsync = SaveExportFileAsync;
             vm.CaptureWindowPlacement = CaptureWindowPlacement;
             vm.RequestExit = Close;
@@ -341,6 +342,12 @@ public partial class MainWindow : Window
     {
         var dialog = new CreateVisitDialog(dialogVm);
         return await dialog.ShowDialog<CreateVisitDialogResult?>(this);
+    }
+
+    private async Task<CreateRunDialogResult?> ShowCreateRunDialogAsync(CreateRunDialogViewModel dialogVm)
+    {
+        var dialog = new CreateRunDialog(dialogVm);
+        return await dialog.ShowDialog<CreateRunDialogResult?>(this);
     }
 
     private async Task<string?> SaveExportFileAsync(string title, string suggestedFileName, string defaultExtension)

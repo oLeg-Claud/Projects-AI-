@@ -72,6 +72,9 @@ public sealed partial class MainWindowViewModel
     /// <summary>Modal CreateVisitDialog delegate wired by MainWindow.axaml.cs.</summary>
     public Func<CreateVisitDialogViewModel, Task<CreateVisitDialogResult?>>? ShowCreateVisitDialogAsync { get; set; }
 
+    /// <summary>Modal CreateRunDialog delegate wired by MainWindow.axaml.cs.</summary>
+    public Func<CreateRunDialogViewModel, Task<CreateRunDialogResult?>>? ShowCreateRunDialogAsync { get; set; }
+
     /// <summary>File save picker delegate wired by MainWindow.axaml.cs (StorageProvider.SaveFilePickerAsync).</summary>
     public Func<string, string, string, Task<string?>>? SaveExportFileAsync { get; set; }
 
@@ -494,12 +497,72 @@ public sealed partial class MainWindowViewModel
         }
     }
 
+    public CreateRunDialogViewModel BuildCreateRunDialogViewModel()
+    {
+        if (_activeProject is null)
+            throw new InvalidOperationException("Нет активного заезда для создания рейса.");
+
+        int nextRunNumber = _activeProject.Runs.Count == 0
+            ? 1
+            : _activeProject.Runs.Max(r => r.BhaRun.RunNumber) + 1;
+
+        var prevRun = _activeProject.GetActiveRun() ?? _activeProject.Runs.LastOrDefault();
+        double defaultStartMd = prevRun is not null
+            ? Math.Max(prevRun.BhaRun.EndMdM, prevRun.DepthLogs.Count > 0 ? prevRun.DepthLogs[^1].BitMdM : prevRun.BhaRun.StartMdM)
+            : Math.Max(0.0, BitMdM);
+
+        string summary = $"{_activeProject.Well.Field} / {_activeProject.Well.Pad} / {_activeProject.Well.Name} ({_activeProject.Wellbore.Name})";
+        return new CreateRunDialogViewModel(
+            projectSummaryTitle: summary,
+            projectRootDirectory: _activeProject.RootDirectory,
+            nextRunNumber: nextRunNumber,
+            defaultBhaDescription: BhaDescription,
+            defaultBitDiameterMm: BhaBitDiameterMm,
+            defaultStartMdM: defaultStartMd,
+            defaultOffsets: BuildCurrentOffsets());
+    }
+
+    public RunWorkspace CreateRunFromDialogResult(CreateRunDialogResult result)
+    {
+        if (_activeProject is null)
+            throw new InvalidOperationException("Нет активного заезда для создания рейса.");
+
+        SaveProjectDocuments();
+        var nextRun = _projectStore.CreateNextRun(_activeProject, result.BhaRun);
+
+        ProjectRuns.Add(nextRun);
+        SelectRunInternal(nextRun.BhaRun.RunNumber);
+        RefreshProjectViews();
+        AppendEventLog("ПРОЕКТ", $"Открыт новый рейс {nextRun.RunCode} ({nextRun.BhaRun.Name}, {nextRun.BhaRun.BhaDescription}).");
+        StatusBanner = $"Создан новый рейс: {nextRun.RunCode}";
+        SaveSettingsIfReady();
+        return nextRun;
+    }
+
     [RelayCommand]
-    private void CreateNewRun()
+    private async Task CreateNewRunAsync()
     {
         if (_activeProject is null)
         {
             StatusBanner = "Сначала создайте или откройте заезд WITSML.";
+            return;
+        }
+
+        if (ShowCreateRunDialogAsync is not null)
+        {
+            var dialogVm = BuildCreateRunDialogViewModel();
+            CreateRunDialogResult? result = await ShowCreateRunDialogAsync(dialogVm);
+            if (result is null) return;
+
+            try
+            {
+                CreateRunFromDialogResult(result);
+            }
+            catch (Exception ex)
+            {
+                StatusBanner = $"Ошибка создания рейса: {ex.Message}";
+                AppendEventLog("ПРОЕКТ", StatusBanner);
+            }
             return;
         }
 

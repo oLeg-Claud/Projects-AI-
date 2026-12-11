@@ -218,6 +218,37 @@ public sealed class WitsmlDepthExportTests : IDisposable
         Assert.False(dlg.CanCreate);
         dlg.ConfirmOverwrite = true;
         Assert.True(dlg.CanCreate);
+
+        // Create Run 2 via CreateRunDialogViewModel -> validates bharun.xml required fields
+        var runDlg = vm.BuildCreateRunDialogViewModel();
+        Assert.Equal(2, runDlg.NextRunNumber);
+        Assert.True(runDlg.CanCreate);
+
+        runDlg.BhaDescription = "";
+        Assert.False(runDlg.CanCreate);
+        Assert.False(runDlg.TryBuildResult(out _));
+
+        runDlg.BhaDescription = "КНБК 155.6 ЗТС+НДМ (Рейс 2)";
+        runDlg.BitDiameterMmText = "0";
+        Assert.False(runDlg.CanCreate);
+
+        runDlg.BitDiameterMmText = "155.6";
+        runDlg.ReasonTrip = "Смена долота";
+        runDlg.StartMdText = "1450.5";
+        runDlg.MkonecZtsText = "11.8";
+        runDlg.MkonecGkZtsText = "13.4";
+        runDlg.MkonecNdmText = "1.9";
+        Assert.True(runDlg.CanCreate);
+        Assert.True(runDlg.TryBuildResult(out var runResult));
+        Assert.NotNull(runResult);
+
+        var run2 = vm.CreateRunFromDialogResult(runResult!);
+        Assert.Equal(2, run2.BhaRun.RunNumber);
+        Assert.Equal("Смена долота", run2.BhaRun.ReasonTrip);
+        Assert.Equal(155.6, run2.BhaRun.BitDiameterMm, 2);
+        Assert.Equal(11.8, run2.BhaRun.Offsets.MkonecZtsM, 3);
+        Assert.Equal(11.8, vm.OffsetMkonecZtsM, 3);
+        Assert.True(File.Exists(Path.Combine(ws.RootDirectory, "Рейс_02", "bharun.xml")));
     }
 
     [Fact]

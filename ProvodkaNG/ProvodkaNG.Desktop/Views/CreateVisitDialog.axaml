@@ -20,7 +20,7 @@
                  FontSize="16"
                  FontWeight="Bold"
                  Foreground="{DynamicResource AccentCyanBrush}" />
-      <TextBlock Text="Заполните обязательные поля well.xml и wellbore.xml (отмечены *). Закрытие окна заблокировано до заполнения всех обязательных полей."
+      <TextBlock Text="Заполните обязательные поля well.xml и wellbore.xml (отмечены *). Создать заезд можно после заполнения всех обязательных полей."
                  FontSize="11.5"
                  Foreground="{DynamicResource TextSecondaryBrush}"
                  TextWrapping="Wrap" />
@@ -311,6 +311,7 @@
                 Padding="16,6"
                 Click="CreateButton_Click" />
         <Button Content="Отмена"
+                IsCancel="True"
                 Padding="14,6"
                 ToolTip.Tip="Отменить создание заезда"
                 Click="CancelButton_Click" />

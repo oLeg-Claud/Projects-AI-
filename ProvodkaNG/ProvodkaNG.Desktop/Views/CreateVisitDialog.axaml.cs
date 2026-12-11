@@ -8,7 +8,6 @@ namespace ProvodkaNG.Desktop.Views;
 public partial class CreateVisitDialog : Window
 {
     private readonly CreateVisitDialogViewModel _viewModel;
-    private bool _allowClose;
 
     public CreateVisitDialog() : this(new CreateVisitDialogViewModel())
     {
@@ -21,42 +20,16 @@ public partial class CreateVisitDialog : Window
         DataContext = viewModel;
     }
 
-    protected override void OnClosing(WindowClosingEventArgs e)
-    {
-        if (!_allowClose)
-        {
-            _viewModel.Revalidate();
-            if (!_viewModel.AreRequiredFieldsValid)
-            {
-                e.Cancel = true;
-                _viewModel.NotifyCloseBlocked();
-                base.OnClosing(e);
-                return;
-            }
-        }
-
-        base.OnClosing(e);
-    }
-
     private void CreateButton_Click(object? sender, RoutedEventArgs e)
     {
         if (!_viewModel.TryBuildResult(out CreateVisitDialogResult? result) || result is null)
             return;
 
-        _allowClose = true;
         Close(result);
     }
 
     private void CancelButton_Click(object? sender, RoutedEventArgs e)
     {
-        _viewModel.Revalidate();
-        if (!_viewModel.AreRequiredFieldsValid)
-        {
-            _viewModel.NotifyCloseBlocked();
-            return;
-        }
-
-        _allowClose = true;
         Close(null);
     }
 

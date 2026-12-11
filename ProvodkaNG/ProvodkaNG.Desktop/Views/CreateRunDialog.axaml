@@ -1,0 +1,178 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:ProvodkaNG.Desktop.ViewModels"
+        x:Class="ProvodkaNG.Desktop.Views.CreateRunDialog"
+        x:DataType="vm:CreateRunDialogViewModel"
+        Title="Создание нового рейса (bharun.xml)"
+        Width="720"
+        Height="560"
+        MinWidth="660"
+        MinHeight="510"
+        CanResize="True"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource BgCanvasBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}">
+
+  <Grid RowDefinitions="Auto,*,Auto" Margin="14" RowSpacing="10">
+    <!-- Header -->
+    <StackPanel Grid.Row="0" Spacing="3">
+      <TextBlock Text="СОЗДАНИЕ НОВОГО РЕЙСА (bharun.xml)"
+                 FontSize="16"
+                 FontWeight="Bold"
+                 Foreground="{DynamicResource AccentCyanBrush}" />
+      <TextBlock Text="Заполните обязательные параметры рейса, КНБК и «мёртвых концов» (отмечены *)."
+                 FontSize="11.5"
+                 Foreground="{DynamicResource TextSecondaryBrush}"
+                 TextWrapping="Wrap" />
+    </StackPanel>
+
+    <!-- Main Form -->
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+      <StackPanel Spacing="10" Margin="0,0,6,0">
+        <!-- Context Banner -->
+        <Border Classes="kpi-card" Padding="10">
+          <StackPanel Spacing="4">
+            <TextBlock Text="АКТИВНЫЙ ЗАЕЗД И ПАПКА РЕЙСА" Classes="kpi-label" Foreground="{DynamicResource AccentAmberBrush}" />
+            <TextBlock Text="{Binding ProjectSummaryTitle}" FontSize="12.5" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding RunFolderPath}"
+                       FontSize="11.5"
+                       FontFamily="Consolas, monospace"
+                       Foreground="{DynamicResource AccentCyanBrush}"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+
+        <!-- BHA Run Passport -->
+        <Border Classes="kpi-card" Padding="10">
+          <StackPanel Spacing="7">
+            <TextBlock Text="ПАРАМЕТРЫ РЕЙСА И КНБК (bharun.xml)" Classes="kpi-label" Foreground="{DynamicResource AccentAmberBrush}" />
+
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+              <StackPanel Grid.Column="0" Spacing="2">
+                <TextBlock Text="Название рейса * (&lt;name&gt;)" FontSize="11.5" />
+                <TextBox Text="{Binding RunName, Mode=TwoWay}" PlaceholderText="Например: Рейс 02" FontSize="11.5" />
+                <TextBlock Text="{Binding RunNameError}"
+                           IsVisible="{Binding RunNameError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic" />
+              </StackPanel>
+
+              <StackPanel Grid.Column="1" Spacing="2">
+                <TextBlock Text="Причина спуска * (&lt;reasonTrip&gt;)" FontSize="11.5" />
+                <Grid ColumnDefinitions="*,140" ColumnSpacing="6">
+                  <TextBox Grid.Column="0" Text="{Binding ReasonTrip, Mode=TwoWay}" PlaceholderText="Бурение" FontSize="11.5" />
+                  <ComboBox Grid.Column="1"
+                            ItemsSource="{Binding ReasonTripPresets}"
+                            SelectedItem="{Binding SelectedReasonPreset, Mode=TwoWay}"
+                            PlaceholderText="Шаблон..."
+                            HorizontalAlignment="Stretch"
+                            FontSize="11" />
+                </Grid>
+                <TextBlock Text="{Binding ReasonTripError}"
+                           IsVisible="{Binding ReasonTripError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic" />
+              </StackPanel>
+            </Grid>
+
+            <StackPanel Spacing="2">
+              <TextBlock Text="Компоновка КНБК * (&lt;tubular&gt;)" FontSize="11.5" />
+              <TextBox Text="{Binding BhaDescription, Mode=TwoWay}" PlaceholderText="Например: КНБК 215.9 ЗТС + НДМ" FontSize="11.5" />
+              <TextBlock Text="{Binding BhaDescriptionError}"
+                         IsVisible="{Binding BhaDescriptionError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                         Foreground="{DynamicResource StatusAlarmBrush}"
+                         FontSize="10.5"
+                         FontStyle="Italic" />
+            </StackPanel>
+
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+              <StackPanel Grid.Column="0" Spacing="2">
+                <TextBlock Text="Диаметр долота (мм) *" FontSize="11.5" />
+                <TextBox Text="{Binding BitDiameterMmText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                <TextBlock Text="{Binding BitDiameterError}"
+                           IsVisible="{Binding BitDiameterError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic" />
+              </StackPanel>
+
+              <StackPanel Grid.Column="1" Spacing="2">
+                <TextBlock Text="Начальная глубина MD (м) *" FontSize="11.5" />
+                <TextBox Text="{Binding StartMdText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                <TextBlock Text="{Binding StartMdError}"
+                           IsVisible="{Binding StartMdError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic" />
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </Border>
+
+        <!-- Sensor Offsets ("Мёртвые концы") -->
+        <Border Classes="kpi-card" Padding="10">
+          <StackPanel Spacing="7">
+            <TextBlock Text="«МЁРТВЫЕ КОНЦЫ» ДАТЧИКОВ (tubularSensorOffsets, м)" Classes="kpi-label" Foreground="{DynamicResource AccentCyanBrush}" />
+
+            <Grid ColumnDefinitions="*,*,*" ColumnSpacing="10">
+              <StackPanel Grid.Column="0" Spacing="2">
+                <TextBlock Text="mkonec_zts (ЗТС, м) *" FontSize="11.5" />
+                <TextBox Text="{Binding MkonecZtsText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                <TextBlock Text="{Binding MkonecZtsError}"
+                           IsVisible="{Binding MkonecZtsError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic" />
+              </StackPanel>
+
+              <StackPanel Grid.Column="1" Spacing="2">
+                <TextBlock Text="mkonec_gkzts (ГК, м) *" FontSize="11.5" />
+                <TextBox Text="{Binding MkonecGkZtsText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                <TextBlock Text="{Binding MkonecGkZtsError}"
+                           IsVisible="{Binding MkonecGkZtsError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic" />
+              </StackPanel>
+
+              <StackPanel Grid.Column="2" Spacing="2">
+                <TextBlock Text="mkonec_ndm (НДМ, м) *" FontSize="11.5" />
+                <TextBox Text="{Binding MkonecNdmText, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                <TextBlock Text="{Binding MkonecNdmError}"
+                           IsVisible="{Binding MkonecNdmError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic" />
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Footer -->
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+      <TextBlock Grid.Column="0"
+                 Text="{Binding ValidationSummary}"
+                 Foreground="{DynamicResource TextSecondaryBrush}"
+                 FontSize="11"
+                 VerticalAlignment="Center"
+                 TextWrapping="Wrap" />
+
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <Button Content="Создать рейс"
+                IsEnabled="{Binding CanCreate}"
+                IsDefault="True"
+                FontWeight="SemiBold"
+                Padding="16,6"
+                Click="CreateButton_Click" />
+        <Button Content="Отмена"
+                IsCancel="True"
+                Padding="14,6"
+                Click="CancelButton_Click" />
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>
