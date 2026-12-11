@@ -337,7 +337,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
         using var vm = new MainWindowViewModel(
             engineFactory: _ => new StubEngineClient(),
             uiDispatcher: a => a(),
-            usoScanner: () => new UsoProbeResult("COM1", false, 0, DspStatusCode.ErrorOpenPort),
+            usoScanner: () => new UsoProbeResult("COM1", false, 0, DspStatusCode.PortOpenError),
             autoStart: false,
             stateFilePath: stateFile);
 

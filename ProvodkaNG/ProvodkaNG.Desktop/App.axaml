@@ -804,175 +804,379 @@
       </Grid>
     </DataTemplate>
 
-    <!-- 11. Центральный документ: Документы WITSML -->
+    <!-- 11. Центральный документ: Документы WITSML + Шлюз буровой (WITS Level 0 / Пульт ПБ) -->
     <DataTemplate x:DataType="dp:WitsmlProjectDocument">
-      <ScrollViewer VerticalScrollBarVisibility="Auto" Background="{DynamicResource BgPanelBrush}">
-        <StackPanel Spacing="10" Margin="12">
-          <!-- Project Toolbar -->
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <StackPanel Grid.Column="0" Spacing="2">
-              <TextBlock Text="ПРОЕКТ ЗАЕЗДА WITSML 1.4.1.1" Classes="section-title" />
-              <TextBlock Text="{Binding Main.ProjectRootPath}"
-                         FontSize="11"
-                         FontFamily="Consolas, monospace"
-                         Foreground="{DynamicResource TextSecondaryBrush}"
-                         TextWrapping="Wrap" />
-            </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-              <Button Content="Создать заезд..." Command="{Binding Main.CreateProjectCommand}" Padding="9,4" FontSize="11.5" />
-              <Button Content="Открыть..." Command="{Binding Main.OpenProjectCommand}" Padding="9,4" FontSize="11.5" />
-              <Button Content="+ Новый рейс" Command="{Binding Main.CreateNewRunCommand}" IsEnabled="{Binding Main.HasActiveProject}" Padding="9,4" FontSize="11.5" />
-              <Button Content="Сохранить XML" Command="{Binding Main.SaveProjectDocumentsCommand}" IsEnabled="{Binding Main.HasActiveProject}" FontWeight="SemiBold" Padding="9,4" FontSize="11.5" />
-            </StackPanel>
-          </Grid>
-
-          <!-- Run Selector Chips -->
-          <Border Classes="kpi-card" Padding="8,6" IsVisible="{Binding Main.HasActiveProject}">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <TextBlock Text="РЕЙСЫ ЗАЕЗДА:" Classes="kpi-label" VerticalAlignment="Center" />
-              <ItemsControl ItemsSource="{Binding Main.ProjectRunChips}">
-                <ItemsControl.ItemsPanel>
-                  <ItemsPanelTemplate>
-                    <StackPanel Orientation="Horizontal" Spacing="6" />
-                  </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:ProjectRunChipViewModel">
-                    <Button Content="{Binding RunCode}"
-                            Command="{Binding SelectCommand}"
-                            Padding="10,3"
-                            FontSize="11.5"
-                            FontFamily="Consolas, monospace" />
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-              <TextBlock Text="{Binding Main.ActiveRunBadge, StringFormat='Активный: {0}'}"
-                         FontSize="11.5"
-                         FontWeight="Bold"
-                         Foreground="{DynamicResource AccentCyanBrush}"
-                         VerticalAlignment="Center"
-                         Margin="8,0,0,0" />
-            </StackPanel>
-          </Border>
-
-          <!-- Well & Wellbore Passport + BHA Sensor Offsets -->
-          <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-            <!-- well.xml & wellbore.xml -->
-            <Border Grid.Column="0" Classes="kpi-card" Padding="10">
-              <StackPanel Spacing="6">
-                <TextBlock Text="ПАСПОРТ СКВАЖИНЫ И СТВОЛА (well.xml / wellbore.xml)" Classes="kpi-label" Foreground="{DynamicResource AccentAmberBrush}" />
-                <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
-                  <TextBlock Grid.Row="0" Grid.Column="0" Text="Месторождение" VerticalAlignment="Center" FontSize="11.5" />
-                  <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding Main.WellFieldName, Mode=TwoWay}" FontSize="11.5" />
-
-                  <TextBlock Grid.Row="1" Grid.Column="0" Text="Куст" VerticalAlignment="Center" FontSize="11.5" />
-                  <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Main.WellPadName, Mode=TwoWay}" FontSize="11.5" />
-
-                  <TextBlock Grid.Row="2" Grid.Column="0" Text="Скважина / Ствол" VerticalAlignment="Center" FontSize="11.5" />
-                  <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
-                    <TextBox Grid.Column="0" Text="{Binding Main.WellName, Mode=TwoWay}" FontSize="11.5" />
-                    <TextBox Grid.Column="1" Text="{Binding Main.WellboreName, Mode=TwoWay}" FontSize="11.5" />
-                  </Grid>
-
-                  <TextBlock Grid.Row="3" Grid.Column="0" Text="Заказчик" VerticalAlignment="Center" FontSize="11.5" />
-                  <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding Main.WellOperatorName, Mode=TwoWay}" FontSize="11.5" />
-
-                  <TextBlock Grid.Row="4" Grid.Column="0" Text="H оп. (нТл) / Dip (°)" VerticalAlignment="Center" FontSize="11.5" />
-                  <Grid Grid.Row="4" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
-                    <TextBox Grid.Column="0" Text="{Binding Main.WellboreRefHopNt, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
-                    <TextBox Grid.Column="1" Text="{Binding Main.WellboreRefDipDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
-                  </Grid>
-
-                  <TextBlock Grid.Row="5" Grid.Column="0" Text="Склонение / Сближ. (°)" VerticalAlignment="Center" FontSize="11.5" />
-                  <Grid Grid.Row="5" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
-                    <TextBox Grid.Column="0" Text="{Binding Main.WellboreRefDecDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
-                    <TextBox Grid.Column="1" Text="{Binding Main.WellboreMeridianConvDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
-                  </Grid>
-
-                  <TextBlock Grid.Row="6" Grid.Column="0" Text="Аз.проф (°) / Забой (м)" VerticalAlignment="Center" FontSize="11.5" />
-                  <Grid Grid.Row="6" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
-                    <TextBox Grid.Column="0" Text="{Binding Main.WellboreRefAzOpDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
-                    <TextBox Grid.Column="1" Text="{Binding Main.WellborePlannedMdM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
-                  </Grid>
-                </Grid>
-              </StackPanel>
-            </Border>
-
-            <!-- bharun.xml + Outbox Sync -->
-            <StackPanel Grid.Column="1" Spacing="10">
-              <Border Classes="kpi-card" Padding="10">
-                <StackPanel Spacing="6">
-                  <TextBlock Text="КНБК И «МЕРТВЫЕ КОНЦЫ» (bharun.xml)" Classes="kpi-label" Foreground="{DynamicResource AccentCyanBrush}" />
-                  <Grid ColumnDefinitions="155,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
-                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Компоновка КНБК" VerticalAlignment="Center" FontSize="11.5" />
-                    <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding Main.BhaDescription, Mode=TwoWay}" FontSize="11.5" />
-
-                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Диаметр долота (мм)" VerticalAlignment="Center" FontSize="11.5" />
-                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Main.BhaBitDiameterMm, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
-
-                    <TextBlock Grid.Row="2" Grid.Column="0" Text="mkonec_zts (ЗТС, м)" VerticalAlignment="Center" FontSize="11.5" />
-                    <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Main.OffsetMkonecZtsM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
-
-                    <TextBlock Grid.Row="3" Grid.Column="0" Text="mkonec_gkzts (ГК, м)" VerticalAlignment="Center" FontSize="11.5" />
-                    <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding Main.OffsetMkonecGkZtsM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
-
-                    <TextBlock Grid.Row="4" Grid.Column="0" Text="mkonec_ndm (НДМ, м)" VerticalAlignment="Center" FontSize="11.5" />
-                    <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding Main.OffsetMkonecNdmM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
-                  </Grid>
-                </StackPanel>
-              </Border>
-
-              <Border Classes="kpi-card" Padding="10">
-                <StackPanel Spacing="6">
-                  <TextBlock Text="СИНХРОНИЗАЦИЯ С ЦСБ (WITSML SOAP OUTBOX)" Classes="kpi-label" Foreground="{DynamicResource AccentAmberBrush}" />
-                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                    <TextBox Grid.Column="0"
-                             Text="{Binding Main.WitsmlServerUrl, Mode=TwoWay}"
-                             Watermark="https://witsml.server/WMLS.asmx"
-                             FontFamily="Consolas, monospace"
-                             FontSize="11.5" />
-                    <Button Grid.Column="1"
-                            Content="Отправить"
-                            Command="{Binding Main.SyncOutboxNowCommand}"
-                            IsEnabled="{Binding Main.HasActiveProject}"
-                            Padding="10,4"
-                            FontSize="11.5" />
-                  </Grid>
-                  <TextBlock Text="{Binding Main.OutboxStatusText}"
+      <TabControl Background="{DynamicResource BgPanelBrush}" Padding="0">
+        <TabItem Header="Паспорт WITSML 1.4.1.1">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Background="{DynamicResource BgPanelBrush}">
+            <StackPanel Spacing="10" Margin="12">
+              <!-- Project Toolbar -->
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="ПРОЕКТ ЗАЕЗДА WITSML 1.4.1.1" Classes="section-title" />
+                  <TextBlock Text="{Binding Main.ProjectRootPath}"
                              FontSize="11"
                              FontFamily="Consolas, monospace"
-                             Foreground="{DynamicResource TextSecondaryBrush}" />
+                             Foreground="{DynamicResource TextSecondaryBrush}"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <Button Content="Создать заезд..." Command="{Binding Main.CreateProjectCommand}" Padding="9,4" FontSize="11.5" />
+                  <Button Content="Открыть..." Command="{Binding Main.OpenProjectCommand}" Padding="9,4" FontSize="11.5" />
+                  <Button Content="+ Новый рейс" Command="{Binding Main.CreateNewRunCommand}" IsEnabled="{Binding Main.HasActiveProject}" Padding="9,4" FontSize="11.5" />
+                  <Button Content="Сохранить XML" Command="{Binding Main.SaveProjectDocumentsCommand}" IsEnabled="{Binding Main.HasActiveProject}" FontWeight="SemiBold" Padding="9,4" FontSize="11.5" />
+                </StackPanel>
+              </Grid>
+
+              <!-- Run Selector Chips -->
+              <Border Classes="kpi-card" Padding="8,6" IsVisible="{Binding Main.HasActiveProject}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="РЕЙСЫ ЗАЕЗДА:" Classes="kpi-label" VerticalAlignment="Center" />
+                  <ItemsControl ItemsSource="{Binding Main.ProjectRunChips}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" Spacing="6" />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:ProjectRunChipViewModel">
+                        <Button Content="{Binding RunCode}"
+                                Command="{Binding SelectCommand}"
+                                Padding="10,3"
+                                FontSize="11.5"
+                                FontFamily="Consolas, monospace" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <TextBlock Text="{Binding Main.ActiveRunBadge, StringFormat='Активный: {0}'}"
+                             FontSize="11.5"
+                             FontWeight="Bold"
+                             Foreground="{DynamicResource AccentCyanBrush}"
+                             VerticalAlignment="Center"
+                             Margin="8,0,0,0" />
+                </StackPanel>
+              </Border>
+
+              <!-- Well & Wellbore Passport + BHA Sensor Offsets -->
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                <!-- well.xml & wellbore.xml -->
+                <Border Grid.Column="0" Classes="kpi-card" Padding="10">
+                  <StackPanel Spacing="6">
+                    <TextBlock Text="ПАСПОРТ СКВАЖИНЫ И СТВОЛА (well.xml / wellbore.xml)" Classes="kpi-label" Foreground="{DynamicResource AccentAmberBrush}" />
+                    <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
+                      <TextBlock Grid.Row="0" Grid.Column="0" Text="Месторождение" VerticalAlignment="Center" FontSize="11.5" />
+                      <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding Main.WellFieldName, Mode=TwoWay}" FontSize="11.5" />
+
+                      <TextBlock Grid.Row="1" Grid.Column="0" Text="Куст" VerticalAlignment="Center" FontSize="11.5" />
+                      <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Main.WellPadName, Mode=TwoWay}" FontSize="11.5" />
+
+                      <TextBlock Grid.Row="2" Grid.Column="0" Text="Скважина / Ствол" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
+                        <TextBox Grid.Column="0" Text="{Binding Main.WellName, Mode=TwoWay}" FontSize="11.5" />
+                        <TextBox Grid.Column="1" Text="{Binding Main.WellboreName, Mode=TwoWay}" FontSize="11.5" />
+                      </Grid>
+
+                      <TextBlock Grid.Row="3" Grid.Column="0" Text="Заказчик" VerticalAlignment="Center" FontSize="11.5" />
+                      <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding Main.WellOperatorName, Mode=TwoWay}" FontSize="11.5" />
+
+                      <TextBlock Grid.Row="4" Grid.Column="0" Text="H оп. (нТл) / Dip (°)" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="4" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
+                        <TextBox Grid.Column="0" Text="{Binding Main.WellboreRefHopNt, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                        <TextBox Grid.Column="1" Text="{Binding Main.WellboreRefDipDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                      </Grid>
+
+                      <TextBlock Grid.Row="5" Grid.Column="0" Text="Склонение / Сближ. (°)" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="5" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
+                        <TextBox Grid.Column="0" Text="{Binding Main.WellboreRefDecDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                        <TextBox Grid.Column="1" Text="{Binding Main.WellboreMeridianConvDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                      </Grid>
+
+                      <TextBlock Grid.Row="6" Grid.Column="0" Text="Аз.проф (°) / Забой (м)" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="6" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
+                        <TextBox Grid.Column="0" Text="{Binding Main.WellboreRefAzOpDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                        <TextBox Grid.Column="1" Text="{Binding Main.WellborePlannedMdM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                      </Grid>
+                    </Grid>
+                  </StackPanel>
+                </Border>
+
+                <!-- bharun.xml + Outbox Sync -->
+                <StackPanel Grid.Column="1" Spacing="10">
+                  <Border Classes="kpi-card" Padding="10">
+                    <StackPanel Spacing="6">
+                      <TextBlock Text="КНБК И «МЕРТВЫЕ КОНЦЫ» (bharun.xml)" Classes="kpi-label" Foreground="{DynamicResource AccentCyanBrush}" />
+                      <Grid ColumnDefinitions="155,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Компоновка КНБК" VerticalAlignment="Center" FontSize="11.5" />
+                        <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding Main.BhaDescription, Mode=TwoWay}" FontSize="11.5" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Диаметр долота (мм)" VerticalAlignment="Center" FontSize="11.5" />
+                        <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Main.BhaBitDiameterMm, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="mkonec_zts (ЗТС, м)" VerticalAlignment="Center" FontSize="11.5" />
+                        <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Main.OffsetMkonecZtsM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="mkonec_gkzts (ГК, м)" VerticalAlignment="Center" FontSize="11.5" />
+                        <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding Main.OffsetMkonecGkZtsM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+
+                        <TextBlock Grid.Row="4" Grid.Column="0" Text="mkonec_ndm (НДМ, м)" VerticalAlignment="Center" FontSize="11.5" />
+                        <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding Main.OffsetMkonecNdmM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                      </Grid>
+                    </StackPanel>
+                  </Border>
+
+                  <Border Classes="kpi-card" Padding="10">
+                    <StackPanel Spacing="6">
+                      <TextBlock Text="СИНХРОНИЗАЦИЯ С ЦСБ (WITSML SOAP OUTBOX)" Classes="kpi-label" Foreground="{DynamicResource AccentAmberBrush}" />
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                        <TextBox Grid.Column="0"
+                                 Text="{Binding Main.WitsmlServerUrl, Mode=TwoWay}"
+                                 Watermark="https://witsml.server/WMLS.asmx"
+                                 FontFamily="Consolas, monospace"
+                                 FontSize="11.5" />
+                        <Button Grid.Column="1"
+                                Content="Отправить"
+                                Command="{Binding Main.SyncOutboxNowCommand}"
+                                IsEnabled="{Binding Main.HasActiveProject}"
+                                Padding="10,4"
+                                FontSize="11.5" />
+                      </Grid>
+                      <TextBlock Text="{Binding Main.OutboxStatusText}"
+                                 FontSize="11"
+                                 FontFamily="Consolas, monospace"
+                                 Foreground="{DynamicResource TextSecondaryBrush}" />
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+              </Grid>
+
+              <!-- Project WITSML Document Tree -->
+              <Border Classes="kpi-card" Padding="10">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="ФАЙЛЫ ЗАЕЗДА WITSML 1.4.1.1" Classes="kpi-label" />
+                  <ItemsControl ItemsSource="{Binding Main.ProjectFileNodes}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:ProjectFileNodeViewModel">
+                        <Grid ColumnDefinitions="240,*" ColumnSpacing="10" Margin="0,2">
+                          <TextBlock Grid.Column="0"
+                                     Text="{Binding DisplayName}"
+                                     FontSize="11.5"
+                                     FontWeight="SemiBold"
+                                     FontFamily="Consolas, monospace"
+                                     Foreground="{DynamicResource AccentCyanBrush}" />
+                          <TextBlock Grid.Column="1"
+                                     Text="{Binding RoleDescription}"
+                                     FontSize="11.5"
+                                     Foreground="{DynamicResource TextSecondaryBrush}" />
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
                 </StackPanel>
               </Border>
             </StackPanel>
-          </Grid>
+          </ScrollViewer>
+        </TabItem>
 
-          <!-- Project WITSML Document Tree -->
-          <Border Classes="kpi-card" Padding="10">
-            <StackPanel Spacing="6">
-              <TextBlock Text="ФАЙЛЫ ЗАЕЗДА WITSML 1.4.1.1" Classes="kpi-label" />
-              <ItemsControl ItemsSource="{Binding Main.ProjectFileNodes}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:ProjectFileNodeViewModel">
-                    <Grid ColumnDefinitions="240,*" ColumnSpacing="10" Margin="0,2">
-                      <TextBlock Grid.Column="0"
-                                 Text="{Binding DisplayName}"
-                                 FontSize="11.5"
-                                 FontWeight="SemiBold"
-                                 FontFamily="Consolas, monospace"
-                                 Foreground="{DynamicResource AccentCyanBrush}" />
-                      <TextBlock Grid.Column="1"
-                                 Text="{Binding RoleDescription}"
-                                 FontSize="11.5"
-                                 Foreground="{DynamicResource TextSecondaryBrush}" />
+        <TabItem Header="Шлюз буровой (WITS Level 0 / Пульт ПБ)">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Background="{DynamicResource BgPanelBrush}">
+            <StackPanel Spacing="10" Margin="12">
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                <!-- Left Card: WITS Level 0 Gateway -->
+                <Border Grid.Column="0" Classes="kpi-card" Padding="10">
+                  <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Grid.Column="0" Text="ШЛЮЗ WITS LEVEL 0 (&amp;&amp; ... !!)" Classes="kpi-label" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
+                      <Button Grid.Column="1"
+                              Content="{Binding Main.WitsToggleButtonText}"
+                              Command="{Binding Main.ToggleWitsGatewayCommand}"
+                              FontWeight="SemiBold"
+                              Padding="10,4"
+                              FontSize="11.5" />
                     </Grid>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
+
+                    <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="5" ColumnSpacing="6">
+                      <TextBlock Grid.Row="0" Grid.Column="0" Text="Режим транспорта" VerticalAlignment="Center" FontSize="11.5" />
+                      <ComboBox Grid.Row="0" Grid.Column="1"
+                                ItemsSource="{Binding Main.WitsModeOptions}"
+                                SelectedItem="{Binding Main.SelectedWitsMode, Mode=TwoWay}"
+                                HorizontalAlignment="Stretch"
+                                FontSize="11.5">
+                        <ComboBox.ItemTemplate>
+                          <DataTemplate x:DataType="vm:WitsModeOption">
+                            <TextBlock Text="{Binding DisplayName}" />
+                          </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                      </ComboBox>
+
+                      <TextBlock Grid.Row="1" Grid.Column="0" Text="TCP Host / Port" IsVisible="{Binding Main.IsWitsTcpMode}" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*,80" ColumnSpacing="6" IsVisible="{Binding Main.IsWitsTcpMode}">
+                        <TextBox Grid.Column="0" Text="{Binding Main.WitsHost, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                        <TextBox Grid.Column="1" Text="{Binding Main.WitsPort, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                      </Grid>
+
+                      <TextBlock Grid.Row="2" Grid.Column="0" Text="COM / Baud" IsVisible="{Binding Main.IsWitsSerialMode}" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="*,85,Auto" ColumnSpacing="6" IsVisible="{Binding Main.IsWitsSerialMode}">
+                        <TextBox Grid.Column="0" Text="{Binding Main.WitsSerialPort, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                        <TextBox Grid.Column="1" Text="{Binding Main.WitsBaudRate, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                        <Button Grid.Column="2" Content="↻" Command="{Binding Main.RefreshAvailableSerialPortsCommand}" Padding="7,3" ToolTip.Tip="Обновить COM-порты" />
+                      </Grid>
+
+                      <TextBlock Grid.Row="3" Grid.Column="0" Text="Единицы обмена" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="3" Grid.Column="1" ColumnDefinitions="*,*,*" ColumnSpacing="4">
+                        <ComboBox Grid.Column="0" ItemsSource="{Binding Main.WitsLengthUnitOptions}" SelectedItem="{Binding Main.SelectedWitsLengthUnit, Mode=TwoWay}" HorizontalAlignment="Stretch" FontSize="11">
+                          <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:WitsLengthUnitOption">
+                              <TextBlock Text="{Binding DisplayName}" />
+                            </DataTemplate>
+                          </ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding Main.WitsPressureUnitOptions}" SelectedItem="{Binding Main.SelectedWitsPressureUnit, Mode=TwoWay}" HorizontalAlignment="Stretch" FontSize="11">
+                          <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:WitsPressureUnitOption">
+                              <TextBlock Text="{Binding DisplayName}" />
+                            </DataTemplate>
+                          </ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <ComboBox Grid.Column="2" ItemsSource="{Binding Main.WitsForceUnitOptions}" SelectedItem="{Binding Main.SelectedWitsForceUnit, Mode=TwoWay}" HorizontalAlignment="Stretch" FontSize="11">
+                          <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:WitsForceUnitOption">
+                              <TextBlock Text="{Binding DisplayName}" />
+                            </DataTemplate>
+                          </ComboBox.ItemTemplate>
+                        </ComboBox>
+                      </Grid>
+
+                      <CheckBox Grid.Row="4" Grid.Column="1"
+                                Content="Приоритетная маршрутизация ОТК (без ожидания полного кадра)"
+                                IsChecked="{Binding Main.WitsPriorityOtkEnabled, Mode=TwoWay}"
+                                FontSize="11" />
+                    </Grid>
+
+                    <Border Background="{DynamicResource BgCanvasBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,5">
+                      <StackPanel Spacing="3">
+                        <TextBlock Text="{Binding Main.WitsGatewayStatusText}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentCyanBrush}" />
+                        <UniformGrid Columns="4">
+                          <TextBlock Text="{Binding Main.WitsTxPackets, StringFormat='TX: {0}'}" FontSize="11" FontFamily="Consolas, monospace" />
+                          <TextBlock Text="{Binding Main.WitsPriorityOtkTxPackets, StringFormat='ОТК prio: {0}'}" FontSize="11" FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentAmberBrush}" />
+                          <TextBlock Text="{Binding Main.WitsRxPackets, StringFormat='RX: {0}'}" FontSize="11" FontFamily="Consolas, monospace" />
+                          <TextBlock Text="{Binding Main.WitsConnectedClients, StringFormat='Клиенты: {0}'}" FontSize="11" FontFamily="Consolas, monospace" />
+                        </UniformGrid>
+                      </StackPanel>
+                    </Border>
+                  </StackPanel>
+                </Border>
+
+                <!-- Right Card: Driller Panel Driver (Zero-Latency) -->
+                <Border Grid.Column="1" Classes="kpi-card" Padding="10">
+                  <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Grid.Column="0" Text="ПУЛЬТ БУРИЛЬЩИКА (ZERO-LATENCY &lt; 1 МС)" Classes="kpi-label" Foreground="{DynamicResource AccentAmberBrush}" VerticalAlignment="Center" />
+                      <Button Grid.Column="1"
+                              Content="{Binding Main.DrillerToggleButtonText}"
+                              Command="{Binding Main.ToggleDrillerPanelCommand}"
+                              FontWeight="SemiBold"
+                              Padding="10,4"
+                              FontSize="11.5" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="125,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="5" ColumnSpacing="6">
+                      <TextBlock Grid.Row="0" Grid.Column="0" Text="Протокол ПБ" VerticalAlignment="Center" FontSize="11.5" />
+                      <ComboBox Grid.Row="0" Grid.Column="1"
+                                ItemsSource="{Binding Main.DrillerProtocolOptions}"
+                                SelectedItem="{Binding Main.SelectedDrillerProtocol, Mode=TwoWay}"
+                                HorizontalAlignment="Stretch"
+                                FontSize="11.5">
+                        <ComboBox.ItemTemplate>
+                          <DataTemplate x:DataType="vm:DrillerProtocolOption">
+                            <TextBlock Text="{Binding DisplayName}" />
+                          </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                      </ComboBox>
+
+                      <TextBlock Grid.Row="1" Grid.Column="0" Text="Транспорт" VerticalAlignment="Center" FontSize="11.5" />
+                      <ComboBox Grid.Row="1" Grid.Column="1"
+                                ItemsSource="{Binding Main.DrillerTransportOptions}"
+                                SelectedItem="{Binding Main.SelectedDrillerTransport, Mode=TwoWay}"
+                                HorizontalAlignment="Stretch"
+                                FontSize="11.5">
+                        <ComboBox.ItemTemplate>
+                          <DataTemplate x:DataType="vm:DrillerTransportOption">
+                            <TextBlock Text="{Binding DisplayName}" />
+                          </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                      </ComboBox>
+
+                      <TextBlock Grid.Row="2" Grid.Column="0" Text="COM / Baud" IsVisible="{Binding Main.IsDrillerSerialMode}" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="*,85" ColumnSpacing="6" IsVisible="{Binding Main.IsDrillerSerialMode}">
+                        <TextBox Grid.Column="0" Text="{Binding Main.DrillerSerialPort, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                        <TextBox Grid.Column="1" Text="{Binding Main.DrillerBaudRate, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                      </Grid>
+
+                      <TextBlock Grid.Row="3" Grid.Column="0" Text="TCP Host / Port" IsVisible="{Binding Main.IsDrillerTcpMode}" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="3" Grid.Column="1" ColumnDefinitions="*,80" ColumnSpacing="6" IsVisible="{Binding Main.IsDrillerTcpMode}">
+                        <TextBox Grid.Column="0" Text="{Binding Main.DrillerTcpHost, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                        <TextBox Grid.Column="1" Text="{Binding Main.DrillerTcpPort, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                      </Grid>
+
+                      <TextBlock Grid.Row="4" Grid.Column="0" Text="Пауза кадра (мс)" IsVisible="{Binding Main.IsDrillerNashProtocol}" VerticalAlignment="Center" FontSize="11.5" />
+                      <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding Main.DrillerInterFrameDelayMs, Mode=TwoWay}" IsVisible="{Binding Main.IsDrillerNashProtocol}" Width="80" HorizontalAlignment="Left" FontFamily="Consolas, monospace" FontSize="11.5" />
+                    </Grid>
+
+                    <Border Background="{DynamicResource BgCanvasBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,5">
+                      <StackPanel Spacing="3">
+                        <TextBlock Text="{Binding Main.DrillerPanelStatusText}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentAmberBrush}" />
+                        <UniformGrid Columns="4">
+                          <TextBlock Text="{Binding Main.DrillerTxPackets, StringFormat='TX: {0}'}" FontSize="11" FontFamily="Consolas, monospace" />
+                          <TextBlock Text="{Binding Main.DrillerRxResponses, StringFormat='RX: {0}'}" FontSize="11" FontFamily="Consolas, monospace" />
+                          <TextBlock Text="{Binding Main.DrillerLastLatencyMs, StringFormat='Задерж.: {0:0.00} мс'}" FontSize="11" FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentCyanBrush}" />
+                          <TextBlock Text="{Binding Main.DrillerDisplayPositionText, StringFormat='DISP: {0}'}" FontSize="11" FontFamily="Consolas, monospace" />
+                        </UniformGrid>
+                      </StackPanel>
+                    </Border>
+                  </StackPanel>
+                </Border>
+              </Grid>
+
+              <!-- Editable WITS Code Mapping Table (JSON-backed wits_mapping.json) -->
+              <Border Classes="kpi-card" Padding="10">
+                <StackPanel Spacing="6">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0" Text="КАРТА КОДОВ WITS (WitsCodesMWD / wits_mapping.json)" Classes="kpi-label" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                      <Button Content="Сбросить" Command="{Binding Main.ResetWitsMappingProfileCommand}" Padding="8,3" FontSize="11" />
+                      <Button Content="Сохранить JSON" Command="{Binding Main.SaveWitsMappingProfileCommand}" FontWeight="SemiBold" Padding="9,3" FontSize="11" />
+                    </StackPanel>
+                  </Grid>
+
+                  <Grid ColumnDefinitions="32,120,66,70,70,*" ColumnSpacing="6" Margin="4,0">
+                    <TextBlock Grid.Column="0" Text="ВКЛ" Classes="kpi-label" />
+                    <TextBlock Grid.Column="1" Text="ПАРАМЕТР" Classes="kpi-label" />
+                    <TextBlock Grid.Column="2" Text="КОД" Classes="kpi-label" />
+                    <TextBlock Grid.Column="3" Text="МАСШТ." Classes="kpi-label" />
+                    <TextBlock Grid.Column="4" Text="СМЕЩ." Classes="kpi-label" />
+                    <TextBlock Grid.Column="5" Text="ОПИСАНИЕ" Classes="kpi-label" />
+                  </Grid>
+
+                  <ItemsControl ItemsSource="{Binding Main.WitsMappingRows}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:WitsChannelRowViewModel">
+                        <Grid ColumnDefinitions="32,120,66,70,70,*" ColumnSpacing="6" Margin="2,2" VerticalAlignment="Center">
+                          <CheckBox Grid.Column="0" IsChecked="{Binding Enabled, Mode=TwoWay}" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="1" Text="{Binding InternalKey}" FontSize="11.5" FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
+                          <TextBox Grid.Column="2" Text="{Binding WitsCode, Mode=TwoWay}" FontSize="11" FontFamily="Consolas, monospace" />
+                          <TextBox Grid.Column="3" Text="{Binding CustomScale, Mode=TwoWay}" FontSize="11" FontFamily="Consolas, monospace" />
+                          <TextBox Grid.Column="4" Text="{Binding CustomOffset, Mode=TwoWay}" FontSize="11" FontFamily="Consolas, monospace" />
+                          <TextBlock Grid.Column="5" Text="{Binding Description}" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Border>
             </StackPanel>
-          </Border>
-        </StackPanel>
-      </ScrollViewer>
+          </ScrollViewer>
+        </TabItem>
+      </TabControl>
     </DataTemplate>
 
     <!-- 12. Центральный документ: Журнал событий -->

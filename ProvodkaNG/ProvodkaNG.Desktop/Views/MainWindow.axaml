@@ -93,6 +93,24 @@
                       IsEnabled="{Binding HasActiveProject}" />
           </MenuItem>
 
+          <MenuItem Header="_Шлюз">
+            <MenuItem Header="{Binding WitsToggleButtonText}"
+                      Command="{Binding ToggleWitsGatewayCommand}" />
+            <MenuItem Header="{Binding DrillerToggleButtonText}"
+                      Command="{Binding ToggleDrillerPanelCommand}" />
+            <Separator />
+            <MenuItem Header="Обновить список COM-портов"
+                      Command="{Binding RefreshAvailableSerialPortsCommand}" />
+            <MenuItem Header="Отправить тестовое событие WITS (Rec 09)"
+                      Command="{Binding SendTestWitsServiceEventCommand}"
+                      IsEnabled="{Binding IsWitsGatewayRunning}" />
+            <Separator />
+            <MenuItem Header="Сохранить карту кодов WITS (JSON)"
+                      Command="{Binding SaveWitsMappingProfileCommand}" />
+            <MenuItem Header="Сбросить карту кодов WITS по умолчанию"
+                      Command="{Binding ResetWitsMappingProfileCommand}" />
+          </MenuItem>
+
           <MenuItem Header="_УСО32">
             <MenuItem Header="Переинициализировать и найти УСО32" Command="{Binding ForceReinitUsoCommand}" />
             <Separator />

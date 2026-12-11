@@ -888,6 +888,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         InitializeProjectAndDepthSubsystem();
+        InitializeGatewaySubsystem();
         AppendEventLog("СИСТЕМА", $"Рабочее пространство инициализировано (пресет «{ActiveLayoutPresetDisplayName}»).");
 
         TryQueryNativeIsa();
@@ -1891,6 +1892,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         };
 
         PopulateProjectAndDepthSettings(dto.Settings);
+        PopulateGatewaySettings(dto.Settings);
         WorkspaceStateStore.Save(dto, _stateFilePath);
     }
 
@@ -2004,6 +2006,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ToolfaceIgnoreLowRel = s.ToolfaceIgnoreLowRel;
 
         ApplySavedProjectAndDepthSettings(s);
+        ApplySavedGatewaySettings(s);
     }
 
     public bool IsSurveyTablePanelOpen
@@ -3315,6 +3318,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void OnToolfaceReceived(object? sender, ToolfaceReading reading)
     {
+        // Zero-Latency (< 1 ms) dispatch directly from C++ DspCore callback thread, bypassing UI thread
+        PublishToolfaceZeroLatency(reading);
+
         _dispatchToUi(() =>
         {
             ToolfaceLatencyMs = reading.LatencyMs;
@@ -3480,6 +3486,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             UpdateFrameMinReliabilities(frame);
             NotifyTelemetryReliabilityFlags();
             RecordFrameToProject(frame);
+            PublishFrameToRigGateway(frame);
         });
     }
 
@@ -3770,5 +3777,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         DisposeEngine();
         FlushActiveProjectDocuments();
         DisposeProjectAndDepthSubsystem();
+        DisposeGatewaySubsystem();
     }
 }

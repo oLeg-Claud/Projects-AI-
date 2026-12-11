@@ -525,6 +525,7 @@ public sealed partial class MainWindowViewModel
         };
 
         _projectStore.AddOrUpdateStation(_activeProject, run, station);
+        PublishStaticSurveyToWits(station);
         RefreshProjectViews();
         AppendEventLog("СТАТИКА", $"Зафиксирован замер MD={station.MdM:F2} м (ЗУ={station.InclinationDeg:F2}°, Аз={station.AzimuthTrueDeg:F2}°).");
         StatusBanner = $"Замер статики записан в trajectory_run{run.BhaRun.RunNumber:D2}.xml и trajectory_survey.xml.";

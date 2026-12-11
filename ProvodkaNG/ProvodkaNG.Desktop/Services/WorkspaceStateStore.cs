@@ -92,6 +92,25 @@ public sealed class AppSettingsDto
     public int DepthRemotePort { get; set; } = 5000;
     public string? WitsmlServerUrl { get; set; }
     public bool LogChartIsDepthMode { get; set; } = true;
+
+    // Phase 3: Rig Gateway (WITS Level 0 + Driller Panel)
+    public string? WitsMode { get; set; }
+    public string? WitsHost { get; set; }
+    public int WitsPort { get; set; } = 5000;
+    public string? WitsSerialPort { get; set; }
+    public int WitsBaudRate { get; set; } = 9600;
+    public bool WitsPriorityOtk { get; set; } = true;
+    public string? WitsLengthUnit { get; set; }
+    public string? WitsPressureUnit { get; set; }
+    public string? WitsForceUnit { get; set; }
+
+    public string? DrillerPanelTransport { get; set; }
+    public string? DrillerPanelProtocol { get; set; }
+    public string? DrillerPanelSerialPort { get; set; }
+    public int DrillerPanelBaudRate { get; set; } = 9600;
+    public string? DrillerPanelTcpHost { get; set; }
+    public int DrillerPanelTcpPort { get; set; } = 4001;
+    public int DrillerPanelInterFrameMs { get; set; } = 15;
 }
 
 public sealed class DockNodeDto
