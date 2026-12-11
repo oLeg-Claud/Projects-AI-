@@ -1,0 +1,322 @@
+﻿<adonisControls:AdonisWindow xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+                             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                             xmlns:local="clr-namespace:HorizontDrilling.Views"
+                             xmlns:res="clr-namespace:HorizontDrilling.Properties"
+                             xmlns:vm="clr-namespace:HorizontDrilling.ViewModels"
+                             xmlns:adonisUi="clr-namespace:AdonisUI;assembly=AdonisUI"
+                             xmlns:adonisControls="clr-namespace:AdonisUI.Controls;assembly=AdonisUI"
+                             xmlns:adonisExtensions="clr-namespace:AdonisUI.Extensions;assembly=AdonisUI"
+                             x:Class="HorizontDrilling.Views.CreateVisitVD"
+                             WindowStartupLocation="CenterOwner"
+                             mc:Ignorable="d"
+                             Title="{x:Static res:Resources.wFileSaveDialogTitle}"
+                             MinWidth="800"
+                             Height="550"
+                             Width="800">
+
+    <adonisControls:AdonisWindow.Resources>
+        <ResourceDictionary Source="pack://application:,,,/AdonisUI.ClassicTheme;component/Resources.xaml" />
+    </adonisControls:AdonisWindow.Resources>
+
+    <Grid>
+        <Grid.Resources>
+            <local:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+            <!--<local:IconToImageConverter x:Key="IconToImageConverter" />-->
+
+
+            <Style x:Key="ValidationTextBoxErrorStyle"
+                   TargetType="{x:Type TextBox}">
+
+                <Setter Property="Background"
+                        Value="{DynamicResource {x:Static adonisUi:Brushes.Layer1BackgroundBrush} }" />
+                <Setter Property="BorderBrush"
+                        Value="{DynamicResource {x:Static adonisUi:Brushes.Layer1BorderBrush} }" />
+                <Setter Property="Foreground"
+                        Value="{DynamicResource {x:Static adonisUi:Brushes.ForegroundBrush} }" />
+
+                <Setter Property="Control.Width"
+                        Value="600" />
+                <Setter Property="Control.HorizontalAlignment"
+                        Value="Left" />
+                <Setter Property="Control.Margin"
+                        Value="40,10,4,10" />
+                <Setter Property="Control.Height"
+                        Value="24" />
+
+                <Style.Triggers>
+
+                    <MultiDataTrigger>
+                        <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding RelativeSource={RelativeSource Self}, Path=IsEnabled}"
+                                       Value="True" />
+                            <Condition Binding="{Binding RelativeSource={RelativeSource Self}, Path=(Validation.HasError)}"
+                                       Value="True" />
+                        </MultiDataTrigger.Conditions>
+                        <Setter Property="Validation.ErrorTemplate">
+                            <Setter.Value>
+                                <ControlTemplate>
+                                    <StackPanel>
+                                        <Border BorderBrush="Red"
+                                                BorderThickness="1">
+                                            <AdornedElementPlaceholder x:Name="placeholder" />
+                                        </Border>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Image Width="10"
+                                                   Height="10"
+                                                   Source="/Images/Except.png"
+                                                   Stretch="Fill" />
+
+                                            <TextBlock FontSize="11"
+                                                       FontStyle="Italic"
+                                                       Foreground="Red"
+                                                       Margin="5,0,0,0"
+                                                       Text="{Binding [0].ErrorContent}" />
+
+                                        </StackPanel>
+                                    </StackPanel>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </MultiDataTrigger>
+                </Style.Triggers>
+            </Style>
+
+            <Style x:Key="ProjectGroupName"
+                   BasedOn="{StaticResource ValidationTextBoxErrorStyle}"
+                   TargetType="{x:Type TextBox}">
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Path=VisitOnlySelected}"
+                                 Value="True">
+                        <Setter Property="Visibility"
+                                Value="Collapsed" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding Path=CbIsChecked }"
+                                 Value="True">
+                        <Setter Property="IsEnabled"
+                                Value="False" />
+                        <Setter Property="Foreground"
+                                Value="Black" />
+                        <Setter Property="Background"
+                                Value="LightGray" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding Path=CurrentGroupSelected }"
+                                 Value="True">
+                        <Setter Property="IsEnabled"
+                                Value="False" />
+                        <Setter Property="Foreground" Value="Black"/>
+                        <Setter Property="Background"
+                                Value="LightGray" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+
+            <Style x:Key="GroupSingleDir"
+                   TargetType="CheckBox" BasedOn="{StaticResource AdonisCheckBox}">
+
+                <!--<Setter Property="IsEnabled"
+                        Value="{Binding cbIsEnabled, Mode=TwoWay}" />-->
+                <Setter Property="IsChecked"
+                        Value="{Binding CbIsChecked, Mode=TwoWay}" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Path=VisitOnlySelected}"
+                                 Value="True">
+                        <!--!!! Связаные свойства! Триггер убивает привязку !!!!
+                             !!! Вся логикка через PropertyChanged VM !!!-->
+                        <Setter Property="Visibility"
+                                Value="Collapsed" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding Path=CurrentGroupSelected}"
+                                 Value="True">
+                        <!--!!! Связаные свойства! Триггер убивает привязку !!!!
+                             !!! Вся логикка через PropertyChanged VM !!!-->
+                        <Setter Property="Visibility"
+                                Value="Collapsed" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+
+            <Style x:Key="TextBloGroup"
+                   TargetType="{x:Type TextBlock}">
+                <Setter Property="Background"
+                        Value="{DynamicResource {x:Static adonisUi:Brushes.Layer1BackgroundBrush} }" />
+                <Setter Property="Foreground"
+                        Value="{DynamicResource {x:Static adonisUi:Brushes.ForegroundBrush} }" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Path=VisitOnlySelected}"
+                                 Value="True">
+                        <Setter Property="Visibility"
+                                Value="Collapsed" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+
+        </Grid.Resources>
+
+        <Grid.RowDefinitions>
+            <RowDefinition Height="auto" />
+            <RowDefinition />
+            <RowDefinition Height="auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Margin="10"
+                   FontSize="18"
+                   HorizontalAlignment="Left"
+                   Text="{x:Static res:Resources.wCreateVisitDialogLabel}" />
+
+        <StackPanel Grid.Row="1"
+                    HorizontalAlignment="Left">
+
+            <TextBlock Margin="40,10,10,0"
+                       Text="{x:Static res:Resources.lblNameVisit}" />
+
+            <TextBox x:Name="visitName"
+                     Style="{StaticResource ValidationTextBoxErrorStyle}"
+                     adonisExtensions:WatermarkExtension.Watermark="{x:Static res:Resources.lblEnterNameVisit}">
+                <TextBox.Text>
+                    <Binding Path="VisitFile"
+                             Mode="TwoWay"
+                             UpdateSourceTrigger="PropertyChanged">
+                        <Binding.ValidationRules>
+                            <local:ValidateFileNameRule ErrorText="{x:Static res:Resources.lblErrNameVisit}" />
+                        </Binding.ValidationRules>
+                    </Binding>
+                </TextBox.Text>
+            </TextBox>
+
+            <TextBlock x:Name="lblPlasement"
+                       Margin="40,10,10,0"
+                       Text="{x:Static res:Resources.lblPlacement}" />
+
+            <StackPanel x:Name="Plasement"
+                        Orientation="Horizontal">
+
+                <!--SelectedItem="{Binding Path=RootDir, Mode=TwoWay}"-->
+                <ComboBox x:Name="bxPath"
+                          adonisExtensions:WatermarkExtension.Watermark="{x:Static res:Resources.lblSelectPlase}"
+                          Width="600"
+                          HorizontalAlignment="Left"
+                          Margin="40,10,4,10"
+                          Height="24"
+                          IsEditable="True"
+                          ItemsSource="{Binding WorkDirs}">
+                    <ComboBox.Text>
+                        <Binding Path="RootDir"
+                                 Mode="TwoWay"
+                                 UpdateSourceTrigger="PropertyChanged" />
+                    </ComboBox.Text>
+                </ComboBox>
+
+                <Button x:Name="btNewPath"
+                        Content="..."
+                        Width="40"
+                        Height="24"
+                        Margin="0,10,0,10"
+                        Click="btNewPath_Click" />
+
+                <Button x:Name="btRemovePath"
+                        Content="X"
+                        ToolTip="Удалить выбранный путь"
+                        Width="32"
+                        Height="24"
+                        Margin="4,10,0,10"
+                        Click="btRemovePath_Click" />
+
+            </StackPanel>
+
+            <TextBlock x:Name="lblGroupVisit"
+                       Text="{x:Static res:Resources.lblGroupVisit}"
+                       Visibility="{Binding Group, Converter={StaticResource BoolToVisibility}}"
+                       Margin="40,15,10,0" />
+
+            <ComboBox x:Name="GroupVisit"
+                      adonisExtensions:WatermarkExtension.Watermark="{x:Static res:Resources.lblSelectPlase}"
+                      Width="600"
+                      Visibility="{Binding Group, Converter={StaticResource BoolToVisibility}}"
+                      HorizontalAlignment="Left"
+                      Margin="40,10,4,10"
+                      Height="24">
+
+                <ComboBoxItem IsSelected="{Binding CurrentGroupSelected}"
+                              Content="{x:Static res:Resources.lblAddCurVis}"
+                              IsEnabled="{Binding CurrGroupIsEnable}" />
+
+                <ComboBoxItem IsSelected="{Binding NewGroupSelected}"
+                              Content="{x:Static res:Resources.lblCreGrpVis}" />
+                <ComboBoxItem IsSelected="{Binding VisitOnlySelected}"
+                              Content="{x:Static res:Resources.lblCreSnglVisit}" />
+            </ComboBox>
+
+            <TextBlock Style="{StaticResource TextBloGroup}"
+                       Text="{x:Static res:Resources.lblNameGrpVisit}"
+                       Margin="40,25,10,0" />
+
+            <TextBox x:Name="GroupName"
+                     Style="{StaticResource ProjectGroupName}"
+                     adonisExtensions:WatermarkExtension.Watermark="{x:Static res:Resources.lblSelNameGrpVis}">
+                <TextBox.Text>
+                    <Binding Path="GroupFile"
+                             UpdateSourceTrigger="PropertyChanged">
+                        <Binding.ValidationRules>
+                            <local:ValidateFileNameRule ErrorText="{x:Static res:Resources.lblErrNameGrpVisit}" />
+                        </Binding.ValidationRules>
+                    </Binding>
+                </TextBox.Text>
+            </TextBox>
+
+            <!--IsEnabled="{Binding cbIsEnabled}"-->
+            <!--IsChecked="{Binding CbIsChecked}"
+                      Visibility="{Binding cbIsVisible, Converter={StaticResource BoolToVisibility}}"-->
+
+            <CheckBox x:Name="cbx"
+                      Style="{StaticResource GroupSingleDir}"
+                      Content="{x:Static res:Resources.lblGrpVisitSameDir}"
+                      Margin="40,10,10,0">
+            </CheckBox>
+
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{x:Static res:Resources.lblVisitGreateIn}"
+                           Margin="40,25,0,0" />
+
+                <TextBlock  Text="{Binding FullPath}"
+                            Margin="10,25,0,0" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal"
+                        Visibility="{Binding WarnCatVisible,Converter={StaticResource BoolToVisibility}}">
+                <Image Width="16"
+                       Height="16"
+                       Stretch="Fill"
+                       Source="/Images/Warning.png"
+                       Margin="40,5,0,0" />
+                <!--<Image.Source>
+                        <Binding Source="{x:Static sd:SystemIcons.Warning}"
+                                 Converter="{StaticResource IconToImageConverter}" />
+                    </Image.Source>-->
+
+                <TextBlock  Text="{Binding WarningMessage}"
+                            Margin="10,5,0,0" />
+            </StackPanel>
+
+        </StackPanel>
+        <StackPanel Grid.Row="2"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Right">
+            <Button x:Name="btSave"
+                    TabIndex="1"
+                    Margin="8,15"
+                    Width="100"
+                    Height="24"
+                    Content="{x:Static res:Resources.strSave}"
+                    Click="btSave_Click" />
+            <Button x:Name="btCancel"
+                    TabIndex="2"
+                    Margin="8,15"
+                    Width="100"
+                    Height="24"
+                    Content="{x:Static res:Resources.strCancel}"
+                    Click="btCancel_Click" />
+        </StackPanel>
+
+    </Grid>
+</adonisControls:AdonisWindow>
