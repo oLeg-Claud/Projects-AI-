@@ -22,18 +22,19 @@ public static class WitsmlXmlSerializer
     // -------------------------------------------------------------------------
     public static XDocument SerializeWell(WellPassport well)
     {
+        string wellName = string.IsNullOrWhiteSpace(well.Name) ? "Well" : well.Name.Trim();
         var el = new XElement(Ns + "well",
             new XAttribute("uid", well.UidWell),
-            new XElement(Ns + "name", well.Name),
-            new XElement(Ns + "field", well.Field),
-            new XElement(Ns + "operator", well.OperatorName),
-            new XElement(Ns + "country", well.Country),
-            new XElement(Ns + "region", well.Region),
-            new XElement(Ns + "wellheadElevation", new XAttribute("uom", "m"), Fmt(well.AltitudeM, 2)),
+            new XElement(Ns + "name", wellName),
+            OptStr("field", well.Field),
+            OptStr("country", well.Country),
+            OptStr("region", well.Region),
+            OptStr("operator", well.OperatorName),
             new XElement(Ns + "wellLocation",
                 new XAttribute("uid", "loc-1"),
                 new XElement(Ns + "latitude", new XAttribute("uom", "dega"), Fmt(well.LatitudeDeg, 6)),
                 new XElement(Ns + "longitude", new XAttribute("uom", "dega"), Fmt(well.LongitudeDeg, 6))),
+            new XElement(Ns + "wellheadElevation", new XAttribute("uom", "m"), Fmt(well.AltitudeM, 2)),
             new XElement(Ns + "commonData",
                 new XElement(Ns + "dTimCreation", Iso(well.CreatedUtc)),
                 new XElement(Ns + "dTimLastChange", Iso(well.LastModifiedUtc)),
@@ -72,10 +73,10 @@ public static class WitsmlXmlSerializer
         var el = new XElement(Ns + "wellbore",
             new XAttribute("uidWell", wb.UidWell),
             new XAttribute("uid", wb.UidWellbore),
-            new XElement(Ns + "nameWell", wellName),
-            new XElement(Ns + "name", wb.Name),
-            new XElement(Ns + "statusWellbore", wb.Status),
-            new XElement(Ns + "typeWellbore", wb.WellboreType),
+            new XElement(Ns + "nameWell", string.IsNullOrWhiteSpace(wellName) ? "Well" : wellName.Trim()),
+            new XElement(Ns + "name", string.IsNullOrWhiteSpace(wb.Name) ? "Wellbore" : wb.Name.Trim()),
+            OptStr("statusWellbore", wb.Status),
+            OptStr("typeWellbore", wb.WellboreType),
             new XElement(Ns + "mdKickoff", new XAttribute("uom", "m"), Fmt(wb.KickoffMdM, 2)),
             new XElement(Ns + "mdPlanned", new XAttribute("uom", "m"), Fmt(wb.PlannedMdM, 2)),
             new XElement(Ns + "commonData",
@@ -130,7 +131,7 @@ public static class WitsmlXmlSerializer
                 bha.BhaDescription),
             new XElement(Ns + "dTimStart", Iso(bha.StartTimeUtc)),
             bha.EndTimeUtc.HasValue ? new XElement(Ns + "dTimStop", Iso(bha.EndTimeUtc.Value)) : null,
-            new XElement(Ns + "reasonTrip", bha.ReasonTrip),
+            OptStr("reasonTrip", bha.ReasonTrip),
             new XElement(Ns + "numBitRun", bha.RunNumber.ToString(Inv)),
             new XElement(Ns + "customData",
                 new XElement(Ns + "bitDiameterMm", Fmt(bha.BitDiameterMm, 2)),
@@ -338,18 +339,18 @@ public static class WitsmlXmlSerializer
         ("AZmag_ZTS", "dega", "Magnetic azimuth ZTS"),
         ("AZist_ZTS", "dega", "True azimuth ZTS"),
         ("OTK_ZTS", "dega", "Toolface ZTS"),
-        ("GK_ZTS", "uR/h", "Gamma ray ZTS"),
+        ("GK_ZTS", "uR/hr", "Gamma ray ZTS"),
         ("TEMP_ZTS", "degC", "Temperature ZTS"),
         ("RPM_ZTS", "rpm", "RPM ZTS"),
         ("VIBR_ZTS", "unitless", "Vibration ZTS"),
         ("ZENIT_NDM", "dega", "Inclination NDM"),
-        ("GK_UP_NDM", "uR/h", "Upper gamma ray NDM"),
-        ("GK_DN_NDM", "uR/h", "Lower gamma ray NDM"),
+        ("GK_UP_NDM", "uR/hr", "Upper gamma ray NDM"),
+        ("GK_DN_NDM", "uR/hr", "Lower gamma ray NDM"),
         ("WOB_NDM", "t", "Weight on bit NDM"),
         ("TRQ_NDM", "kN.m", "Torque NDM"),
         ("PRESS_NDM", "MPa", "Annular/internal pressure NDM"),
         ("RUN_NO", "unitless", "BHA run number"),
-        ("TIME_UTC", "s", "Timestamp ISO-8601")
+        ("TIME_UTC", "", "Timestamp ISO-8601")
     ];
 
     public static XDocument SerializeDepthLog(
@@ -382,7 +383,7 @@ public static class WitsmlXmlSerializer
             logEl.Add(new XElement(Ns + "logCurveInfo",
                 new XAttribute("uid", c.Mnemonic),
                 new XElement(Ns + "mnemonic", c.Mnemonic),
-                new XElement(Ns + "unit", c.Unit),
+                !string.IsNullOrEmpty(c.Unit) ? new XElement(Ns + "unit", c.Unit) : null,
                 new XElement(Ns + "curveDescription", c.Desc),
                 new XElement(Ns + "typeLogData", c.Mnemonic == "TIME_UTC" ? "date time" : "double")));
         }
@@ -468,7 +469,7 @@ public static class WitsmlXmlSerializer
     // -------------------------------------------------------------------------
     private static readonly (string Mnemonic, string Unit)[] TimeCurves =
     [
-        ("TIME", "s"),
+        ("TIME", ""),
         ("FRAME", "unitless"),
         ("STATIC", "unitless"),
         ("BIT_MD", "m"),
@@ -476,7 +477,7 @@ public static class WitsmlXmlSerializer
         ("ZENIT_ZTS", "dega"),
         ("AZist_ZTS", "dega"),
         ("OTK_ZTS", "dega"),
-        ("GK_ZTS", "uR/h"),
+        ("GK_ZTS", "uR/hr"),
         ("TEMP_ZTS", "degC"),
         ("VOLT_ZTS", "V"),
         ("RPM_ZTS", "rpm"),
@@ -484,8 +485,8 @@ public static class WitsmlXmlSerializer
         ("BATT_PCT", "%"),
         ("SYNC_PCT", "%"),
         ("ZENIT_NDM", "dega"),
-        ("GK_UP_NDM", "uR/h"),
-        ("GK_DN_NDM", "uR/h")
+        ("GK_UP_NDM", "uR/hr"),
+        ("GK_DN_NDM", "uR/hr")
     ];
 
     public static XDocument SerializeTimeLog(
@@ -514,7 +515,7 @@ public static class WitsmlXmlSerializer
             logEl.Add(new XElement(Ns + "logCurveInfo",
                 new XAttribute("uid", c.Mnemonic),
                 new XElement(Ns + "mnemonic", c.Mnemonic),
-                new XElement(Ns + "unit", c.Unit),
+                !string.IsNullOrEmpty(c.Unit) ? new XElement(Ns + "unit", c.Unit) : null,
                 new XElement(Ns + "typeLogData", c.Mnemonic == "TIME" ? "date time" : "double")));
         }
 
@@ -654,10 +655,16 @@ public static class WitsmlXmlSerializer
                 new XAttribute("version", WitsmlVersion),
                 child));
 
-    private static XElement Ext(string name, string value) =>
-        new(Ns + "extensionNameValue",
-            new XElement(Ns + "name", name),
-            new XElement(Ns + "value", value));
+    private static XElement? OptStr(string name, string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : new XElement(Ns + name, value.Trim());
+
+    private static XElement? Ext(string name, string? value) =>
+        string.IsNullOrWhiteSpace(value)
+            ? null
+            : new XElement(Ns + "extensionNameValue",
+                new XAttribute("uid", $"ext-{name}"),
+                new XElement(Ns + "name", name),
+                new XElement(Ns + "value", value.Trim()));
 
     private static string ReadExt(XElement? commonData, string name, string fallback = "")
     {

@@ -98,6 +98,67 @@ public sealed class WitsmlDepthExportTests : IDisposable
     }
 
     [Fact]
+    public void WitsmlXmlSerializer_ConformsToWitsml1411XsdRules_AndBlocksEmptyLogOutbox()
+    {
+        var ns = WitsmlXmlSerializer.Ns;
+        var store = new WitsmlProjectStore();
+        var well = new WellPassport
+        {
+            Field = "Приобское",
+            Pad = "Куст 12",
+            Name = "Скв 1205",
+            OperatorName = "", // empty str32 -> MUST be omitted
+            Region = "   ",    // whitespace str32 -> MUST be omitted
+            AltitudeM = 74.5
+        };
+        var wb = new WellborePassport { Name = "Ствол 1" };
+        var ws = store.CreateProject(_tempRoot, well, wb);
+
+        // 1. well.xml: no empty <operator>/<region>, <wellheadElevation> AFTER <wellLocation>, uid on <extensionNameValue>
+        var wellDoc = XDocument.Load(Path.Combine(ws.RootDirectory, "well.xml"));
+        var wellEl = wellDoc.Root!.Element(ns + "well")!;
+        Assert.Null(wellEl.Element(ns + "operator"));
+        Assert.Null(wellEl.Element(ns + "region"));
+        var wellChildNames = wellEl.Elements().Select(e => e.Name.LocalName).ToList();
+        int locIdx = wellChildNames.IndexOf("wellLocation");
+        int elevIdx = wellChildNames.IndexOf("wellheadElevation");
+        Assert.True(locIdx >= 0 && elevIdx > locIdx, "<wellheadElevation> must appear after <wellLocation>");
+        foreach (var ext in wellDoc.Descendants(ns + "extensionNameValue"))
+            Assert.False(string.IsNullOrWhiteSpace((string?)ext.Attribute("uid")));
+
+        // 2. wellbore.xml: mandatory uid on every <extensionNameValue>
+        var wbDoc = XDocument.Load(Path.Combine(ws.RootDirectory, "wellbore.xml"));
+        var wbExts = wbDoc.Descendants(ns + "extensionNameValue").ToList();
+        Assert.NotEmpty(wbExts);
+        Assert.All(wbExts, ext => Assert.False(string.IsNullOrWhiteSpace((string?)ext.Attribute("uid"))));
+
+        // 3. log_summary_depth.xml & log_time_run01.xml: uR/hr (never uR/h), no <unit> on date time curves, empty slot in <unitList>
+        var depthDoc = XDocument.Load(Path.Combine(ws.RootDirectory, "log_summary_depth.xml"));
+        string depthXml = depthDoc.ToString();
+        Assert.Contains("uR/hr", depthXml);
+        Assert.DoesNotContain(">uR/h<", depthXml);
+        Assert.DoesNotContain(",uR/h,", depthXml);
+        var timeUtcCurve = depthDoc.Descendants(ns + "logCurveInfo").Single(e => (string?)e.Attribute("uid") == "TIME_UTC");
+        Assert.Null(timeUtcCurve.Element(ns + "unit"));
+        Assert.Equal("date time", timeUtcCurve.Element(ns + "typeLogData")?.Value);
+        string depthUnits = depthDoc.Descendants(ns + "unitList").Single().Value;
+        Assert.EndsWith(",unitless,", depthUnits);
+
+        var timeDoc = XDocument.Load(Path.Combine(ws.RootDirectory, "Рейс_01", "log_time_run01.xml"));
+        string timeXml = timeDoc.ToString();
+        Assert.Contains("uR/hr", timeXml);
+        Assert.DoesNotContain(">uR/h<", timeXml);
+        var timeCurve = timeDoc.Descendants(ns + "logCurveInfo").Single(e => (string?)e.Attribute("uid") == "TIME");
+        Assert.Null(timeCurve.Element(ns + "unit"));
+        string timeUnits = timeDoc.Descendants(ns + "unitList").Single().Value;
+        Assert.StartsWith(",unitless,", timeUnits);
+
+        // 4. Empty logData (no <data> rows) MUST NOT be enqueued to WITSML SOAP Outbox
+        store.EnqueueOutboxItem(ws, "log:empty", "log", "WMLS_UpdateInStore", WitsmlXmlSerializer.ToXmlString(depthDoc));
+        Assert.Empty(ws.Outbox);
+    }
+
+    [Fact]
     public void WitsmlProjectStore_MultiRunStitching_ExcludesRejectedAndResolvesOverlap()
     {
         var store = new WitsmlProjectStore();

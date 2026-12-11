@@ -381,13 +381,16 @@ public sealed class WitsmlProjectStore
         WriteXmlAtomic(Path.Combine(run.RunDirectory, $"log_depth_run{nn}.xml"), depthDoc);
 
         var summaryDoc = RebuildAndSaveSummaryDepthLog(workspace);
-        EnqueueOutboxItem(
-            workspace,
-            dedupKey: $"log:depth:{run.BhaRun.UidBhaRun}",
-            wmlTypeIn: "log",
-            soapMethod: "WMLS_UpdateInStore",
-            xmlIn: WitsmlXmlSerializer.ToXmlString(summaryDoc));
-        SaveOutbox(workspace);
+        if (workspace.SummaryDepthLogs.Count > 0)
+        {
+            EnqueueOutboxItem(
+                workspace,
+                dedupKey: $"log:depth:{run.BhaRun.UidBhaRun}",
+                wmlTypeIn: "log",
+                soapMethod: "WMLS_UpdateInStore",
+                xmlIn: WitsmlXmlSerializer.ToXmlString(summaryDoc));
+            SaveOutbox(workspace);
+        }
     }
 
     public void AppendTimeLog(
@@ -503,6 +506,9 @@ public sealed class WitsmlProjectStore
         string soapMethod,
         string xmlIn)
     {
+        if (string.Equals(wmlTypeIn, "log", StringComparison.OrdinalIgnoreCase) && !HasLogDataRows(xmlIn))
+            return;
+
         var existing = workspace.Outbox.FirstOrDefault(i =>
             i.Status != OutboxStatus.Sent &&
             string.Equals(i.DeduplicationKey, dedupKey, StringComparison.Ordinal));
@@ -586,6 +592,20 @@ public sealed class WitsmlProjectStore
         string cleaned = sb.ToString().Trim('_');
         return string.IsNullOrEmpty(cleaned) ? fallback : cleaned;
     }
+
+    internal static bool HasLogDataRows(string xmlIn)
+    {
+        if (string.IsNullOrWhiteSpace(xmlIn)) return false;
+        try
+        {
+            var doc = XDocument.Parse(xmlIn);
+            return doc.Descendants().Any(e => e.Name.LocalName == "data" && !string.IsNullOrWhiteSpace(e.Value));
+        }
+        catch
+        {
+            return false;
+        }
+    }
 }
 
 /// <summary>
@@ -635,6 +655,13 @@ public sealed class WitsmlSoapOutboxClient : IDisposable
         foreach (var item in snapshot)
         {
             ct.ThrowIfCancellationRequested();
+            if (string.Equals(item.WmlTypeIn, "log", StringComparison.OrdinalIgnoreCase) &&
+                !WitsmlProjectStore.HasLogDataRows(item.XmlIn))
+            {
+                // Best practice: do not push an empty logData template without <data> rows to a WITSML server.
+                continue;
+            }
+
             item.AttemptCount++;
             item.LastAttemptUtc = DateTimeOffset.UtcNow;
 
