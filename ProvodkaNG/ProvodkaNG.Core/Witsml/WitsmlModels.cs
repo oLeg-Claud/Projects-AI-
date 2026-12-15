@@ -216,6 +216,9 @@ public sealed class DepthLogRecord
 /// </summary>
 public sealed class TimeLogRecord
 {
+    public DateTimeOffset? GtiTimestampUtc { get; set; }
+    public DateTimeOffset? DepthReceivedUtc { get; set; }
+    public DateTimeOffset? DepthTimeUtc { get; set; }
     public DateTimeOffset TimestampUtc { get; set; } = DateTimeOffset.UtcNow;
     public int FrameNumber { get; set; }
     public bool IsStaticMode { get; set; }

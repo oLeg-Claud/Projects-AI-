@@ -510,18 +510,25 @@ public static class WitsmlXmlSerializer
             new XElement(Ns + "indexCurve", "TIME"),
             new XElement(Ns + "nullValue", "-9999.000"));
 
-        foreach (var c in TimeCurves)
+        bool hasWits = rows.Any(r => r.DepthReceivedUtc.HasValue);
+        (string Mnemonic, string Unit)[] curves = hasWits
+            ? [.. TimeCurves, ("GTI_UTC", ""), ("DEPTH_RX_UTC", ""), ("DEPTH_PC_UTC", "")]
+            : TimeCurves;
+        static string Stamp(DateTimeOffset? stamp) =>
+            stamp?.UtcDateTime.ToString("O", Inv) ?? "-9999.000";
+
+        foreach (var c in curves)
         {
             logEl.Add(new XElement(Ns + "logCurveInfo",
                 new XAttribute("uid", c.Mnemonic),
                 new XElement(Ns + "mnemonic", c.Mnemonic),
                 !string.IsNullOrEmpty(c.Unit) ? new XElement(Ns + "unit", c.Unit) : null,
-                new XElement(Ns + "typeLogData", c.Mnemonic == "TIME" ? "date time" : "double")));
+                new XElement(Ns + "typeLogData", c.Mnemonic is "TIME" or "GTI_UTC" or "DEPTH_RX_UTC" or "DEPTH_PC_UTC" ? "date time" : "double")));
         }
 
         var logDataEl = new XElement(Ns + "logData",
-            new XElement(Ns + "mnemonicList", string.Join(",", TimeCurves.Select(c => c.Mnemonic))),
-            new XElement(Ns + "unitList", string.Join(",", TimeCurves.Select(c => c.Unit))));
+            new XElement(Ns + "mnemonicList", string.Join(",", curves.Select(c => c.Mnemonic))),
+            new XElement(Ns + "unitList", string.Join(",", curves.Select(c => c.Unit))));
 
         foreach (var r in rows)
         {
@@ -545,6 +552,8 @@ public static class WitsmlXmlSerializer
                 FmtOpt(r.GkUpNdm, 2),
                 FmtOpt(r.GkDnNdm, 2));
 
+            if (hasWits)
+                line += $",{Stamp(r.GtiTimestampUtc)},{Stamp(r.DepthReceivedUtc)},{Stamp(r.DepthTimeUtc)}";
             logDataEl.Add(new XElement(Ns + "data", line));
         }
 
@@ -558,6 +567,12 @@ public static class WitsmlXmlSerializer
         var dataEl = doc.Root?.Element(Ns + "log")?.Element(Ns + "logData");
         if (dataEl is null) return list;
 
+        var names = dataEl.Element(Ns + "mnemonicList")?.Value.Split(',') ?? [];
+        DateTimeOffset? ReadStamp(string[] fields, string name)
+        {
+            int index = Array.IndexOf(names, name);
+            return index >= 0 && index < fields.Length ? ParseIso(fields[index]) : null;
+        }
         foreach (var rowEl in dataEl.Elements(Ns + "data"))
         {
             var p = rowEl.Value.Split(',');
@@ -566,6 +581,9 @@ public static class WitsmlXmlSerializer
             list.Add(new TimeLogRecord
             {
                 TimestampUtc = ParseIso(p[0]) ?? DateTimeOffset.UtcNow,
+                GtiTimestampUtc = ReadStamp(p, "GTI_UTC"),
+                DepthReceivedUtc = ReadStamp(p, "DEPTH_RX_UTC"),
+                DepthTimeUtc = ReadStamp(p, "DEPTH_PC_UTC"),
                 FrameNumber = ParseInt(p[1], 0),
                 IsStaticMode = p[2] == "1",
                 BitMdM = ParseDbl(p[3], 0.0),

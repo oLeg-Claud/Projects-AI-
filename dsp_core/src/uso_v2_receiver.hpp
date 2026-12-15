@@ -73,7 +73,8 @@ public:
     }
 
     int read(double* out, int capacity, int* flags, double* fs_hz,
-             int32_t* pga_gain = nullptr, uint8_t* raw_batch_flags = nullptr) {
+             int32_t* pga_gain = nullptr, uint8_t* raw_batch_flags = nullptr,
+             uint32_t* batch_index = nullptr, uint32_t* batch_ms = nullptr, uint32_t* offset = nullptr) {
         if (flags) *flags = 0;
         if (!out || capacity <= 0 || blocks_.empty()) return 0;
         auto& block = blocks_.front();
@@ -82,6 +83,9 @@ public:
             if (block.data.flags & (kBatchPgaOvf | kBatchAdcAlarm)) *flags |= Overflow;
             if (block.gap && block.offset == 0) *flags |= Discontinuity;
         }
+        if (batch_index) *batch_index = block.data.first_sample_idx;
+        if (batch_ms) *batch_ms = block.data.timestamp_ms;
+        if (offset) *offset = block.offset;
         if (fs_hz) *fs_hz = block.data.effective_fs_dhz * 0.1;
         if (pga_gain) *pga_gain = static_cast<int32_t>(block.data.pga_gain);
         if (raw_batch_flags) *raw_batch_flags = block.data.flags;

@@ -40,6 +40,14 @@ public static class WitsCodec
 
         if (depths is not null)
         {
+            if (depths.BottomHoleMdM > 0 || depths.BitMdM > 0)
+            {
+                var utc = DateTimeOffset.UtcNow;
+                items.Add(("0105", utc.ToString("yyMMdd", Inv)));
+                items.Add(("0106", utc.ToString("HHmmss", Inv)));
+                AddNumeric(items, profile, "BitMd", depths.BitMdM);
+                AddNumeric(items, profile, "BottomHoleMd", depths.BottomHoleMdM);
+            }
             if (depths.ZtsMdM > 0) AddNumeric(items, profile, "SurveyMd", depths.ZtsMdM);
             if (depths.GkZtsMdM > 0) AddNumeric(items, profile, "GkMd", depths.GkZtsMdM);
         }
@@ -121,8 +129,9 @@ public static class WitsCodec
         return sb.ToString();
     }
 
-    public static WitsInboundPacket? TryParseInboundPacket(string rawFrame, WitsMappingProfile profile)
+    public static WitsInboundPacket? TryParseInboundPacket(string rawFrame, WitsMappingProfile profile, DateTimeOffset? receivedUtc = null)
     {
+        var received = receivedUtc ?? DateTimeOffset.UtcNow;
         if (string.IsNullOrWhiteSpace(rawFrame)) return null;
 
         var rawItems = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -141,10 +150,26 @@ public static class WitsCodec
 
         if (rawItems.Count == 0) return null;
 
-        double? bhMd = ExtractConvertedValue(rawItems, profile, "BottomHoleMd", "0108");
-        double? bitMd = ExtractConvertedValue(rawItems, profile, "BitMd", "0110");
+        double? bhMd = ExtractConvertedValue(rawItems, profile, "BottomHoleMd", "0110");
+        double? bitMd = ExtractConvertedValue(rawItems, profile, "BitMd", "0108");
 
-        return new WitsInboundPacket(DateTimeOffset.UtcNow, rawFrame, rawItems, bhMd, bitMd);
+        DateTimeOffset? gti = null;
+        if (rawItems.TryGetValue("0105", out var date) && rawItems.TryGetValue("0106", out var time)
+            && date.Length is 6 or 8 && time.Length is >= 1 and <= 6)
+        {
+            // Resolve YY against the receiving century, including a year boundary.
+            if (date.Length == 6 && int.TryParse(date[..2], NumberStyles.None, Inv, out int yy))
+            {
+                int year = received.Year / 100 * 100 + yy;
+                if (year > received.Year + 49) year -= 100;
+                if (year < received.Year - 50) year += 100;
+                date = year.ToString("D4", Inv) + date[2..];
+            }
+            if (DateTimeOffset.TryParseExact(date + time.PadLeft(6, '0'), "yyyyMMddHHmmss", Inv,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var timestamp))
+                gti = timestamp;
+        }
+        return new WitsInboundPacket(received, rawFrame, rawItems, bhMd, bitMd, gti);
     }
 
     /// <summary>
@@ -155,9 +180,9 @@ public static class WitsCodec
     {
         var items = new List<(string, string)>(2);
         if (bottomHoleMdM.HasValue)
-            items.Add(("0108", bottomHoleMdM.Value.ToString("F3", Inv)));
+            items.Add(("0110", bottomHoleMdM.Value.ToString("F3", Inv)));
         if (bitMdM.HasValue)
-            items.Add(("0110", bitMdM.Value.ToString("F3", Inv)));
+            items.Add(("0108", bitMdM.Value.ToString("F3", Inv)));
         return FormatPacket(items);
     }
 
@@ -186,6 +211,8 @@ public static class WitsCodec
         string fallbackCode)
     {
         var map = profile.FindByInternalKey(internalKey);
+        if (map is null && profile.Channels.Any(c => string.Equals(c.InternalKey, internalKey, StringComparison.OrdinalIgnoreCase)))
+            return null; // Explicitly disabled channel.
         string code = map?.WitsCode ?? fallbackCode;
 
         if (!rawItems.TryGetValue(code, out string? rawVal))
@@ -195,7 +222,7 @@ public static class WitsCodec
         if (!double.TryParse(normalized, NumberStyles.Float, Inv, out double extVal) || !double.IsFinite(extVal))
             return null;
 
-        double internalVal = map is not null ? profile.ConvertIncoming(extVal, map) : extVal;
+        double internalVal = map is not null ? profile.ConvertIncoming(extVal, map) : extVal / profile.GetUnitFactorFromInternal(WitsUnitKind.Length);
         return internalVal >= 0.0 && internalVal < 100000.0 ? internalVal : null;
     }
 

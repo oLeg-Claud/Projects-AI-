@@ -198,6 +198,39 @@ typedef struct DspCallbacks {
     void*                 user_data;
 } DspCallbacks;
 
+/* Optional, versioned extension. Available only inside on_signal on the same thread.
+ * Sample positions are fractional offsets in the current pipeline segment. */
+typedef struct DspHistoryGrid {
+    double sp, step, phase, period;
+    uint8_t codes[DSP_MAX_VECTORS], quality[DSP_MAX_VECTORS];
+    int32_t prior_count, frame_number; /* prior_count > 0: confirmed replay request */
+    double vector_start[DSP_MAX_VECTORS];
+    int32_t sync_pct, drift;
+} DspHistoryGrid;
+typedef struct DspHistoryBlock {
+    DspConfig config;
+    int64_t segment, first_sample;
+    double filter_delay;
+    int32_t count;
+    const DspHistoryGrid* grids;
+    uint32_t has_clock, batch_index, batch_ms, batch_offset;
+} DspHistoryBlock;
+typedef struct DspHistoryResult {
+    DspFrameData frame;
+    double positions[DSP_MAX_VECTORS];
+    double values[DSP_MAX_VECTORS];
+    int32_t kinds[DSP_MAX_VECTORS]; /* OTK 1..3, GK 4, NDM up/down 5/6 */
+    double resolved_sp;
+} DspHistoryResult;
+DSPCORE_API const DspHistoryBlock* DSPCORE_CALL dsp_history_block_v1(void);
+/* Zero profile before starting a chain. Success updates profile, previous SP and local interval. */
+DSPCORE_API int32_t DSPCORE_CALL dsp_history_previous_v1(
+    const DspConfig* cfg, DspHistoryGrid* next, int32_t intervals, double profile[13],
+    int64_t first, const double* samples, int32_t count);
+DSPCORE_API int32_t DSPCORE_CALL dsp_history_decode_v1(
+    const DspConfig* cfg, const DspHistoryGrid* grid, int64_t first_sample,
+    const double* filtered, int32_t count, DspHistoryResult* result);
+
 /* Opaque engine handle */
 typedef struct DspEngine DspEngine;
 

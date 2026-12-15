@@ -83,7 +83,8 @@ public sealed class DrillerPanelDriver : IDisposable
         _lastResponseOk = null;
         _displayPositionText = "—";
 
-        _workerTask = Task.Run(() => RunDriverLoopAsync(config, _cts.Token), _cts.Token);
+        var token = _cts.Token;
+        _workerTask = Task.Run(() => RunDriverLoopAsync(config, token), token);
     }
 
     public async Task StopAsync()
@@ -101,11 +102,10 @@ public sealed class DrillerPanelDriver : IDisposable
             try { cts.Cancel(); } catch { }
         }
 
-        if (_activeTransport is not null)
+        // Interrupt pending I/O. The worker's finally owns disposal.
+        if (_activeTransport is { } transport)
         {
-            try { await _activeTransport.CloseAsync().ConfigureAwait(false); } catch { }
-            _activeTransport.Dispose();
-            _activeTransport = null;
+            try { await transport.CloseAsync().ConfigureAwait(false); } catch { }
         }
 
         if (task is not null)

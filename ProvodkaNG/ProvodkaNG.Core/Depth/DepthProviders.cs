@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
+using ProvodkaNG.Core.Protocols.Wits;
 
 namespace ProvodkaNG.Core.Depth;
 
@@ -181,7 +182,7 @@ public abstract class TcpDepthProviderBase : IDepthProvider
 
     protected abstract Task ProcessStreamAsync(NetworkStream stream, CancellationToken ct);
 
-    protected void PublishReading(double? bottomHoleMdM, double? bitMdM, string status = "OK")
+    protected void PublishReading(double? bottomHoleMdM, double? bitMdM, string status = "OK", WitsInboundPacket? packet = null)
     {
         DepthReading next;
         lock (_lock)
@@ -193,7 +194,8 @@ public abstract class TcpDepthProviderBase : IDepthProvider
             if (bitMdM.HasValue && !bottomHoleMdM.HasValue && bh < bit)
                 bh = bit;
 
-            next = new DepthReading(Kind, bh, bit, DateTimeOffset.UtcNow, status);
+            next = new DepthReading(Kind, bh, bit, packet?.DepthTimeUtc ?? DateTimeOffset.UtcNow, status,
+                packet?.GtiTimestampUtc, packet?.ReceivedUtc);
             Current = next;
         }
         DepthUpdated?.Invoke(this, next);
@@ -209,7 +211,7 @@ public abstract class TcpDepthProviderBase : IDepthProvider
 }
 
 /// <summary>
-/// WITS Level 0 depth provider: extracts bottom-hole depth (0108) and bit depth (0110)
+/// WITS Level 0 depth provider: extracts bottom-hole depth (0110) and bit depth (0108)
 /// from incoming &amp;&amp; ... !! frames over TCP or direct WITS gateway push.
 /// </summary>
 public sealed class WitsDepthProvider : TcpDepthProviderBase
@@ -219,47 +221,36 @@ public sealed class WitsDepthProvider : TcpDepthProviderBase
         Port = 5000;
     }
 
-    /// <summary>
-    /// Feeds a complete or partial WITS Level 0 packet (e.g. from external WITS gateway or COM port).
-    /// </summary>
+    private static readonly WitsMappingProfile Standard = WitsMappingProfile.CreateDefault();
+    public WitsMappingProfile Profile { get; set; } = WitsMappingProfile.CreateDefault();
+    private WitsClock _clock = new();
+    public event EventHandler<WitsInboundPacket>? PacketDecoded;
+
     public bool FeedWitsPacket(string packet)
     {
-        if (!TryParseWitsPacket(packet, out double? bh, out double? bit))
-            return false;
+        var parsed = WitsCodec.TryParseInboundPacket(packet, Profile);
+        return parsed is not null && FeedDecodedPacket(_clock.Align(parsed));
+    }
 
-        PublishReading(bh, bit, "WITS 0108/0110");
+    public bool FeedDecodedPacket(WitsInboundPacket packet)
+    {
+        PacketDecoded?.Invoke(this, packet);
+        if (!packet.BottomHoleMdM.HasValue && !packet.BitMdM.HasValue) return false;
+        PublishReading(packet.BottomHoleMdM, packet.BitMdM, "WITS 0108/0110", packet);
         return true;
     }
 
     public static bool TryParseWitsPacket(string packet, out double? bottomHoleMdM, out double? bitMdM)
     {
-        bottomHoleMdM = null;
-        bitMdM = null;
-        if (string.IsNullOrWhiteSpace(packet)) return false;
-
-        var lines = packet.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        foreach (string rawLine in lines)
-        {
-            string line = rawLine.Trim();
-            if (line.Length < 5 || line == "&&" || line == "!!") continue;
-
-            if (line.StartsWith("0108", StringComparison.Ordinal))
-            {
-                if (TryParseFlexibleDouble(line[4..], out double val))
-                    bottomHoleMdM = val;
-            }
-            else if (line.StartsWith("0110", StringComparison.Ordinal))
-            {
-                if (TryParseFlexibleDouble(line[4..], out double val))
-                    bitMdM = val;
-            }
-        }
-
+        var parsed = WitsCodec.TryParseInboundPacket(packet, Standard);
+        bottomHoleMdM = parsed?.BottomHoleMdM;
+        bitMdM = parsed?.BitMdM;
         return bottomHoleMdM.HasValue || bitMdM.HasValue;
     }
 
     protected override async Task ProcessStreamAsync(NetworkStream stream, CancellationToken ct)
     {
+        _clock = new WitsClock();
         var buffer = new byte[4096];
         var sb = new StringBuilder(1024);
 
@@ -295,14 +286,6 @@ public sealed class WitsDepthProvider : TcpDepthProviderBase
         }
     }
 
-    private static bool TryParseFlexibleDouble(string s, out double value)
-    {
-        string normalized = s.Trim().Replace(',', '.');
-        return double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out value)
-            && double.IsFinite(value)
-            && value >= 0.0
-            && value < 100000.0;
-    }
 }
 
 /// <summary>

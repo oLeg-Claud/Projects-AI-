@@ -134,7 +134,10 @@ public sealed record VectorReading(
 public sealed record SignalSnapshot(
     double[] RawSamples,
     double[] FilteredSamples,
-    bool OverflowDetected);
+    bool OverflowDetected)
+{
+    internal HistoryBlock? History { get; init; }
+}
 
 public sealed record FrameSnapshot(
     int FrameNumber,

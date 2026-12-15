@@ -436,6 +436,13 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
         }
     }
 
+    public DspStatusCode SetPcFilterMode(int mode)
+    {
+        _handleLock.EnterWriteLock();
+        try { ThrowIfDisposed(); return DspNativeMethods.SetPcFilterMode(_handle, mode); }
+        finally { _handleLock.ExitWriteLock(); }
+    }
+
     public DspStatusCode SetFrameMaxMode(bool enabled)
     {
         _handleLock.EnterReadLock();
@@ -572,7 +579,10 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
                 new ReadOnlySpan<double>(block->FilteredSamples, count).CopyTo(filtered);
             }
 
-            handler.Invoke(this, new SignalSnapshot(raw, filtered, block->OverflowFlag != 0));
+            handler.Invoke(this, new SignalSnapshot(raw, filtered, block->OverflowFlag != 0)
+            {
+                History = HistoryNative.Capture(block->OverflowFlag)
+            });
         }
         catch
         {

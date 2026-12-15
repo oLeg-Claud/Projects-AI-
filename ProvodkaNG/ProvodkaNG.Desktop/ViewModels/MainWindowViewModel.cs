@@ -3731,6 +3731,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void OnSignalBlockReceived(object? sender, SignalSnapshot block)
     {
+        if (sender != null) _archive?.ObserveSignal(sender, block, _depthDispatcher.Offsets);
         Interlocked.Exchange(ref _lastSampleTickMs, Environment.TickCount64);
 
         bool shouldFlushImmediately = false;

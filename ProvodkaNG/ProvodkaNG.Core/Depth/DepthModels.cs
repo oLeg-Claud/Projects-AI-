@@ -18,7 +18,9 @@ public sealed record DepthReading(
     double BottomHoleMdM,
     double BitMdM,
     DateTimeOffset TimestampUtc,
-    string StatusText = "OK");
+    string StatusText = "OK",
+    DateTimeOffset? GtiTimestampUtc = null,
+    DateTimeOffset? ReceivedUtc = null);
 
 /// <summary>
 /// Real-time depth values with "мертвые концы" (SensorOffsets) applied:
@@ -31,7 +33,9 @@ public sealed record SensorDepths(
     double ZtsMdM,
     double GkZtsMdM,
     double NdmMdM,
-    DateTimeOffset TimestampUtc)
+    DateTimeOffset TimestampUtc,
+    DateTimeOffset? GtiTimestampUtc = null,
+    DateTimeOffset? ReceivedUtc = null)
 {
     public static SensorDepths Compute(DepthReading reading, SensorOffsets offsets) =>
         new(
@@ -41,7 +45,7 @@ public sealed record SensorDepths(
             Math.Max(0.0, reading.BitMdM - offsets.MkonecZtsM),
             Math.Max(0.0, reading.BitMdM - offsets.MkonecGkZtsM),
             Math.Max(0.0, reading.BitMdM - offsets.MkonecNdmM),
-            reading.TimestampUtc);
+            reading.TimestampUtc, reading.GtiTimestampUtc, reading.ReceivedUtc);
 }
 
 /// <summary>

@@ -36,6 +36,9 @@ public:
     static constexpr int32_t kMinSearchFrames = 3;  /* Minimum frames before first candidate sweep */
 
     struct AssistedLockEvent {
+        double first_sample{0.0};
+        double period_samples{0.0};
+        int32_t prior_count{0};
         bool    ready{false};
         double  sp_input_sample{0.0}; /* Exact SP start in engine input-sample coordinates */
         int32_t polarity{1};          /* Confirmed polarity (+1 or -1) */

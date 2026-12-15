@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ProvodkaNG.Core;
 using ProvodkaNG.Core.Depth;
 using ProvodkaNG.Core.Export;
 using ProvodkaNG.Core.Models;
@@ -207,6 +208,7 @@ public sealed partial class MainWindowViewModel
 
     private void HandleMissingStartupProject(string missingPath, string reason)
     {
+        CloseArchive();
         _activeProject = null;
         _savedLastProjectPath = null;
         _savedActiveRunNumber = 0;
@@ -407,6 +409,7 @@ public sealed partial class MainWindowViewModel
 
     private void OnSensorDepthsUpdated(object? sender, SensorDepths d)
     {
+        _archive?.ObserveDepth(d, _depthDispatcher.Offsets);
         _dispatchToUi(() =>
         {
             BottomHoleMdM = Math.Round(d.BottomHoleMdM, 2);
@@ -553,6 +556,65 @@ public sealed partial class MainWindowViewModel
         ApplyLiveConfigIfRunning();
     }
 
+    private TelemetryArchive? _archive;
+    private string? _archiveRun;
+    [ObservableProperty] private string _archiveStatus = "Для записи УСО32 выберите рейс";
+    [ObservableProperty] private bool _showArchive;
+    [ObservableProperty] private string[] _archiveRows = [];
+
+    private void CloseArchive()
+    {
+        _archiveRun = null;
+        Interlocked.Exchange(ref _archive, null)?.Dispose();
+        ArchiveRows = [];
+        ShowArchive = false;
+        ArchiveStatus = "Для записи УСО32 выберите рейс";
+    }
+
+    private void OpenArchive(string? path)
+    {
+        if (path == _archiveRun) return;
+        CloseArchive();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        _archiveRun = path;
+        ArchiveStatus = "Архив УСО32 · ожидание данных";
+        _archive = new TelemetryArchive(path, message => _dispatchToUi(() =>
+        {
+            if (_archiveRun != path) return;
+            ArchiveStatus = message;
+            if (ShowArchive) _ = LoadArchiveAsync();
+        }));
+    }
+
+    [RelayCommand]
+    private void RebuildArchive() => _archive?.Rebuild();
+
+    [RelayCommand]
+    private async Task ToggleArchiveAsync()
+    {
+        ShowArchive = !ShowArchive;
+        if (ShowArchive) await LoadArchiveAsync();
+    }
+
+    private async Task LoadArchiveAsync()
+    {
+        var path = _archiveRun;
+        if (path == null) return;
+        try
+        {
+            var rows = await Task.Run(() => TelemetryArchive.Read(path).OrderBy(f => f.SpUtc)
+                .SelectMany(f => f.Measurements.Select(m =>
+                {
+                    var stamp = m.MeasurementUtc?.ToString("HH:mm:ss.fff") ?? "—";
+                    var depth = m.Depth?.Sensor?.ToString("F2") ?? "—";
+                    string source = f.PredictedSp ? "прогноз СП" : f.Historical ? "архив" : "поток";
+                    return $"{f.SpUtc:dd.MM HH:mm:ss.fff}   {source}   {m.Channel,-12} {m.Vector,4}   {m.Value,10:G6}   {stamp,12}   {depth,9}   {m.Reliability,3}%   {m.Quality} {m.Depth?.Status}";
+                })).ToArray());
+            if (_archiveRun == path) ArchiveRows = rows;
+        }
+        catch (Exception ex) { ArchiveStatus = "Ошибка чтения архива УСО32 — " + ex.Message; }
+    }
+
     private void SelectRunInternal(int runNumber)
     {
         if (_activeProject is null) return;
@@ -560,6 +622,7 @@ public sealed partial class MainWindowViewModel
 
         var run = _activeProject.Runs.FirstOrDefault(r => r.BhaRun.RunNumber == runNumber)
                   ?? _activeProject.Runs.LastOrDefault();
+        OpenArchive(run?.RunDirectory);
         if (run is null)
         {
             _activeProject.ActiveRunNumber = 0;
@@ -986,6 +1049,9 @@ public sealed partial class MainWindowViewModel
         // 1. Always append time log row (batch flush to disk every 10 frames or on shutdown)
         var timeRow = new TimeLogRecord
         {
+            GtiTimestampUtc = depths.GtiTimestampUtc,
+            DepthReceivedUtc = depths.ReceivedUtc,
+            DepthTimeUtc = depths.ReceivedUtc.HasValue ? depths.TimestampUtc : null,
             TimestampUtc = DateTimeOffset.UtcNow,
             FrameNumber = frame.FrameNumber,
             IsStaticMode = frame.IsStaticMode,
@@ -1084,6 +1150,7 @@ public sealed partial class MainWindowViewModel
 
     private void DisposeProjectAndDepthSubsystem()
     {
+        CloseArchive();
         _depthDispatcher.SensorDepthsUpdated -= OnSensorDepthsUpdated;
         _depthDispatcher.StatusChanged -= OnDepthStatusChanged;
         _depthDispatcher.Dispose();

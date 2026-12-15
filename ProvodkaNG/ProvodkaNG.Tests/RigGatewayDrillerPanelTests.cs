@@ -40,13 +40,87 @@ public sealed class RigGatewayDrillerPanelTests : IDisposable
     }
 
     [Fact]
+    public void WitsLegacyProfile_MigratesOnlyOldPairOnce()
+    {
+        string path = Path.Combine(_tempRoot, "old.json");
+        var profile = WitsMappingProfile.CreateDefault();
+        profile.MappingVersion = 0;
+        profile.LengthUnit = WitsLengthUnit.Feet;
+        profile.FindByInternalKey("BitMd")!.WitsCode = "0110";
+        profile.FindByInternalKey("BottomHoleMd")!.WitsCode = "0108";
+        profile.FindByInternalKey("GkZts")!.WitsCode = "0888";
+        File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(profile));
+        var migrated = WitsMappingProfile.LoadOrCreate(path);
+        Assert.Equal("0108", migrated.FindByInternalKey("BitMd")!.WitsCode);
+        Assert.Equal("0110", migrated.FindByInternalKey("BottomHoleMd")!.WitsCode);
+        Assert.Equal("0888", migrated.FindByInternalKey("GkZts")!.WitsCode);
+        Assert.Equal(WitsLengthUnit.Feet, migrated.LengthUnit);
+        profile.Save(path);
+        Assert.Equal("0110", WitsMappingProfile.LoadOrCreate(path).FindByInternalKey("BitMd")!.WitsCode);
+        profile.MappingVersion = 0;
+        profile.FindByInternalKey("BitMd")!.WitsCode = "0199";
+        File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(profile));
+        Assert.Equal("0199", WitsMappingProfile.LoadOrCreate(path).FindByInternalKey("BitMd")!.WitsCode);
+    }
+
+    [Fact]
+    public void WitsClock_MidnightLatencyClockStepAndLogRoundTrip()
+    {
+        var clock = new WitsClock();
+        var profile = WitsMappingProfile.CreateDefault();
+        var start = new DateTimeOffset(2026, 12, 31, 23, 59, 59, TimeSpan.Zero);
+        WitsInboundPacket Parse(string fields, double seconds) => clock.Align(
+            WitsCodec.TryParseInboundPacket(fields + "\n0108100\n0110120", profile, start.AddSeconds(seconds))!);
+        var first = Parse("0105261231\n0106235959", 2);
+        Assert.Equal(TimeSpan.FromSeconds(2), first.PcMinusGti);
+        var next = Parse("0105270101\n0106000000", 3.75);
+        Assert.Equal(start.AddSeconds(1), next.GtiTimestampUtc);
+        Assert.Equal(start.AddSeconds(3), next.DepthTimeUtc);
+        Assert.Equal(start.AddSeconds(3.75), next.ReceivedUtc);
+        foreach (var invalid in new[] { "0105270101", "0106000000", "0105270229\n0106123456", "0105270101\n0106240000" })
+        {
+            var fallback = Parse(invalid, 4);
+            Assert.Null(fallback.GtiTimestampUtc);
+            Assert.Equal(fallback.ReceivedUtc, fallback.DepthTimeUtc);
+            Assert.Equal(100d, fallback.BitMdM);
+        }
+        var step = Parse("010520270101\n0106000020", 5);
+        Assert.Equal(TimeSpan.FromSeconds(-16), step.PcMinusGti);
+        Assert.Equal(step.ReceivedUtc, step.DepthTimeUtc);
+        var row = new TimeLogRecord { GtiTimestampUtc = next.GtiTimestampUtc,
+            DepthReceivedUtc = next.ReceivedUtc, DepthTimeUtc = next.DepthTimeUtc };
+        var xml = WitsmlXmlSerializer.SerializeTimeLog(new(), new(), "t", "t", [row, new()]);
+        var rows = WitsmlXmlSerializer.DeserializeTimeLog(xml);
+        Assert.Equal(row.GtiTimestampUtc, rows[0].GtiTimestampUtc);
+        Assert.Equal(row.DepthReceivedUtc, rows[0].DepthReceivedUtc);
+        Assert.Equal(row.DepthTimeUtc, rows[0].DepthTimeUtc);
+        Assert.Null(rows[1].GtiTimestampUtc);
+    }
+
+    [Fact]
+    public void WitsFeet_RoundTripAndDirectProvider()
+    {
+        var profile = WitsMappingProfile.CreateDefault();
+        profile.LengthUnit = WitsLengthUnit.Feet;
+        var depths = new SensorDepths(DepthSourceKind.Manual, 60.96, 30.48, 0, 0, 0, DateTimeOffset.UtcNow);
+        string packet = WitsCodec.BuildTelemetryFramePacket(CreateTestFrame(DspFrameFormat.NdmGkRetr), depths, profile);
+        Assert.Contains("0108100.00\r\n0110200.00", packet);
+        var provider = new WitsDepthProvider { Profile = profile };
+        Assert.True(provider.FeedWitsPacket(packet));
+        Assert.Equal(30.48, provider.CurrentReading.BitMdM, 3);
+        Assert.Equal(60.96, provider.CurrentReading.BottomHoleMdM, 3);
+        Assert.NotNull(provider.CurrentReading.GtiTimestampUtc);
+        Assert.Contains("010830.480", WitsCodec.BuildNormalizedMetricDepthPacket(60.96, 30.48));
+    }
+
+    [Fact]
     public void WitsMappingProfile_DefaultSaveLoad_AndUnitConversions_WorkAccurately()
     {
         string path = Path.Combine(_tempRoot, "wits_mapping.json");
         var profile = WitsMappingProfile.LoadOrCreate(path);
         Assert.True(File.Exists(path));
         Assert.NotNull(profile.FindByInternalKey("BottomHoleMd"));
-        Assert.Equal("0108", profile.FindByInternalKey("BottomHoleMd")!.WitsCode);
+        Assert.Equal("0110", profile.FindByInternalKey("BottomHoleMd")!.WitsCode);
         Assert.Equal("0716", profile.FindByInternalKey("OtkGrav")!.WitsCode);
         Assert.Equal("0810", profile.FindByInternalKey("GkZts")!.WitsCode);
         Assert.Equal("0910", profile.FindByInternalKey("EventText")!.WitsCode);
@@ -99,6 +173,9 @@ public sealed class RigGatewayDrillerPanelTests : IDisposable
         // Full Telemetry Frame (Record 07 + Record 08 including NDM)
         var frame = CreateTestFrame(DspFrameFormat.NdmGkRetr);
         string framePkt = WitsCodec.BuildTelemetryFramePacket(frame, depths, profile);
+        Assert.Contains("01081500.25\r\n", framePkt);
+        Assert.Contains("01101500.50\r\n", framePkt);
+        Assert.NotNull(WitsCodec.TryParseInboundPacket(framePkt, profile)!.GtiTimestampUtc);
         Assert.Contains("071318.25\r\n", framePkt);
         Assert.Contains("0714127.40\r\n", framePkt);
         Assert.Contains("081064.50\r\n", framePkt);
@@ -130,7 +207,7 @@ public sealed class RigGatewayDrillerPanelTests : IDisposable
         // Inbound WITS in feet -> converted to meters
         var ftProfile = WitsMappingProfile.CreateDefault();
         ftProfile.LengthUnit = WitsLengthUnit.Feet;
-        var parsed = WitsCodec.TryParseInboundPacket("&&\r\n01083280.84\r\n01103280.84\r\n!!\r\n", ftProfile);
+        var parsed = WitsCodec.TryParseInboundPacket("&&\r\n01103280.84\r\n01083280.84\r\n!!\r\n", ftProfile);
         Assert.NotNull(parsed);
         Assert.NotNull(parsed!.BottomHoleMdM);
         Assert.NotNull(parsed.BitMdM);
@@ -184,7 +261,7 @@ public sealed class RigGatewayDrillerPanelTests : IDisposable
         Assert.Equal(1, gateway.CurrentStats.TxPriorityOtkPackets);
 
         // Send inbound depth packet from client 1 -> gateway PacketReceived
-        byte[] inbound = Encoding.ASCII.GetBytes("&&\r\n01082150.50\r\n01102148.00\r\n!!\r\n");
+        byte[] inbound = Encoding.ASCII.GetBytes("&&\r\n01102150.50\r\n01082148.00\r\n!!\r\n");
         await c1.GetStream().WriteAsync(inbound);
         await c1.GetStream().FlushAsync();
 
@@ -436,7 +513,7 @@ public sealed class RigGatewayDrillerPanelTests : IDisposable
         string witsText = await ReadUntilDelimiterAsync(rigWitsClient.GetStream(), "!!");
         Assert.Contains("0716217.5", witsText);
 
-        // Unfreeze UI thread and verify inbound WITS 0108/0110 depth routing + Manual isolation
+        // Unfreeze UI thread and verify inbound WITS 0110/0108 depth routing + Manual isolation
         freezeUiThread = false;
         while (deferredUiActions.TryDequeue(out var act)) act();
 
@@ -445,7 +522,7 @@ public sealed class RigGatewayDrillerPanelTests : IDisposable
         Assert.Equal(1100.0, vm.BitMdM, 2);
 
         // Inbound WITS depth while in Manual mode MUST NOT overwrite Manual depth
-        byte[] witsDepth1 = Encoding.ASCII.GetBytes("&&\r\n01081850.40\r\n01101849.20\r\n!!\r\n");
+        byte[] witsDepth1 = Encoding.ASCII.GetBytes("&&\r\n01101850.40\r\n01081849.20\r\n!!\r\n");
         await rigWitsClient.GetStream().WriteAsync(witsDepth1);
         await rigWitsClient.GetStream().FlushAsync();
         for (int i = 0; i < 40 && vm.WitsGateway.CurrentStats.RxPackets < 1; i++)
@@ -454,13 +531,15 @@ public sealed class RigGatewayDrillerPanelTests : IDisposable
 
         // Switch DepthDispatcher to WITS Level 0 -> next inbound WITS packet updates BitMdM
         await vm.DepthDispatcher.SwitchSourceAsync(DepthSourceKind.WitsLevel0);
-        byte[] witsDepth2 = Encoding.ASCII.GetBytes("&&\r\n01081860.80\r\n01101860.25\r\n!!\r\n");
+        byte[] witsDepth2 = Encoding.ASCII.GetBytes("&&\r\n0105261214\r\n0106010203\r\n01101860.80\r\n01081860.25\r\n!!\r\n");
         await rigWitsClient.GetStream().WriteAsync(witsDepth2);
         await rigWitsClient.GetStream().FlushAsync();
         for (int i = 0; i < 40 && Math.Abs(vm.DepthDispatcher.CurrentDepths.BitMdM - 1860.25) > 0.01; i++)
             await Task.Delay(15);
 
         Assert.Equal(1860.25, vm.DepthDispatcher.CurrentDepths.BitMdM, 2);
+        Assert.Equal(new DateTimeOffset(2026, 12, 14, 1, 2, 3, TimeSpan.Zero), vm.DepthDispatcher.CurrentDepths.GtiTimestampUtc);
+        Assert.NotNull(vm.DepthDispatcher.CurrentDepths.ReceivedUtc);
         Assert.Equal(1860.80, vm.DepthDispatcher.CurrentDepths.BottomHoleMdM, 2);
 
         await vm.WitsGateway.StopAsync();

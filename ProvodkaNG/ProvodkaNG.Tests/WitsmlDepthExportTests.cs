@@ -396,8 +396,8 @@ public sealed class WitsmlDepthExportTests : IDisposable
     [Fact]
     public void DepthProviders_ParseWitsLeuzaGeosensorAndManualCorrectly()
     {
-        // 1. WITS Level 0 (0108 bottom-hole, 0110 bit)
-        string wits = "&&\r\n01081520.45\r\n01101518.20\r\n!!\r\n";
+        // 1. WITS Level 0 (0110 bottom-hole, 0108 bit)
+        string wits = "&&\r\n01101520.45\r\n01081518.20\r\n!!\r\n";
         Assert.True(WitsDepthProvider.TryParseWitsPacket(wits, out double? wBh, out double? wBit));
         Assert.Equal(1520.45, wBh!.Value, 2);
         Assert.Equal(1518.20, wBit!.Value, 2);
@@ -433,7 +433,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
         Assert.Equal(998.0, dispatcher.CurrentDepths.NdmMdM, 2);
 
         // External WITS feed MUST NOT overwrite Manual mode
-        dispatcher.WitsProvider.FeedWitsPacket("&&\n01081500.0\n01101500.0\n!!");
+        dispatcher.WitsProvider.FeedWitsPacket("&&\n01101500.0\n01081500.0\n!!");
         Assert.Equal(1000.0, dispatcher.CurrentDepths.BitMdM, 2);
 
         // Step by +DZ=1.5m
@@ -452,10 +452,10 @@ public sealed class WitsmlDepthExportTests : IDisposable
         // Hot-switch to WITS Level 0
         await dispatcher.SwitchSourceAsync(DepthSourceKind.WitsLevel0);
         // Off-bottom tripping (bit=1100, bh=1200 -> diff=100m > tolerance) -> blocked
-        dispatcher.WitsProvider.FeedWitsPacket("&&\n01081200.0\n01101100.0\n!!");
+        dispatcher.WitsProvider.FeedWitsPacket("&&\n01101200.0\n01081100.0\n!!");
         Assert.False(dispatcher.TryConsumeDrillingAdvance(isStaticMode: false, out _));
         // On-bottom drilling advance (bit=1200.5, bh=1200.8) -> allowed
-        dispatcher.WitsProvider.FeedWitsPacket("&&\n01081200.8\n01101200.5\n!!");
+        dispatcher.WitsProvider.FeedWitsPacket("&&\n01101200.8\n01081200.5\n!!");
         Assert.True(dispatcher.TryConsumeDrillingAdvance(isStaticMode: false, out var d2));
         Assert.Equal(1188.0, d2.ZtsMdM, 2);
     }

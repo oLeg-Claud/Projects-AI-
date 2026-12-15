@@ -8,4 +8,7 @@
   </PropertyGroup>
 
   <!-- Native DspCore.dll / libDspCore.so copying is handled automatically by Directory.Build.targets -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="ProvodkaNG.Tests" />
+  </ItemGroup>
 </Project>

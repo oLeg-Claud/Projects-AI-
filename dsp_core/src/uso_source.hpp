@@ -41,6 +41,7 @@ public:
 
     /** Live MCU software filter status (true by default for already-filtered Legacy/.smp streams). */
     virtual bool mcu_lpf_active() const { return true; }
+    virtual void batch_clock(DspHistoryBlock&) const {}
     virtual bool mcu_hpf_active() const { return true; }
 
     /** V2 hardware/DSP extensions (no-op defaults for legacy/file sources). */
@@ -74,6 +75,13 @@ public:
     int32_t reconfigure(const DspConfig& cfg) override;
     double effective_sample_rate_hz() const override;
     bool mcu_lpf_active() const override { return mcu_lpf_active_; }
+    void batch_clock(DspHistoryBlock& b) const override {
+        if (!v2_active_) return;
+        b.has_clock = 1;
+        b.batch_index = batch_index_;
+        b.batch_ms = batch_ms_;
+        b.batch_offset = batch_offset_;
+    }
     bool mcu_hpf_active() const override { return mcu_hpf_active_; }
     void set_v2_options(const DspUsoV2Options& opts) override;
     void get_runtime_info(DspUsoRuntimeInfo& out) const override;
@@ -118,6 +126,7 @@ private:
     DspUsoV2Options    v2_opts_;
     DspUsoRuntimeInfo  runtime_info_;
     usov2::Receiver     v2_receiver_;
+    uint32_t batch_index_{}, batch_ms_{}, batch_offset_{};
     uint16_t           v2_seq_;
 };
 

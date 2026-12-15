@@ -6,7 +6,10 @@
 .aistudio/
 .vscode/
 Pro/
+ZBT-2k-UNI/
+Imit-GeoMash/
 node_modules/
+output/
 bun.lock
 index.html
 metadata.json

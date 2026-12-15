@@ -20,7 +20,11 @@
 #include <thread>
 #include <vector>
 
+static thread_local const DspHistoryBlock* dispatched_history = nullptr;
+
 struct PendingCallbacks {
+    DspHistoryBlock block{};
+    std::vector<DspHistoryGrid> grids;
     std::vector<double>           raw_copy;
     std::vector<double>           filtered_copy;
     int32_t                       overflow_flag{0};
@@ -52,6 +56,16 @@ struct DspEngine {
     int32_t pc_filter_mode{0}; /* 0=Auto (V2 MCU bypass), 1=Force ON, -1=Force OFF */
     int64_t gain_settling_samples{0};
     int64_t total_input_samples{0};
+    int64_t segment{0};
+    DspHistoryGrid frame_grid{};
+    // Keep actual H transitions in the same coordinate system as trace_input.
+    struct GridSpan { int64_t pos; double sample, h; };
+    std::deque<GridSpan> spans;
+    double input_at(int64_t pos) const {
+        for (auto it = spans.rbegin(); it != spans.rend(); ++it)
+            if (it->pos <= pos) return it->sample + (pos - it->pos) * it->h;
+        return -1;
+    }
 
     std::unique_ptr<dsp::IUsoSource> source;
     std::thread       worker;
@@ -339,6 +353,9 @@ struct DspEngine {
         next_vec_pos           = 0;
         total_virtual_consumed = 0;
         total_input_samples    = 0;
+        ++segment;
+        spans.clear();
+        frame_grid = {};
         reset_pair_search();
         last_sync_abs_pos      = -1;
         trace_input.clear(); locked_profile.clear(); trace_base = 0; pending_peak = -1;
@@ -492,6 +509,20 @@ struct DspEngine {
 
                         reset_pair_search();
                         const int64_t abs_sync = total_virtual_consumed + best_idx;
+                        frame_grid = {};
+                        frame_grid.sp = input_at(abs_sync);
+                        frame_grid.step = resampler.step_h();
+                        frame_grid.phase = lock_phi;
+                        if (assisted.prior_count > 0) {
+                            DspHistoryGrid request{};
+                            // Preserve the measured confirmation as the endpoint, even after period updates.
+                            request.sp = frame_grid.sp - assisted.prior_count * assisted.period_samples;
+                            request.phase = assisted.phase_rad;
+                            request.period = assisted.period_samples;
+                            request.step = assisted.period_samples / pair_period;
+                            request.prior_count = assisted.prior_count;
+                            out_cb.grids.push_back(request);
+                        }
                         last_sync_abs_pos = abs_sync;
                         frame_number++;
                         frame_phase               = lock_pol;
@@ -660,6 +691,10 @@ struct DspEngine {
                     pending_peak_cos = frame_phase_cos;
                     pending_peak_sin = frame_phase_sin;
                     pending_peak_pol = frame_phase;
+                    frame_grid = {};
+                    frame_grid.sp = input_at(abs_sync);
+                    frame_grid.step = resampler.step_h();
+                    frame_grid.phase = frame_phase_rad;
                     last_sync_abs_pos = abs_sync;
 
                     if (frame_max_mode) {
@@ -720,6 +755,8 @@ struct DspEngine {
 
                     const int32_t logical_kod = decoder.physical_to_logical_kod(phys_vec_cursor);
                     if (logical_kod >= 0) {
+                        if (logical_kod < DSP_MAX_VECTORS)
+                            frame_grid.vector_start[logical_kod] = input_at(total_virtual_consumed + next_vec_pos);
                         const auto t0 = std::chrono::steady_clock::now();
                         const size_t win_start = (next_vec_pos >= static_cast<size_t>(vec_ig))
                                                      ? (next_vec_pos - static_cast<size_t>(vec_ig))
@@ -826,6 +863,13 @@ struct DspEngine {
 
                 if (phys_vec_cursor >= total_phys_vecs) {
                     decoder.finish_frame();
+                    frame_grid.frame_number = frame_number;
+                    frame_grid.sync_pct = decoder.current_frame().sync_corr_pct;
+                    frame_grid.drift = decoder.current_frame().last_pik_drift;
+                    frame_grid.period = frame_grid.step * pair_period;
+                    std::memcpy(frame_grid.codes, decoder.current_frame().vectors_5bit, DSP_MAX_VECTORS);
+                    std::memcpy(frame_grid.quality, decoder.current_frame().reliabilities, DSP_MAX_VECTORS);
+                    out_cb.grids.push_back(frame_grid);
                     if (!frame_max_mode && frame_rm_count > 0) {
                         const double inv_n = 1.0 / static_cast<double>(frame_rm_count);
                         dsp::SpAccumulator::FrameRmQuality rm_q{};
@@ -862,6 +906,10 @@ struct DspEngine {
         // Never correlate across a transport gap or an invalid ADC block.
         if (overflow_flag != 0) rebuild_pipeline_locked(DSP_SP_REJECT_GAP_RESET);
 
+        out_cb.block.config = cfg;
+        out_cb.block.segment = segment;
+        out_cb.block.first_sample = total_input_samples;
+        out_cb.block.filter_delay = custom_fir_loaded ? -1.0 : pc_filter.lpf_group_delay_samples();
         filtered_scratch.resize(static_cast<size_t>(count));
         if (custom_fir_loaded) {
             if (pc_filter.hpf_enabled()) {
@@ -888,6 +936,9 @@ struct DspEngine {
             return;
         }
         const auto old_size = virtual_buf.size();
+        const int64_t span_start = total_virtual_consumed + static_cast<int64_t>(old_size);
+        if (spans.empty() || spans.back().h != resampler.step_h())
+            spans.push_back({span_start, total_input_samples + resampler.frac_pos(), resampler.step_h()});
         resampler.push_filtered(filtered_scratch.data(), static_cast<size_t>(count), virtual_buf);
         total_input_samples += static_cast<int64_t>(count);
 
@@ -918,6 +969,7 @@ struct DspEngine {
         if (keep - trace_base >= 1024) {
             trace_input.erase(trace_input.begin(), trace_input.begin() + (keep - trace_base));
             trace_base = keep;
+            while (spans.size() > 1 && spans[1].pos <= keep) spans.pop_front();
         }
     }
 
@@ -928,7 +980,13 @@ struct DspEngine {
             blk.filtered_samples = cb.filtered_copy.data();
             blk.sample_count     = static_cast<int32_t>(cb.raw_copy.size());
             blk.overflow_flag    = cb.overflow_flag;
+            auto block = cb.block;
+            block.count = static_cast<int32_t>(cb.grids.size());
+            block.grids = cb.grids.data();
+            const auto* previous = dispatched_history;
+            dispatched_history = &block;
             callbacks.on_signal(&blk, callbacks.user_data);
+            dispatched_history = previous;
         }
         if (callbacks.on_vector) {
             for (const auto& vevt : cb.vectors) {
@@ -952,6 +1010,163 @@ struct DspEngine {
  * Public C ABI Functions
  * ============================================================================ */
 extern "C" {
+
+DSPCORE_API const DspHistoryBlock* DSPCORE_CALL dsp_history_block_v1(void) {
+    return dispatched_history;
+}
+
+// profile carries the signed central and side lobes of the nearest observed SP.
+// Start with zeros. Failed trials never modify the caller's reference.
+DSPCORE_API int32_t DSPCORE_CALL dsp_history_previous_v1(
+    const DspConfig* cfg, DspHistoryGrid* next, int32_t intervals, double profile[13],
+    int64_t first, const double* samples, int32_t count) {
+    if (!cfg || !next || !profile || !samples || count < 2 || intervals < 1 || intervals > 2 ||
+        !std::isfinite(next->sp) || !std::isfinite(next->phase)) return DSP_ERR_INVALID_ARG;
+    const auto spec = dsp::compute_sp_timing_spec(cfg->format_id, cfg->carrier_freq_hz);
+    const double h = dsp::compute_nominal_step_h(cfg->sample_rate_hz, cfg->carrier_freq_hz, cfg->source_type);
+    if (!(h > 0) || !std::isfinite(h)) return DSP_ERR_INVALID_ARG;
+    const double span = intervals * spec.frame_virtual_samples;
+    const double center = next->sp - span * h;
+    const double limit = intervals * spec.delta_t_max_virt;
+    const double c = std::cos(next->phase), s = std::sin(next->phase);
+    thread_local dsp::SoftCorrelator cor;
+    cor.set_codebook(cfg->ncod);
+    // Inspect both flanks beyond the admissible interval. A stronger main
+    // lobe outside the gate must not be replaced by an in-gate side lobe.
+    double best = -1, envelope = 0, lag = 0, phase = 0;
+    auto probe = [&](double offset, bool search = true, bool anchor = false) -> double {
+        const double pos = anchor ? next->sp + offset * next->step : center + h * offset;
+        const double step = anchor ? next->step : (next->sp - pos) / span;
+        if (!(step > 0)) return 0;
+        const double start = pos - first;
+        if (!(start >= 0 && start + (DSP_SYNC_SAMPLES - 1) * step < count - 1)) return 0;
+        double segment[DSP_SYNC_SAMPLES];
+        for (int j = 0; j < DSP_SYNC_SAMPLES; ++j) {
+            const double x = start + j * step;
+            const int k = static_cast<int>(x);
+            segment[j] = samples[k] + (x-k) * (samples[k+1]-samples[k]);
+        }
+        const auto iq = cor.correlate_sync_iq_at(segment);
+        const double score = c * iq.i + s * iq.q;
+        if (!search) return score;
+        envelope = std::max(envelope, std::hypot(iq.i, iq.q));
+        if (score > best) {
+            best = score;
+            lag = offset;
+            phase = std::atan2(iq.q, iq.i);
+        }
+        return score;
+    };
+    const int radius = static_cast<int>(std::ceil(limit)) + 2 * DSP_DLPOL_R;
+    for (int i = -radius; i <= radius; ++i) probe(i);
+    if (std::abs(first - center) <= radius * h) probe((first - center) / h);
+    const double coarse = lag;
+    for (int j = -4; j <= 4; ++j) probe(coarse + 0.25 * j);
+    if (best < (intervals == 1 ? 0.19 : 0.32) || best < 0.85 * envelope ||
+        std::abs(lag) > limit + 0.5) return DSP_ERR_NOT_FOUND;
+    const double pos = center + h * lag;
+    double shape[13], aa = 0, bb = 0, ab = 0;
+    for (int j = 0; j < 13; ++j) {
+        shape[j] = probe(lag + (j - 6) * 4, false);
+        aa += shape[j] * shape[j];
+        // The first step has no previously measured profile. Use the actual
+        // confirmed SP at the right boundary when the signal is available.
+        const double ref = profile[6] > 0 ? profile[j] : probe((j - 6) * 4, false, true);
+        bb += ref * ref;
+        ab += shape[j] * ref;
+    }
+    // A weak extension needs a matching neighbour and a consistent local period.
+    if (best < 0.26 && (bb == 0 || ab < 0.90 * std::sqrt(aa * bb) ||
+        std::abs(next->sp - pos - next->period) > DSP_DLPOL_R * h)) return DSP_ERR_NOT_FOUND;
+    std::copy_n(shape, 13, profile);
+    next->period = (next->sp - pos) / intervals;
+    next->step = next->period / spec.frame_virtual_samples;
+    next->sp = pos;
+    next->phase = phase;
+    next->sync_pct = std::clamp(static_cast<int>(std::lround(100 * best)), 1, 100);
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_history_decode_v1(
+    const DspConfig* cfg, const DspHistoryGrid* grid, int64_t first_sample,
+    const double* filtered, int32_t count, DspHistoryResult* result) {
+    if (!cfg || !grid || !result || !(grid->step > 0) || !std::isfinite(grid->step)
+        || !std::isfinite(grid->sp) || !std::isfinite(grid->phase)) return DSP_ERR_INVALID_ARG;
+    *result = {};
+    dsp::FrameDecoder dec;
+    dec.configure(*cfg);
+    dsp::SoftCorrelator cor;
+    cor.set_codebook(cfg->ncod);
+    const double c = std::cos(grid->phase), s = std::sin(grid->phase);
+    double sp = grid->sp;
+    const bool replay = grid->prior_count > 0;
+    auto interpolate = [&](double start, double* dest, int length) {
+        if (!filtered || count < 2) return false;
+        for (int j = 0; j < length; ++j) {
+            const double x = start - first_sample + j * grid->step;
+            if (!(x >= 0 && x < count - 1)) return false;
+            const auto idx = static_cast<int>(x);
+            dest[j] = filtered[idx] + (x - idx) * (filtered[idx + 1] - filtered[idx]);
+        }
+        return true;
+    };
+    int pct = std::max(0, grid->sync_pct);
+    if (replay && grid->sync_pct == 0) {
+        // Stay inside the central lobe. Weak individual SPs keep the predicted grid.
+        double best = -2, segment[DSP_SYNC_SAMPLES];
+        for (int shift = -5; shift <= 5; ++shift) {
+            double pos = grid->sp + shift * grid->step;
+            if (!interpolate(pos, segment, DSP_SYNC_SAMPLES)) continue;
+            const double score = cor.correlate_sync_phase_at(segment, c, s);
+            if (score > best) { best = score; sp = pos; }
+        }
+        if (best == -2) return DSP_ERR_NOT_FOUND;
+        pct = std::clamp(static_cast<int>(std::lround(100 * best)), 0, 100);
+        if (pct < cfg->dcp_threshold) sp = grid->sp;
+    }
+    dec.begin_frame(grid->frame_number, c >= 0 ? 1 : -1, pct, grid->step, grid->drift);
+    std::fill_n(result->positions, DSP_MAX_VECTORS, -1.0);
+    for (int slot = 0; slot < dec.total_physical_vectors(); ++slot) {
+        int kod = dec.physical_to_logical_kod(slot);
+        if (kod < 0) continue;
+        if (kod >= DSP_MAX_VECTORS) return DSP_ERR_INVALID_ARG;
+        double pos = replay ? sp + (DSP_SYNC_SAMPLES + slot * DSP_VEC_SAMPLES) * grid->step
+                            : grid->vector_start[kod];
+        result->positions[kod] = pos;
+        int rel = grid->quality[kod];
+        uint8_t code = grid->codes[kod];
+        if (replay) {
+            double vec[DSP_VEC_SAMPLES];
+            if (!interpolate(pos, vec, DSP_VEC_SAMPLES)) return DSP_ERR_NOT_FOUND;
+            auto decoded = cor.decode_vector_iq(vec, 0, c, s);
+            rel = decoded.reliability_pct;
+            code = decoded.code_5bit;
+        }
+        dec.process_logical_vector(kod, code, rel, 0, [&](const DspToolfaceEvent& evt) {
+            result->kinds[kod] = evt.channel + 1;
+            result->values[kod] = evt.angle_deg;
+        });
+        const auto& fr = dec.current_frame();
+        if (cfg->format_id == DSP_FMT_STD_GK || cfg->format_id == DSP_FMT_GK_RETR) {
+            const bool r1 = cfg->format_id == DSP_FMT_STD_GK;
+            if (kod == (r1 ? 4 : 5) || kod == (r1 ? 15 : 17) ||
+                kod == (r1 ? 26 : 29) || kod == (r1 ? 36 : 40)) {
+                result->kinds[kod] = 4;
+                result->values[kod] = fr.gk_zts;
+            }
+        } else if (cfg->format_id == DSP_FMT_NDM_GK_RETR) {
+            for (int low : {5,21,37,52,67,82,97}) {
+                if (kod == low) { result->kinds[kod] = 4; result->values[kod] = fr.gk_zts; }
+                if (kod == low+2) { result->kinds[kod] = 5; result->values[kod] = fr.gk_up_ndm; }
+                if (kod == low+6) { result->kinds[kod] = 6; result->values[kod] = fr.gk_dn_ndm; }
+            }
+        }
+    }
+    dec.finish_frame();
+    result->resolved_sp = sp;
+    result->frame = dec.current_frame();
+    return DSP_OK;
+}
 
 DSPCORE_API void DSPCORE_CALL dsp_config_default(DspConfig* cfg) {
     if (!cfg) return;
@@ -1294,6 +1509,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                         engine->gain_settling_samples = std::max<int64_t>(0, engine->gain_settling_samples - got);
                     } else {
                         engine->push_samples_locked(chunk.data(), got, overflow, pending_cb);
+                        src_ptr->batch_clock(pending_cb.block);
                     }
                 }
                 /* 4. Fire C# callbacks OUTSIDE engine->mutex */
@@ -1491,9 +1707,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_set_pc_filter_mode(DspEngine* engine, int32
     std::lock_guard<std::mutex> lock(engine->mutex);
     if (engine->pc_filter_mode != mode) {
         engine->pc_filter_mode = mode;
-        engine->sync_pc_filter_locked();
-        engine->pc_filter.reset();
-        engine->configure_sp_accum_locked();
+        engine->rebuild_pipeline_locked();
     }
     return DSP_OK;
 }
@@ -1607,8 +1821,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_reset_sp_history(DspEngine* engine) {
         engine->release_frame_max(engine->virtual_buf.size(), DSP_SP_REJECT_NONE);
         return DSP_OK;
     }
-    engine->reset_pair_search();
-    engine->sp_accum.reset_history(DSP_SP_REJECT_NONE);
+    engine->rebuild_pipeline_locked();
     engine->state           = DspEngine::State::SearchingSync;
     engine->phys_vec_cursor = 0;
     engine->next_vec_pos    = 0;

@@ -735,6 +735,13 @@ void SpAccumulator::step_verifying(
         /* Arm assisted lock for this exact confirmed SP so DspEngine decodes the frame immediately */
         populate_assisted_lock(best_pt, cand_polarity_, cand_phase_rad_, last_mean_peak_);
 
+        // Preserve the frozen search origin, including the trials before confirmation.
+        auto& plan = pending_assisted_lock_;
+        plan.first_sample = cand_tau_abs_pt_ * kEvalStep * nominal_step_h_;
+        plan.period_samples = working_period_sec_ * sample_rate_hz_;
+        plan.prior_count = static_cast<int32_t>(std::llround(
+            (plan.sp_input_sample - plan.first_sample) / plan.period_samples));
+
         /* Advance forecast to next SP */
         forecast_center_pt_ = best_pt + static_cast<int64_t>(std::llround(working_period_sec_ / dt_pt_sec_));
         return;

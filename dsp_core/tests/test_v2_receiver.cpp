@@ -9,6 +9,7 @@ using namespace dsp::usov2;
 static std::vector<uint8_t> batch(uint32_t index, uint8_t flags = 0, uint16_t fs = 2000, uint8_t gain = 0) {
     DataBatch data{};
     data.first_sample_idx = index;
+    data.timestamp_ms = 123456;
     data.sample_count = 3;
     data.effective_fs_dhz = fs;
     data.pga_gain = gain;
@@ -46,7 +47,9 @@ int main() {
 
     feed(receiver, batch(9)); // missing 6..8
     REQUIRE(receiver.read(values, 1, &flags, &fs) == 1 && flags == Receiver::Discontinuity);
-    REQUIRE(receiver.read(values, 16, &flags, &fs) == 2 && flags == 0);
+    uint32_t idx{}, ms{}, offset{};
+    REQUIRE(receiver.read(values, 16, &flags, &fs, nullptr, nullptr, &idx, &ms, &offset) == 2 && flags == 0);
+    REQUIRE(idx == 9 && ms == 123456 && offset == 1);
     REQUIRE(receiver.dropped_samples() == 3);
     feed(receiver, batch(12, kBatchPgaOvf));
     REQUIRE(receiver.read(values, 1, &flags, &fs) == 1 && flags == Receiver::Overflow);

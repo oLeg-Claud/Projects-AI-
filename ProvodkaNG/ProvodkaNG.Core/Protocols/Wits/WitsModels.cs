@@ -46,6 +46,7 @@ public sealed class WitsMappingProfile
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    public int MappingVersion { get; set; }
     public WitsLengthUnit LengthUnit { get; set; } = WitsLengthUnit.Meters;
     public WitsPressureUnit PressureUnit { get; set; } = WitsPressureUnit.MPa;
     public WitsForceUnit ForceUnit { get; set; } = WitsForceUnit.Tonnes;
@@ -53,14 +54,15 @@ public sealed class WitsMappingProfile
 
     public static WitsMappingProfile CreateDefault() => new()
     {
+        MappingVersion = 2,
         LengthUnit = WitsLengthUnit.Meters,
         PressureUnit = WitsPressureUnit.MPa,
         ForceUnit = WitsForceUnit.Tonnes,
         Channels =
         [
             // Record 01 — Drilling / Rig Surface (mostly inbound from GTI station)
-            new() { InternalKey = "BottomHoleMd", WitsCode = "0108", Description = "Глубина забоя (MD)", UnitKind = WitsUnitKind.Length, Decimals = 2 },
-            new() { InternalKey = "BitMd",        WitsCode = "0110", Description = "Положение долота (MD)", UnitKind = WitsUnitKind.Length, Decimals = 2 },
+            new() { InternalKey = "BottomHoleMd", WitsCode = "0110", Description = "Глубина забоя (MD)", UnitKind = WitsUnitKind.Length, Decimals = 2 },
+            new() { InternalKey = "BitMd",        WitsCode = "0108", Description = "Положение долота (MD)", UnitKind = WitsUnitKind.Length, Decimals = 2 },
             new() { InternalKey = "SurfaceWob",   WitsCode = "0117", Description = "Нагрузка на долото (WOB)", UnitKind = WitsUnitKind.Force, Decimals = 2 },
             new() { InternalKey = "SurfaceTrq",   WitsCode = "0118", Description = "Крутящий момент", UnitKind = WitsUnitKind.None, Decimals = 2 },
             new() { InternalKey = "SurfaceRpm",   WitsCode = "0120", Description = "Обороты ротора", UnitKind = WitsUnitKind.None, Decimals = 0 },
@@ -140,7 +142,22 @@ public sealed class WitsMappingProfile
                 string json = File.ReadAllText(filePath, Encoding.UTF8);
                 var loaded = JsonSerializer.Deserialize<WitsMappingProfile>(json, JsonOptions);
                 if (loaded is not null && loaded.Channels.Count > 0)
+                {
+                    if (loaded.MappingVersion < 2)
+                    {
+                        var hole = loaded.Channels.FirstOrDefault(c => c.InternalKey == "BottomHoleMd");
+                        var bit = loaded.Channels.FirstOrDefault(c => c.InternalKey == "BitMd");
+                        if (hole?.WitsCode == "0108" && bit?.WitsCode == "0110")
+                        {
+                            hole.WitsCode = "0110";
+                            bit.WitsCode = "0108";
+                            try { loaded.Save(filePath); }
+                            catch (IOException) { /* Read-only profile still works in memory. */ }
+                            catch (UnauthorizedAccessException) { }
+                        }
+                    }
                     return loaded;
+                }
             }
         }
         catch
@@ -159,6 +176,7 @@ public sealed class WitsMappingProfile
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
+        MappingVersion = Math.Max(2, MappingVersion);
         string tmp = filePath + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOptions), new UTF8Encoding(false));
         File.Move(tmp, filePath, overwrite: true);
@@ -170,7 +188,40 @@ public sealed record WitsInboundPacket(
     string RawFrame,
     IReadOnlyDictionary<string, string> RawItems,
     double? BottomHoleMdM,
-    double? BitMdM);
+    double? BitMdM,
+    DateTimeOffset? GtiTimestampUtc = null)
+{
+    public Guid ClockId { get; init; }
+    public int ClockSegment { get; init; }
+    public TimeSpan? PcMinusGti => ReceivedUtc - GtiTimestampUtc;
+    public DateTimeOffset DepthTimeUtc { get; init; } = ReceivedUtc;
+}
+
+// One instance per connection. The smallest recent difference includes the
+// clock offset and irreducible transport delay, filtering out late arrivals.
+public sealed class WitsClock
+{
+    private readonly Queue<TimeSpan> _recent = new();
+    private readonly Guid _id = Guid.NewGuid();
+    private int _segment;
+    private DateTimeOffset? _lastGti;
+
+    public WitsInboundPacket Align(WitsInboundPacket packet)
+    {
+        packet = packet with { ClockId = _id, ClockSegment = _segment };
+        if (packet.GtiTimestampUtc is not { } gti) return packet;
+        var delta = packet.ReceivedUtc - gti;
+        if (gti < _lastGti || (_recent.Count > 0 && (delta - _recent.Last()).Duration() > TimeSpan.FromSeconds(5)))
+        {
+            _recent.Clear();
+            packet = packet with { ClockSegment = ++_segment };
+        }
+        _lastGti = gti;
+        _recent.Enqueue(delta);
+        if (_recent.Count > 32) _recent.Dequeue();
+        return packet with { DepthTimeUtc = gti + _recent.Min() };
+    }
+}
 
 public sealed class WitsGatewayConfig
 {

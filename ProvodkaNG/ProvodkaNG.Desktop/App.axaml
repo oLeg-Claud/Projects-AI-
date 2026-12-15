@@ -793,14 +793,24 @@
           </Grid>
         </Border>
 
-        <!-- Multi-track Log Canvas -->
-        <Border Grid.Row="2" Classes="kpi-card" Padding="4">
+        <Grid Grid.Row="2" RowDefinitions="Auto,*" RowSpacing="5">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="История УСО32" IsEnabled="{Binding Main.HasActiveRun}" Command="{Binding Main.ToggleArchiveCommand}" />
+            <Button Content="Пересчитать привязку" IsVisible="{Binding Main.ShowArchive}" Command="{Binding Main.RebuildArchiveCommand}" />
+            <TextBlock Text="{Binding Main.ArchiveStatus}" VerticalAlignment="Center" FontSize="11"/>
+          </StackPanel>
+          <Grid Grid.Row="1" IsVisible="{Binding Main.ShowArchive}" RowDefinitions="Auto,*">
+            <TextBlock Text="СП UTC · источник · канал · вектор · значение · замер UTC · MD датчика, м · качество" FontSize="12" Margin="6"/>
+            <ListBox Grid.Row="1" ItemsSource="{Binding Main.ArchiveRows}" FontFamily="Consolas, monospace" FontSize="12" ScrollViewer.HorizontalScrollBarVisibility="Auto"/>
+          </Grid>
+        <Border Grid.Row="1" IsVisible="{Binding !Main.ShowArchive}" Classes="kpi-card" Padding="4">
           <ctrl:LogTrackControl DepthLogs="{Binding Main.ActiveDepthLogs}"
                                 TimeLogs="{Binding Main.ActiveTimeLogs}"
                                 IsDepthMode="{Binding Main.LogChartIsDepthMode}"
                                 IsDarkTheme="{Binding Main.IsDarkTheme}"
                                 RenderRevision="{Binding Main.LogChartRenderRevision}" />
         </Border>
+        </Grid>
       </Grid>
     </DataTemplate>
 
@@ -1061,6 +1071,7 @@
 
                     <Border Background="{DynamicResource BgCanvasBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,5">
                       <StackPanel Spacing="3">
+                        <TextBlock Text="{Binding Main.WitsClockText}" FontSize="11" TextWrapping="Wrap" />
                         <TextBlock Text="{Binding Main.WitsGatewayStatusText}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentCyanBrush}" />
                         <UniformGrid Columns="4">
                           <TextBlock Text="{Binding Main.WitsTxPackets, StringFormat='TX: {0}'}" FontSize="11" FontFamily="Consolas, monospace" />

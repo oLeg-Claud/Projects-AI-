@@ -118,6 +118,7 @@ public sealed partial class MainWindowViewModel
     [ObservableProperty] private long _witsTxPackets;
     [ObservableProperty] private long _witsPriorityOtkTxPackets;
     [ObservableProperty] private long _witsRxPackets;
+    [ObservableProperty] private string _witsClockText = "ГТИ UTC —   Δ ПК − ГТИ —";
     [ObservableProperty] private int _witsConnectedClients;
     [ObservableProperty] private string _witsToggleButtonText = "Запустить WITS";
 
@@ -166,11 +167,12 @@ public sealed partial class MainWindowViewModel
         profile.LengthUnit = SelectedWitsLengthUnit.Unit;
         profile.PressureUnit = SelectedWitsPressureUnit.Unit;
         profile.ForceUnit = SelectedWitsForceUnit.Unit;
-        _witsGateway.Profile = profile;
+        _depthDispatcher.WitsProvider.Profile = _witsGateway.Profile = profile;
 
         PopulateWitsMappingRows(profile);
         RefreshAvailableSerialPorts();
 
+        _depthDispatcher.WitsProvider.PacketDecoded += OnWitsClockReceived;
         _witsGateway.PacketReceived += OnWitsInboundPacketReceived;
         _witsGateway.StatsChanged += OnWitsGatewayStatsChanged;
         _drillerPanel.StatusChanged += OnDrillerPanelStatusChanged;
@@ -297,12 +299,17 @@ public sealed partial class MainWindowViewModel
 
     private void OnWitsInboundPacketReceived(object? sender, WitsInboundPacket packet)
     {
-        // Route inbound 0108 / 0110 (already unit-converted to meters!) to DepthDispatcher.WitsProvider
-        if (packet.BottomHoleMdM.HasValue || packet.BitMdM.HasValue)
-        {
-            string normalized = WitsCodec.BuildNormalizedMetricDepthPacket(packet.BottomHoleMdM, packet.BitMdM);
-            _depthDispatcher.WitsProvider.FeedWitsPacket(normalized);
-        }
+        _depthDispatcher.WitsProvider.FeedDecodedPacket(packet);
+    }
+
+    private void OnWitsClockReceived(object? sender, WitsInboundPacket packet)
+    {
+        _archive?.ObserveWits(packet, _depthDispatcher.ActiveSourceKind);
+        if (!packet.RawItems.ContainsKey("0105") && !packet.RawItems.ContainsKey("0106")
+            && packet.BitMdM is null && packet.BottomHoleMdM is null) return;
+        _dispatchToUi(() => WitsClockText = packet.PcMinusGti is { } delta
+            ? $"ГТИ UTC {packet.GtiTimestampUtc:dd.MM.yyyy HH:mm:ss}   Δ ПК − ГТИ {delta.TotalSeconds:+0.000;-0.000;0.000} с"
+            : "ГТИ UTC —   используется время приёма ПК");
     }
 
     private void OnWitsGatewayStatsChanged(object? sender, WitsGatewayStats stats)
@@ -402,7 +409,7 @@ public sealed partial class MainWindowViewModel
         def.LengthUnit = SelectedWitsLengthUnit?.Unit ?? WitsLengthUnit.Meters;
         def.PressureUnit = SelectedWitsPressureUnit?.Unit ?? WitsPressureUnit.MPa;
         def.ForceUnit = SelectedWitsForceUnit?.Unit ?? WitsForceUnit.Tonnes;
-        _witsGateway.Profile = def;
+        _depthDispatcher.WitsProvider.Profile = _witsGateway.Profile = def;
         PopulateWitsMappingRows(def);
         if (!string.IsNullOrWhiteSpace(_witsMappingFilePath) && _stateFilePath is not null)
             def.Save(_witsMappingFilePath);
@@ -452,13 +459,14 @@ public sealed partial class MainWindowViewModel
                 .ToList()
         };
 
-        _witsGateway.Profile = updated;
+        _depthDispatcher.WitsProvider.Profile = _witsGateway.Profile = updated;
         if (saveToDisk && !string.IsNullOrWhiteSpace(_witsMappingFilePath))
             updated.Save(_witsMappingFilePath);
     }
 
     private void DisposeGatewaySubsystem()
     {
+        _depthDispatcher.WitsProvider.PacketDecoded -= OnWitsClockReceived;
         _witsGateway.PacketReceived -= OnWitsInboundPacketReceived;
         _witsGateway.StatsChanged -= OnWitsGatewayStatsChanged;
         _drillerPanel.StatusChanged -= OnDrillerPanelStatusChanged;

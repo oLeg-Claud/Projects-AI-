@@ -282,6 +282,7 @@ public sealed class WitsGatewayService : IDisposable
     {
         byte[] buf = new byte[2048];
         var sb = new StringBuilder(1024);
+        var clock = new WitsClock();
 
         try
         {
@@ -293,7 +294,7 @@ public sealed class WitsGatewayService : IDisposable
 
                 Interlocked.Exchange(ref _lastRxTickMs, Environment.TickCount64);
                 sb.Append(Encoding.ASCII.GetString(buf, 0, read));
-                ExtractAndDispatchInbound(sb);
+                ExtractAndDispatchInbound(sb, clock);
             }
         }
         catch
@@ -416,6 +417,7 @@ public sealed class WitsGatewayService : IDisposable
     {
         byte[] buf = new byte[2048];
         var sb = new StringBuilder(1024);
+        var clock = new WitsClock();
 
         while (!ct.IsCancellationRequested)
         {
@@ -431,7 +433,7 @@ public sealed class WitsGatewayService : IDisposable
 
             Interlocked.Exchange(ref _lastRxTickMs, Environment.TickCount64);
             sb.Append(Encoding.ASCII.GetString(buf, 0, n));
-            ExtractAndDispatchInbound(sb);
+            ExtractAndDispatchInbound(sb, clock);
         }
     }
 
@@ -487,7 +489,7 @@ public sealed class WitsGatewayService : IDisposable
         return (null, false);
     }
 
-    private void ExtractAndDispatchInbound(StringBuilder sb)
+    private void ExtractAndDispatchInbound(StringBuilder sb, WitsClock clock)
     {
         while (true)
         {
@@ -511,7 +513,7 @@ public sealed class WitsGatewayService : IDisposable
             if (parsed is not null)
             {
                 Interlocked.Increment(ref _rxPackets);
-                PacketReceived?.Invoke(this, parsed);
+                PacketReceived?.Invoke(this, clock.Align(parsed));
                 EmitStats();
             }
         }

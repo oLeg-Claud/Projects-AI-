@@ -883,7 +883,7 @@ int32_t LegacySerialUsoSource::read_samples_v2(
         const int n = v2_receiver_.read(out_samples, max_samples, out_overflow,
                                         &runtime_info_.active_sample_rate_hz,
                                         &runtime_info_.active_gain_index,
-                                        &raw_flags);
+                                        &raw_flags, &batch_index_, &batch_ms_, &batch_offset_);
         if (n > 0) {
             mcu_lpf_active_ = (raw_flags & usov2::kBatchLpfActive) != 0u;
             mcu_hpf_active_ = (raw_flags & usov2::kBatchHpfActive) != 0u;
