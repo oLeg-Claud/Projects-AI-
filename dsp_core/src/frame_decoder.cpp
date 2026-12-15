@@ -117,10 +117,7 @@ void FrameDecoder::configure(const DspConfig& cfg) {
     cfg_ = cfg;
     const FormatGeometry g = get_format_geometry(cfg_.format_id);
     base_vectors_        = g.base_vectors;
-    // Format 13 uses one vector per repeater pause, including at 16 Hz.
-    // Its 37 slots already include pauses at logical indices 1, 11, 21, 30.
-    pause_vecs_per_slot_ = cfg_.format_id == DSP_FMT_STD_RETR ? 1
-        : (g.pause_slots > 0 ? get_pause_vectors_per_slot(cfg_.carrier_freq_hz) : 0);
+    pause_vecs_per_slot_ = get_pause_vectors_per_slot(cfg_.format_id, cfg_.carrier_freq_hz);
 }
 
 void FrameDecoder::begin_frame(
@@ -147,13 +144,7 @@ void FrameDecoder::begin_frame(
 }
 
 int32_t FrameDecoder::total_physical_vectors() const {
-    const FormatGeometry g = get_format_geometry(cfg_.format_id);
-    if (g.pause_slots <= 0 || pause_vecs_per_slot_ <= 1) {
-        return g.base_vectors;
-    }
-    /* Each pause slot in format*_2k.h already occupies 1 index in base_vectors;
-     * when carrier frequency requires >1 pause vector per slot, add (pause_vecs_per_slot_ - 1) extra. */
-    return g.base_vectors + g.pause_slots * (pause_vecs_per_slot_ - 1);
+    return sp_format_total_vectors(cfg_.format_id, cfg_.carrier_freq_hz);
 }
 
 namespace {

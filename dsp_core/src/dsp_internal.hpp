@@ -32,16 +32,6 @@ static constexpr std::array<std::array<uint32_t, 4>, 2> kGsp = {{
 }};
 
 /**
- * Repeater pause vector count per frequency (TZ §3.3).
- */
-inline int32_t get_pause_vectors_per_slot(double carrier_freq_hz) {
-    if (carrier_freq_hz >= 15.0) return 4;
-    if (carrier_freq_hz >= 9.0)  return 3;
-    if (carrier_freq_hz >= 4.5)  return 2;
-    return 1;
-}
-
-/**
  * Base vector count and pause slot count per legacy format*_2k.h headers.
  */
 struct FormatGeometry {
@@ -63,6 +53,23 @@ inline FormatGeometry get_format_geometry(int32_t format_id) {
         case DSP_FMT_GEOMASH_RETR: return { 35,  1, false, false, true  };
         default:                   return { 39,  0, true,  false, false };
     }
+}
+
+// ZBT-2k-UNI/Src/transmitter_zts.c:136-141 and Inc/main_define.h.
+// Only format 2 stretches the pause markers on the three fastest carriers.
+inline int32_t get_pause_vectors_per_slot(int32_t format_id, double carrier_freq_hz) {
+    if (format_id == DSP_FMT_NDM_GK_RETR) {
+        if (carrier_freq_hz >= 13.0) return 3;
+        if (carrier_freq_hz >= 6.0) return 2;
+        return 1;
+    }
+    return get_format_geometry(format_id).pause_slots ? 1 : 0;
+}
+
+inline int32_t sp_format_total_vectors(int32_t format_id, double carrier_freq_hz) {
+    const FormatGeometry g = get_format_geometry(format_id);
+    // Each logical marker already contributes one interval in base_vectors.
+    return g.base_vectors + g.pause_slots * (get_pause_vectors_per_slot(format_id, carrier_freq_hz) - 1);
 }
 
 /**
@@ -98,9 +105,9 @@ inline uint8_t legacy_gain_command_byte(int32_t gain_index, int32_t bit_mode) {
 inline double exact_downhole_pw(double carrier_freq_hz) {
     if (carrier_freq_hz >= 13.0) return 12.8;           /* 16 Hz  -> 16.27604 Hz */
     if (carrier_freq_hz >= 8.5)  return 8.0;            /* 10 Hz  -> 10.17253 Hz */
-    if (carrier_freq_hz >= 6.0)  return 5.6568424949;   /* 7 Hz   ->  7.19305 Hz */
+    if (carrier_freq_hz >= 6.0)  return 393216.0 / 69508.0;  /* TIM7, 7/7.2 Hz */
     if (carrier_freq_hz >= 4.2)  return 4.0;            /* 5 Hz   ->  5.08626 Hz */
-    if (carrier_freq_hz >= 3.0)  return 2.828427124745; /* 3.6 Hz ->  3.59653 Hz */
+    if (carrier_freq_hz >= 3.0)  return 393216.0 / 139016.0; /* TIM7, 3.6 Hz */
     if (carrier_freq_hz >= 2.1)  return 2.0;            /* 2.5 Hz ->  2.54313 Hz */
     return 1.41421356237;                               /* 1.8 Hz ->  1.79827 Hz */
 }

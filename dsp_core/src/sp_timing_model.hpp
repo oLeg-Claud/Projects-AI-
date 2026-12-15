@@ -46,20 +46,6 @@ inline int32_t sp_legacy_delta_samples(double carrier_freq_hz) {
     return 142;                              /* 1.8 Hz -> 0.568 s */
 }
 
-/**
- * Total physical vector intervals N (data + pause slots, excluding SP).
- * Format #13 (DSP_FMT_STD_RETR) is fixed at N = 37 (33 data + 4 single-vector pauses) across all carriers.
- */
-inline int32_t sp_format_total_vectors(int32_t format_id, double carrier_freq_hz) {
-    const FormatGeometry g = get_format_geometry(format_id);
-    if (format_id == DSP_FMT_STD_RETR) {
-        return g.base_vectors; /* 37: 4 single-vector pauses */
-    }
-    const int32_t p = (g.pause_slots > 0) ? get_pause_vectors_per_slot(carrier_freq_hz) : 0;
-    const int32_t extra = (g.pause_slots > 0) ? (g.pause_slots * (p - 1)) : 0;
-    return g.base_vectors + extra;
-}
-
 inline SpTimingSpec compute_sp_timing_spec(int32_t format_id, double carrier_freq_hz) {
     constexpr double kHalfPeriodAtPw1Sec = 201.326592 / 512.0; /* 0.393216 s */
     constexpr double kLegacyDtSec = 0.004;

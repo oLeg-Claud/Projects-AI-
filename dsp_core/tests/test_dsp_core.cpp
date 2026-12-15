@@ -1100,6 +1100,64 @@ void test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection() {
     std::puts("[PASS] test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection (250/400/500 Hz under -34 dB 50Hz+DC -> 100% decode)");
 }
 
+// Reference periods in microseconds from ZTS_GKI tools/zts/protocol.py
+// frame_timing(), for 16 / 10 / 7.2 / 5 / 3.6 Hz. Marker indices are
+// independently taken from ZBT-2k-UNI/Inc/format*_2k.h.
+void test_zts_frame_geometry() {
+    struct Reference {
+        int format;
+        int data;
+        std::vector<int> markers;
+        int period_us[5];
+    };
+    const Reference cases[] = {
+        {  1, 39, {  }, { 42270720, 67633152, 95643008, 135266304, 191286016 } },
+        {  2, 97, { 1, 17, 33, 48, 63, 78, 93 }, { 119930880, 180879360, 255789440, 339738624, 480439296 } },
+        { 11, 39, { 1, 13, 25, 36 }, { 46202880, 73924608, 104540032, 147849216, 209080064 } },
+        { 12, 33, {  }, { 36372480, 58195968, 82297472, 116391936, 164594944 } },
+        { 13, 33, { 1, 11, 21, 30 }, { 40304640, 64487424, 91194496, 128974848, 182388992 } },
+        { 30, 34, {  }, { 37355520, 59768832, 84521728, 119537664, 169043456 } },
+        { 31, 34, { 34 }, { 38338560, 61341696, 86745984, 122683392, 173491968 } },
+    };
+    const double hz[] = {16, 10, 7.2, 5, 3.6, 2.5, 1.8};
+    const int r2_span[] = {3, 2, 2, 1, 1, 1, 1};
+    for (const auto& ref : cases) {
+        for (int c = 0; c < 7; ++c) {
+            for (int code = 0; code < 2; ++code) {
+                DspConfig cfg{};
+                cfg.format_id = ref.format;
+                cfg.ncod = code;
+                cfg.carrier_freq_hz = hz[c];
+                dsp::FrameDecoder decoder;
+                decoder.configure(cfg);
+                const auto timing = dsp::compute_sp_timing_spec(cfg.format_id, hz[c]);
+                int phys = 0;
+                const int logical_count = ref.data + static_cast<int>(ref.markers.size());
+                for (int k = 0; k < logical_count; ++k) {
+                    const bool pause = std::find(ref.markers.begin(), ref.markers.end(), k) != ref.markers.end();
+                    const int span = pause && ref.format == 2 ? r2_span[c] : 1;
+                    for (int j = 0; j < span; ++j, ++phys) {
+                        CHECK(decoder.is_pause_slot(phys) == pause);
+                        CHECK(decoder.physical_to_logical_kod(phys) == (pause ? -1 : k));
+                    }
+                }
+                CHECK(decoder.total_physical_vectors() == phys);
+                CHECK(timing.frame_vectors_n == phys);
+                CHECK(timing.frame_virtual_samples == (128 + 32 * phys) * DSP_DLPOL_R);
+                // 2.5 / 1.8 Hz are legacy-only, absent from protocol 0x3B.
+                const double expected_us = c < 5 ? ref.period_us[c] :
+                    (128 + 32 * logical_count) * 393216.0 / (c == 5 ? 2.0 : 1.41421356237);
+                CHECK(std::fabs(timing.t0_sec * 1e6 - expected_us) < 1e-5);
+                if (c == 2) {
+                    CHECK(dsp::compute_sp_timing_spec(ref.format, 7.0).t0_sec == timing.t0_sec);
+                }
+            }
+        }
+    }
+    ++g_tests_passed;
+    std::puts("[PASS] test_zts_frame_geometry (70 simulator + 28 legacy cases, all slots)");
+}
+
 /* Test 15: Exact SP timing model, Format #13 geometry, and legacy DELTA period tolerances (SP_SEARCH_SPEC §2 & §3) */
 void test_sp_timing_model_and_delta_bounds() {
     const auto s16 = dsp::compute_sp_timing_spec(DSP_FMT_STD_RETR, 16.0);
@@ -2255,6 +2313,7 @@ int main() {
     test_manual_gain_only();
     test_pc_frontend_filter_all_rates_and_carriers();
     test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection();
+    test_zts_frame_geometry();
     test_sp_timing_model_and_delta_bounds();
     test_recorded_ads1282_500hz_format13_16hz();
     test_sp_accum_weak_real_ads1282_lock_and_zero_noise_fp();
