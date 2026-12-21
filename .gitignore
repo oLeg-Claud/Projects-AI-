@@ -6,7 +6,9 @@
 .aistudio/
 .vscode/
 Pro/
+tmp/
 ZBT-2k-UNI/
+ZBT-AMK/
 Imit-GeoMash/
 node_modules/
 output/

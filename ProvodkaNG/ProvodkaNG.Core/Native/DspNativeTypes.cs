@@ -32,8 +32,10 @@ public enum DspFrameFormat : int
     GkRetr = 11,      // №11: GK + Repeater (43 vectors + 4 pauses)
     Std = 12,         // №12: Short without GK (33 vectors)
     StdRetr = 13,     // №13: Without GK + Repeater (37 vectors + 4 pauses)
-    Geomash = 30,     // №30: Geomash packet with CRC32 (34 vectors)
-    GeomashRetr = 31  // №31: Geomash + Repeater with CRC32 (35 vectors + 1 pause)
+    Geomash256 = 28,     // ZBT-AMK: 4 x 64 bits, 59 slots
+    Geomash256Retr = 29, // 63 slots including 4 pauses
+    Geomash = 30,        // 2 x 64 bits, 33 slots
+    GeomashRetr = 31     // 35 slots including 2 pauses
 }
 
 public enum DspToolfaceChannel : int

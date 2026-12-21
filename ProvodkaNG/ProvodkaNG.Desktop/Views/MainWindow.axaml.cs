@@ -43,6 +43,7 @@ public partial class MainWindow : Window
             _attachedVm = vm;
             vm.FloatingWindowsPresentationRequested += OnFloatingWindowsPresentationRequested;
             vm.PickSmpFileAsync = PickSmpFileAsync;
+            vm.PickGeomashReplayFileAsync = PickGeomashReplayFileAsync;
             vm.PickProjectFolderAsync = PickProjectFolderAsync;
             vm.ShowCreateVisitDialogAsync = ShowCreateVisitDialogAsync;
             vm.ShowCreateRunDialogAsync = ShowCreateRunDialogAsync;
@@ -310,6 +311,16 @@ public partial class MainWindow : Window
             Height = Math.Round(h),
             IsMaximized = maximized
         };
+    }
+
+    private async Task<string?> PickGeomashReplayFileAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Журнал пакетов ГЕОМАШ", AllowMultiple = false,
+            FileTypeFilter = [new FilePickerFileType("Журнал ГЕОМАШ (.txt)") { Patterns = ["*.txt"] }]
+        });
+        return files.Count > 0 ? files[0].TryGetLocalPath() : null;
     }
 
     private async Task<string?> PickSmpFileAsync()

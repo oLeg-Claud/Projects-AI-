@@ -1042,6 +1042,7 @@ public sealed partial class MainWindowViewModel
         if (run is null) return;
 
         var depths = _depthDispatcher.CurrentDepths;
+        bool geomash = IsGeomashFormat(frame.FormatId);
         double azTrue = frame.AzTrueDeg > -9000.0 ? frame.AzTrueDeg
             : frame.AzKorrDeg > -9000.0 ? frame.AzKorrDeg
             : frame.AzRawDeg;
@@ -1057,13 +1058,13 @@ public sealed partial class MainWindowViewModel
             IsStaticMode = frame.IsStaticMode,
             BitMdM = depths.BitMdM,
             BottomHoleMdM = depths.BottomHoleMdM,
-            ZuZtsDeg = frame.ZuDeg,
-            AzTrueZtsDeg = azTrue,
-            OtkDeg = frame.OtkGravDeg > -9000.0 ? frame.OtkGravDeg : ToolfaceAngleDeg,
-            GkZts = frame.GkZts,
-            TempZtsC = frame.TempZts,
+            ZuZtsDeg = geomash ? double.NaN : (frame.ZuDeg),
+            AzTrueZtsDeg = geomash ? double.NaN : (azTrue),
+            OtkDeg = geomash ? double.NaN : (frame.OtkGravDeg > -9000.0 ? frame.OtkGravDeg : ToolfaceAngleDeg),
+            GkZts = geomash ? double.NaN : (frame.GkZts),
+            TempZtsC = geomash ? double.NaN : (frame.TempZts),
             VoltZts = frame.VoltZts,
-            RpmZts = frame.RpmZts,
+            RpmZts = geomash ? double.NaN : (frame.RpmZts),
             VibrZts = frame.VibrZts,
             BatteryPct = frame.BatteryPct,
             SyncCorrPct = frame.SyncCorrPct,
@@ -1087,13 +1088,13 @@ public sealed partial class MainWindowViewModel
                 BottomHoleMdM = adv.BottomHoleMdM,
                 GkZtsMdM = adv.GkZtsMdM,
                 NdmMdM = adv.NdmMdM,
-                ZuZtsDeg = frame.ZuDeg,
-                AzMagZtsDeg = frame.AzKorrDeg > -9000.0 ? frame.AzKorrDeg : azTrue,
-                AzTrueZtsDeg = azTrue,
-                OtkZtsDeg = frame.OtkGravDeg > -9000.0 ? frame.OtkGravDeg : ToolfaceAngleDeg,
-                GkZts = frame.GkZts,
-                TempZtsC = frame.TempZts,
-                RpmZts = frame.RpmZts,
+                ZuZtsDeg = geomash ? double.NaN : (frame.ZuDeg),
+                AzMagZtsDeg = geomash ? double.NaN : (frame.AzKorrDeg > -9000.0 ? frame.AzKorrDeg : azTrue),
+                AzTrueZtsDeg = geomash ? double.NaN : (azTrue),
+                OtkZtsDeg = geomash ? double.NaN : (frame.OtkGravDeg > -9000.0 ? frame.OtkGravDeg : ToolfaceAngleDeg),
+                GkZts = geomash ? double.NaN : (frame.GkZts),
+                TempZtsC = geomash ? double.NaN : (frame.TempZts),
+                RpmZts = geomash ? double.NaN : (frame.RpmZts),
                 VibrZts = frame.VibrZts,
                 ZuNdmDeg = frame.FormatId == DspFrameFormat.NdmGkRetr ? frame.ZuNdmDeg : double.NaN,
                 GkUpNdm = frame.FormatId == DspFrameFormat.NdmGkRetr ? frame.GkUpNdm : double.NaN,

@@ -65,9 +65,9 @@ public static class WitsCodec
         // Record 08 — MWD / LWD Logging
         AddNumeric(items, profile, "GkZts", frame.GkZts);
         AddNumeric(items, profile, "TempZts", frame.TempZts);
-        AddNumeric(items, profile, "VibrZts", frame.VibrZts);
+        AddNumeric(items, profile, "VibrZts", BatTelemetry.Vibration(frame.VibrZts).Value);
         AddNumeric(items, profile, "VoltZts", frame.VoltZts);
-        AddNumeric(items, profile, "BatteryPct", frame.BatteryPct);
+        AddNumeric(items, profile, "BatteryPct", BatTelemetry.Battery(frame.BatteryPct).Value);
         AddNumeric(items, profile, "RpmZts", frame.RpmZts);
 
         if (frame.FormatId == DspFrameFormat.NdmGkRetr)

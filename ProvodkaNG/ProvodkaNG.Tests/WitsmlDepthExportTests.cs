@@ -144,7 +144,9 @@ public sealed class WitsmlDepthExportTests : IDisposable
         Assert.Null(timeUtcCurve.Element(ns + "unit"));
         Assert.Equal("date time", timeUtcCurve.Element(ns + "typeLogData")?.Value);
         string depthUnits = depthDoc.Descendants(ns + "unitList").Single().Value;
-        Assert.EndsWith(",unitless,", depthUnits);
+        var depthNames = depthDoc.Descendants(ns + "mnemonicList").Single().Value.Split(',');
+        Assert.Equal("", depthUnits.Split(',')[Array.IndexOf(depthNames, "TIME_UTC")]);
+        Assert.Equal("", depthUnits.Split(',')[Array.IndexOf(depthNames, "VIBR_BAT_STATUS")]);
 
         var timeDoc = XDocument.Load(Path.Combine(ws.RootDirectory, "Рейс_01", "log_time_run01.xml"));
         string timeXml = timeDoc.ToString();
@@ -593,6 +595,9 @@ public sealed class WitsmlDepthExportTests : IDisposable
         // Event log mirrored to message_run01.xml
         vm.AppendEventLog("ТЕСТ", "Проверка записи в message_run01.xml");
         var reloaded = vm.ProjectStore.OpenProject(ws.RootDirectory);
+        var savedStation = Assert.Single(reloaded.Runs[0].Stations);
+        Assert.Equal(savedStation.TimestampUtc.ToLocalTime().ToString("dd.MM HH:mm:ss",
+            System.Globalization.CultureInfo.InvariantCulture), vm.SurveyStations[0].TimestampLocal);
         Assert.Contains(reloaded.Runs[0].Messages, m => m.MessageText.Contains("message_run01.xml"));
     }
 

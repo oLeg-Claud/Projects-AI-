@@ -64,18 +64,6 @@ uint32_t join_5bit_to_bytes(const uint8_t* in, uint32_t len, uint8_t* out) {
     return cnt;
 }
 
-uint32_t compute_crc32_ieee(const uint8_t* data, size_t len) {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; ++i) {
-        crc ^= data[i];
-        for (int b = 0; b < 8; ++b) {
-            if (crc & 1u) crc = (crc >> 1) ^ 0xEDB88320u;
-            else crc >>= 1;
-        }
-    }
-    return ~crc;
-}
-
 double scale_gk_log(uint8_t code, double kgk_zts) {
     if (code == 0) return 0.0;
     constexpr double K1 = 1.5437;
@@ -104,7 +92,6 @@ FrameDecoder::FrameDecoder()
       hy_raw_(0),
       hz_raw_(0),
       servis_raw_(0),
-      geomash_count_(0),
       pause_vecs_per_slot_(0),
       base_vectors_(39) {
     std::memset(&cfg_, 0, sizeof(cfg_));
@@ -153,13 +140,15 @@ const int32_t* get_pause_positions(int32_t format_id, int32_t* out_count) {
     static constexpr int32_t kPausesR2[7]  = { 1, 17, 33, 48, 63, 78, 93 };
     static constexpr int32_t kPausesR11[4] = { 1, 13, 25, 36 };
     static constexpr int32_t kPausesR13[4] = { 1, 11, 21, 30 };
-    static constexpr int32_t kPausesR31[1] = { 34 };
+    static constexpr int32_t kPausesR29[4] = { 3, 19, 35, 49 };
+    static constexpr int32_t kPausesR31[2] = { 3, 19 };
 
     switch (format_id) {
         case DSP_FMT_NDM_GK_RETR:  *out_count = 7; return kPausesR2;
         case DSP_FMT_GK_RETR:      *out_count = 4; return kPausesR11;
         case DSP_FMT_STD_RETR:     *out_count = 4; return kPausesR13;
-        case DSP_FMT_GEOMASH_RETR: *out_count = 1; return kPausesR31;
+        case DSP_FMT_GEOMASH_256_RETR: *out_count = 4; return kPausesR29;
+        case DSP_FMT_GEOMASH_RETR: *out_count = 2; return kPausesR31;
         default:                   *out_count = 0; return nullptr;
     }
 }
@@ -328,7 +317,7 @@ void FrameDecoder::process_logical_vector(
 
     const double kgk = (cfg_.kgk_zts > 0.0) ? cfg_.kgk_zts : 1.0;
 
-    /* Vector 0 is always FIRST_KOD (ctat + iot) across all 7 formats */
+    /* Vector 0 is always FIRST_KOD (ctat + iot) across all supported formats */
     if (kod == 0 && reliability_pct >= cfg_.dcp_threshold) {
         frame_.is_static_mode = (dig_[0] >> 4) & 0x01;
         frame_.service_mode   = dig_[0] & 0x0F;
@@ -605,46 +594,28 @@ void FrameDecoder::process_logical_vector(
         return;
     }
 
-    /* ========================================================================
-     * Format №30 (FORMAT_GEOMASH) & Format №31 (FORMAT_GEOMASH_RETR)
-     * ======================================================================== */
-    if (cfg_.format_id == DSP_FMT_GEOMASH || cfg_.format_id == DSP_FMT_GEOMASH_RETR) {
-        if (kod == 3) { /* OBOR_L_R30/31 */
-            uint16_t t = 0;
-            pars_bits(dig_[2], 4, 0, &t, 9);
-            pars_bits(dig_[3], 4, 0, &t, 4);
-            servis_raw_ = t;
+    // ZBT-AMK Inc/format{28,29,30,31}_2k.h. Payload and service words
+    // are interleaved. Never interpret a payload symbol as a ZTS measurement.
+    if (get_format_geometry(cfg_.format_id).is_geomash) {
+        const bool retr = cfg_.format_id == DSP_FMT_GEOMASH_RETR ||
+                          cfg_.format_id == DSP_FMT_GEOMASH_256_RETR;
+        const int service_hi = retr ? 17 : 16;
+        const int vibr_hi = retr ? 33 : 31;
+        if (kod == service_hi + 1 && rel_[0] >= cfg_.dcp_threshold &&
+            pair_rel(service_hi, service_hi + 1) >= cfg_.dcp_threshold) {
+            servis_raw_ = (dig_[service_hi] << 5) | dig_[service_hi + 1];
             apply_service_param();
-        } else if (kod == 4) { /* VIBR_H_R30/31 */
-            frame_.qual_stat = (dig_[4] >> 3) & 0x01;
-        } else if (kod == 5) { /* VIBR_L_R30/31 */
-            frame_.vibr_zts = (dig_[4] & 0x01) * 32 + dig_[5];
-        } else if (kod == 7) { /* COUNT_L_R30/31 */
-            uint16_t t = 0;
-            pars_bits(dig_[6], 4, 0, &t, 9);
-            pars_bits(dig_[7], 4, 0, &t, 4);
-            geomash_count_ = t;
+        } else if (kod == vibr_hi && reliability_pct >= cfg_.dcp_threshold) {
+            frame_.qual_stat = (dig_[vibr_hi] >> 3) & 1;
+        } else if (kod == vibr_hi + 1 && pair_rel(vibr_hi, vibr_hi + 1) >= cfg_.dcp_threshold) {
+            frame_.vibr_zts = ((dig_[vibr_hi] & 1) << 5) | dig_[vibr_hi + 1];
         }
     }
 }
 
 void FrameDecoder::finish_frame() {
-    if (cfg_.format_id == DSP_FMT_GEOMASH || cfg_.format_id == DSP_FMT_GEOMASH_RETR) {
-        /* Unpack 26 5-bit payload vectors (indices 8..33) -> 16 bytes (join_NBbit_arr) + verify CRC32 */
-        uint8_t packed[32]{};
-        const uint32_t byte_cnt = join_5bit_to_bytes(&dig_[8], 26, packed);
-        if (byte_cnt >= 8) {
-            const uint32_t expected_crc =
-                static_cast<uint32_t>(packed[byte_cnt - 4]) |
-                (static_cast<uint32_t>(packed[byte_cnt - 3]) << 8) |
-                (static_cast<uint32_t>(packed[byte_cnt - 2]) << 16) |
-                (static_cast<uint32_t>(packed[byte_cnt - 1]) << 24);
-            const uint32_t calc_crc = compute_crc32_ieee(packed, byte_cnt - 4);
-            frame_.crc_valid = (calc_crc == expected_crc) ? 1 : 0;
-        } else {
-            frame_.crc_valid = 0;
-        }
-    }
+    // Geomash/Korvet payload is opaque. RDP CRC32 belongs to the external
+    // surface packet, not to the last four bytes of this radio payload.
 }
 
 } // namespace dsp

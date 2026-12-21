@@ -363,7 +363,8 @@ public sealed class TelemetryArchive : IDisposable
             const double age = (cycle + poll) / 2;
             const double angles = 1.114112 + age;
             int q = frame.Reliabilities.Length == 0 ? 0 : frame.Reliabilities.Min();
-            if (frame.FormatId is not (DspFrameFormat.Geomash or DspFrameFormat.GeomashRetr))
+            if (frame.FormatId is not (DspFrameFormat.Geomash or DspFrameFormat.GeomashRetr
+                or DspFrameFormat.Geomash256 or DspFrameFormat.Geomash256Retr))
             {
                 foreach (var (name, value) in new (string, double)[] {
                     ("ZU",frame.ZuDeg), ("AZ",frame.AzTrueDeg), ("HX",frame.Hx), ("HY",frame.Hy), ("HZ",frame.Hz),

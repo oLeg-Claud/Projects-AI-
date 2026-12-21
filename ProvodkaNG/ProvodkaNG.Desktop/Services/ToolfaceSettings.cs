@@ -177,8 +177,10 @@ public static class ToolfaceSettingsHelper
                 DspFrameFormat.GkRetr => 47,
                 DspFrameFormat.Std => 33,
                 DspFrameFormat.StdRetr => 41,
-                DspFrameFormat.Geomash => 34,
-                DspFrameFormat.GeomashRetr => 36,
+                DspFrameFormat.Geomash256 => 59,
+                DspFrameFormat.Geomash256Retr => 63,
+                DspFrameFormat.Geomash => 33,
+                DspFrameFormat.GeomashRetr => 35,
                 _ => 39
             };
             double totalChips = DspConstants.SyncChips + physVectors * DspConstants.VecChips;

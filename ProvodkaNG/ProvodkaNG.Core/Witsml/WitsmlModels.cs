@@ -1,3 +1,4 @@
+using ProvodkaNG.Core.Models;
 using System.Globalization;
 
 namespace ProvodkaNG.Core.Witsml;
@@ -201,7 +202,9 @@ public sealed class DepthLogRecord
     public double GkZts { get; set; } = double.NaN;
     public double TempZtsC { get; set; } = double.NaN;
     public double RpmZts { get; set; } = double.NaN;
-    public double VibrZts { get; set; } = double.NaN;
+    private BatReading _vibration = BatTelemetry.Vibration(double.NaN);
+    public double VibrZts { get => _vibration.Value; set => _vibration = BatTelemetry.Vibration(value); }
+    public BatStatus VibrStatus { get => _vibration.Status; set => _vibration = _vibration.WithStatus(value); }
 
     public double ZuNdmDeg { get; set; } = double.NaN;
     public double GkUpNdm { get; set; } = double.NaN;
@@ -230,9 +233,13 @@ public sealed class TimeLogRecord
     public double GkZts { get; set; }
     public double TempZtsC { get; set; }
     public double VoltZts { get; set; }
-    public int RpmZts { get; set; }
-    public int VibrZts { get; set; }
-    public int BatteryPct { get; set; }
+    public double RpmZts { get; set; } = double.NaN;
+    private BatReading _vibration = BatTelemetry.Vibration(double.NaN);
+    public double VibrZts { get => _vibration.Value; set => _vibration = BatTelemetry.Vibration(value); }
+    public BatStatus VibrStatus { get => _vibration.Status; set => _vibration = _vibration.WithStatus(value); }
+    private BatReading _battery = BatTelemetry.Battery(double.NaN);
+    public double BatteryPct { get => _battery.Value; set => _battery = BatTelemetry.Battery(value); }
+    public BatStatus BatteryStatus { get => _battery.Status; set => _battery = _battery.WithStatus(value); }
     public int SyncCorrPct { get; set; }
     public double ZuNdmDeg { get; set; } = double.NaN;
     public double GkUpNdm { get; set; } = double.NaN;

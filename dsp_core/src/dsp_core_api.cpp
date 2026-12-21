@@ -1168,6 +1168,40 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_history_decode_v1(
     return DSP_OK;
 }
 
+DSPCORE_API int32_t DSPCORE_CALL dsp_decode_geomash_frame_v1(
+    const DspFrameData* frame, DspGeomashData* output) {
+    if (!frame || !output) return DSP_ERR_INVALID_ARG;
+    *output = {};
+    const auto geometry = dsp::get_format_geometry(frame->format_id);
+    if (!geometry.is_geomash) return DSP_ERR_INVALID_ARG;
+    if (frame->vector_count < geometry.base_vectors || frame->vector_count > DSP_MAX_VECTORS)
+        return DSP_ERR_NOT_FOUND;
+    const bool retr = frame->format_id == DSP_FMT_GEOMASH_RETR ||
+                      frame->format_id == DSP_FMT_GEOMASH_256_RETR;
+    const int starts[4] = { retr ? 4 : 3, retr ? 20 : 18, retr ? 36 : 33, retr ? 50 : 46 };
+    const int service = retr ? 17 : 16;
+    const int vibr = retr ? 33 : 31;
+    output->subframe_count = frame->format_id == DSP_FMT_GEOMASH_256 ||
+                            frame->format_id == DSP_FMT_GEOMASH_256_RETR ? 4 : 2;
+    output->counter = frame->vectors_5bit[2] & 31;
+    output->is_repeater = (frame->vectors_5bit[vibr] >> 4) & 1;
+    output->service_raw = ((frame->vectors_5bit[service] & 31) << 5) |
+                          (frame->vectors_5bit[service + 1] & 31);
+    output->service_reliability = std::min({frame->reliabilities[0],
+        frame->reliabilities[service], frame->reliabilities[service + 1]});
+    for (int i = 0; i < output->subframe_count; ++i) {
+        const int start = starts[i];
+        if (dsp::join_5bit_to_bytes(frame->vectors_5bit + start, 13, output->payload[i]) != 8) {
+            *output = {};
+            return DSP_ERR_NOT_FOUND;
+        }
+        output->quality[i] = frame->vectors_5bit[start + 12] & 1;
+        output->reliability[i] = *std::min_element(frame->reliabilities + start,
+                                                  frame->reliabilities + start + 13);
+    }
+    return DSP_OK;
+}
+
 DSPCORE_API void DSPCORE_CALL dsp_config_default(DspConfig* cfg) {
     if (!cfg) return;
     std::memset(cfg, 0, sizeof(DspConfig));

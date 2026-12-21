@@ -18,6 +18,20 @@ namespace ProvodkaNG.Tests;
 
 public sealed class RigGatewayDrillerPanelTests : IDisposable
 {
+    [Theory]
+    [InlineData(255, 63)]
+    [InlineData(254, 62)]
+    public void Wits_BatErrorsAreNotExportedAsMeasurements(int battery, int vibration)
+    {
+        var frame = CreateTestFrame(DspFrameFormat.GeomashRetr) with
+        { BatteryPct = battery, VibrZts = vibration };
+        var depths = new SensorDepths(DepthSourceKind.Manual, 10, 10, 0, 0, 0, DateTimeOffset.UtcNow);
+        var packet = WitsCodec.BuildTelemetryFramePacket(frame, depths, WitsMappingProfile.CreateDefault());
+        Assert.DoesNotContain("\r\n0812", packet);
+        Assert.DoesNotContain("\r\n0814", packet);
+        Assert.Contains("\r\n0813", packet);
+    }
+
     private readonly string _tempRoot;
 
     public RigGatewayDrillerPanelTests()
@@ -544,6 +558,49 @@ public sealed class RigGatewayDrillerPanelTests : IDisposable
 
         await vm.WitsGateway.StopAsync();
         await vm.DrillerPanel.StopAsync();
+    }
+
+    [Theory]
+    [InlineData(DspFrameFormat.Geomash, 16, 31)]
+    [InlineData(DspFrameFormat.GeomashRetr, 17, 33)]
+    [InlineData(DspFrameFormat.Geomash256, 16, 31)]
+    [InlineData(DspFrameFormat.Geomash256Retr, 17, 33)]
+    public async Task Geomash_ZtsTelemetryUsesOwnVectorsAndDoesNotRequirePayloadCrc(
+        DspFrameFormat format, int service, int vibr)
+    {
+        var engine = new TestableDspEngine();
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => engine, uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM4", true, 206, DspStatusCode.Ok),
+            autoStart: true, stateFilePath: Path.Combine(_tempRoot, "geomash-state.json"));
+        for (int i = 0; i < 40 && !vm.IsConnected; ++i) await Task.Delay(25);
+        Assert.True(vm.IsConnected);
+        var rel = Enumerable.Repeat((byte)98, 63).ToArray();
+        // Old service/vibration locations now belong to counter/pause/payload.
+        rel[2] = rel[3] = rel[4] = rel[5] = 1;
+        var frame = CreateTestFrame(format) with { CrcValid = -1, ServiceMode = 2,
+            VoltZts = 24.7, VibrZts = 45, Reliabilities = rel };
+        engine.EmitFrame(frame);
+        Assert.Equal("Н/Д", vm.CrcBadge);
+        Assert.Equal(24.7, vm.VoltZts);
+        Assert.Equal(45, vm.VibrZts);
+        Assert.False(vm.IsVoltLowRel);
+        Assert.False(vm.IsVibrLowRel);
+        rel[service] = rel[vibr] = 10;
+        engine.EmitFrame(frame with { Reliabilities = (byte[])rel.Clone() });
+        Assert.True(vm.IsVoltLowRel);
+        Assert.True(vm.IsVibrLowRel);
+        vm.SelectedFormat = vm.FormatOptions.Single(option => option.Format == format);
+        Assert.True(vm.IsGeomashTelemetry);
+        vm.LogTabIndex = 3;
+        var target = format is DspFrameFormat.GeomashRetr or DspFrameFormat.Geomash256Retr
+            ? DspFrameFormat.GkRetr : DspFrameFormat.StdGk;
+        vm.SelectedFormat = vm.FormatOptions.Single(option => option.Format == target);
+        Assert.Equal(0, vm.LogTabIndex);
+        Assert.False(vm.IsGeomashTelemetry);
+        engine.EmitFrame(frame); // queued before the switch
+        Assert.False(vm.IsGeomashTelemetry);
+        Assert.Equal(0, vm.LogTabIndex);
     }
 
     private static void AssertValidNash4BytePacket(byte[] buffer, int offset, byte expectedAddr, ushort expectedRaw)

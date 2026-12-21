@@ -10,8 +10,8 @@ namespace dsp {
 
 /**
  * Vector-by-vector telemetry frame decoder faithfully ported from KORDAT2k.cpp & format*_2k.h.
- * Supports all 7 legacy formats (R1, R2, R11, R12, R13, R30, R31), repeater pauses,
- * Geomash 5-bit->8-bit packing + CRC32 verification, logarithmic GK scaling,
+ * Supports legacy R1/R2/R11/R12/R13 and ZBT-AMK R28/R29/R30/R31, repeater pauses,
+ * opaque Geomash subframes and independent ZTS service fields, logarithmic GK scaling,
  * standard + NUBT azimuth solver, and Zero-Latency OnToolfaceCallback firing
  * the instant an OTK*_L / AZ_OTK*_L / OTKu_L vector is decoded.
  */
@@ -57,7 +57,7 @@ public:
         const ToolfaceSink& toolface_sink
     );
 
-    /** Finalize end-of-frame computations (e.g., Geomash CRC32 payload). */
+    /** Finalize end-of-frame computations; no Geomash payload CRC is defined. */
     void finish_frame();
 
     const DspFrameData& current_frame() const { return frame_; }
@@ -85,7 +85,6 @@ private:
     int32_t hy_raw_;
     int32_t hz_raw_;
     int32_t servis_raw_;
-    int32_t geomash_count_;
     int32_t pause_vecs_per_slot_;
     int32_t base_vectors_;
 };

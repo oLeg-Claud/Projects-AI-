@@ -34,6 +34,11 @@
                  PointerPressed="TitleBarDragZone_PointerPressed" />
           <Menu VerticalAlignment="Center">
           <MenuItem Header="_Файл">
+            <MenuItem Header="Воспроизведение ГЕОМАШ">
+              <MenuItem Header="Воспроизвести эталон 5Гц.txt" Command="{Binding PlayGeomashReferenceCommand}" IsEnabled="{Binding !IsGeomashReplayRunning}" />
+              <MenuItem Header="Открыть журнал ГЕОМАШ (.txt)..." Command="{Binding OpenGeomashReplayCommand}" IsEnabled="{Binding !IsGeomashReplayRunning}" />
+              <MenuItem Header="Остановить воспроизведение ГЕОМАШ" Command="{Binding StopGeomashReplayCommand}" IsEnabled="{Binding IsGeomashReplayRunning}" />
+            </MenuItem>
             <MenuItem Header="Открыть запись сигнала (.smp)..." Command="{Binding OpenSmpFileCommand}" />
             <MenuItem Header="Закрыть .smp и вернуться к УСО32"
                       Command="{Binding CloseSmpAndReturnToUsoCommand}"
@@ -172,7 +177,7 @@
             <MenuItem Header="Отклонитель"
                       ToggleType="CheckBox"
                       IsChecked="{Binding IsToolfacePanelOpen, Mode=TwoWay}" />
-            <MenuItem Header="Инклинометрия и НДМ"
+            <MenuItem Header="Параметры телеметрии"
                       ToggleType="CheckBox"
                       IsChecked="{Binding IsInclinometryPanelOpen, Mode=TwoWay}" />
             <MenuItem Header="Осциллограф"
@@ -200,6 +205,10 @@
                         ToggleType="Radio"
                         GroupName="WorkspaceLayoutPreset"
                         IsChecked="{Binding IsStaticPresetSelected, Mode=TwoWay}" />
+              <MenuItem Header="ГЕОМАШ"
+                        ToggleType="Radio"
+                        GroupName="WorkspaceLayoutPreset"
+                        IsChecked="{Binding IsGeomashPresetSelected, Mode=TwoWay}" />
               <MenuItem Header="Диагностика УСО"
                         ToggleType="Radio"
                         GroupName="WorkspaceLayoutPreset"

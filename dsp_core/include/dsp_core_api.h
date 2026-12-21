@@ -52,8 +52,10 @@ typedef enum DspFrameFormat {
     DSP_FMT_GK_RETR       = 11, /* №11: GK + Repeater (43 vectors + 4 pauses) */
     DSP_FMT_STD           = 12, /* №12: Short without GK (33 vectors) */
     DSP_FMT_STD_RETR      = 13, /* №13: Without GK + Repeater (37 vectors + 4 pauses) */
-    DSP_FMT_GEOMASH       = 30, /* №30: Geomash packet with CRC32 (34 vectors) */
-    DSP_FMT_GEOMASH_RETR  = 31  /* №31: Geomash + Repeater with CRC32 (35 vectors + 1 pause) */
+    DSP_FMT_GEOMASH_256   = 28, /* ZBT-AMK: four 64-bit subframes, 59 slots */
+    DSP_FMT_GEOMASH_256_RETR = 29, /* 63 slots including four single-slot pauses */
+    DSP_FMT_GEOMASH       = 30, /* ZBT-AMK: two 64-bit subframes, 33 slots */
+    DSP_FMT_GEOMASH_RETR  = 31  /* 35 slots including two single-slot pauses */
 } DspFrameFormat;
 
 typedef enum DspToolfaceChannel {
@@ -83,7 +85,7 @@ typedef struct DspConfig {
     double  carrier_freq_hz;   /* 16, 10, 7, 5, 3.6, 2.5, 1.8 */
     double  sample_rate_hz;    /* 250.0 for legacy USO; or 16.0 * carrier_freq_hz for new 8 sps/bit USO */
     int32_t corrector_enabled; /* 1 -> 0x71, 0 -> 0x72 */
-    int32_t format_id;         /* DspFrameFormat (1, 2, 11, 12, 13, 30, 31) */
+    int32_t format_id;         /* DspFrameFormat (1, 2, 11, 12, 13, 28, 29, 30, 31) */
     int32_t ncod;              /* RM(1,4) codebook: 0 or 1 */
     int32_t search_window_ig;  /* Sliding window ±iG samples (default 13) */
     int32_t dcp_threshold;     /* Reliability threshold % (0..100, default 55) */
@@ -130,7 +132,7 @@ typedef struct DspFrameData {
     double   step_h;           /* Current resampler step H */
     int32_t  last_pik_drift;   /* Last PIK5 drift correction ID */
     int32_t  qual_stat;        /* Static quality flag */
-    int32_t  crc_valid;        /* -1 = N/A, 0 = bad CRC32, 1 = valid CRC32 (Geomash) */
+    int32_t  crc_valid;        /* Reserved legacy field; -1 = N/A. Geomash payload has no specified CRC32. */
 
     /* ZTS Inclinometry & Toolface */
     double   otk_grav_deg;
@@ -174,6 +176,28 @@ typedef struct DspFrameData {
     uint8_t  vectors_5bit[DSP_MAX_VECTORS];
     uint8_t  reliabilities[DSP_MAX_VECTORS];
 } DspFrameData;
+
+/* Additive API: existing DspFrameData/PInvoke layout is unchanged.
+ * Payload is opaque Korvet data, not measurements. Each 13-vector block carries
+ * 64 data bits followed by a separate quality bit (1 = acquisition error).
+ * service_raw is this frame's 10-bit service value: mode 2 = 0.1 V,
+ * mode 4 = 0.1 A, mode 8 = 0.1 mV (KKS), mode 9 = battery percent.
+ * Reliabilities are minima of the contributing vectors, not CRC validity. */
+typedef struct DspGeomashData {
+    int32_t subframe_count;
+    int32_t counter;           /* low five bits of bridge Count */
+    int32_t is_repeater;
+    int32_t service_raw;
+    int32_t service_reliability;
+    uint8_t payload[4][8];
+    uint8_t quality[4];
+    uint8_t reliability[4];
+} DspGeomashData;
+
+/* Decode a complete ZBT-AMK frame snapshot; no hardware access, no CRC gate.
+ * Returns INVALID_ARG for other formats, NOT_FOUND for an incomplete snapshot. */
+DSPCORE_API int32_t DSPCORE_CALL dsp_decode_geomash_frame_v1(
+    const DspFrameData* frame, DspGeomashData* output);
 
 typedef struct DspSignalBlock {
     const double* raw_samples;

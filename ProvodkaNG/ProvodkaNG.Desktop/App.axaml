@@ -162,7 +162,7 @@
                 <TextBlock Text="{Binding Main.StepH, StringFormat='{}{0:0.00000}'}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" />
               </StackPanel>
             </Border>
-            <Border Grid.Row="1" Grid.Column="1" Classes="kpi-card">
+            <Border Grid.Row="1" Grid.Column="1" Classes="kpi-card" IsVisible="{Binding Main.IsFrameControlVisible}">
               <StackPanel>
                 <TextBlock Text="КОНТРОЛЬ" Classes="kpi-label" />
                 <TextBlock Text="{Binding Main.CrcBadge}" FontSize="12" FontWeight="Bold" FontFamily="Consolas, monospace" />
@@ -392,68 +392,75 @@
       </Border>
     </DataTemplate>
 
-    <!-- 5. Окно: Инклинометрия и НДМ -->
+    <!-- 5. Окно: Параметры телеметрии -->
     <DataTemplate x:DataType="dp:InclinometryTool">
       <ScrollViewer VerticalScrollBarVisibility="Auto" Background="{DynamicResource BgPanelBrush}">
         <StackPanel Spacing="8" Margin="8">
-          <UniformGrid Columns="4" Rows="2">
-            <Border Classes="kpi-card" Margin="0,0,6,6">
+          <WrapPanel>
+            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180" IsVisible="{Binding !Main.IsGeomashTelemetry}">
               <StackPanel>
                 <TextBlock Text="ЗЕНИТНЫЙ УГОЛ (ЗУ)" Classes="kpi-label" />
                 <TextBlock Text="{Binding Main.ZuDeg, StringFormat='{}{0:0.00}°'}" Classes="kpi-value accent-amber" Classes.low-rel="{Binding Main.IsZuLowRel}" />
               </StackPanel>
             </Border>
-            <Border Classes="kpi-card" Margin="0,0,6,6">
+            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180" IsVisible="{Binding !Main.IsGeomashTelemetry}">
               <StackPanel>
                 <TextBlock Text="АЗИМУТ ИСТИННЫЙ" Classes="kpi-label" />
                 <TextBlock Text="{Binding Main.AzimuthDeg, StringFormat='{}{0:0.00}°'}" Classes="kpi-value accent-cyan" Classes.low-rel="{Binding Main.IsAzimuthLowRel}" />
               </StackPanel>
             </Border>
-            <Border Classes="kpi-card" Margin="0,0,6,6">
+            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180" IsVisible="{Binding !Main.IsGeomashTelemetry}">
               <StackPanel>
                 <TextBlock Text="ГАММА-КАРОТАЖ (ГК)" Classes="kpi-label" />
                 <TextBlock Text="{Binding Main.GkZts, StringFormat='{}{0:0.0}'}" Classes="kpi-value" Classes.low-rel="{Binding Main.IsGkLowRel}" />
               </StackPanel>
             </Border>
-            <Border Classes="kpi-card" Margin="0,0,0,6">
+            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180">
               <StackPanel>
-                <TextBlock Text="ОБОРОТЫ / ВИБРАЦИЯ" Classes="kpi-label" />
+                <TextBlock Text="ОБОРОТЫ / ВИБРАЦИЯ" Classes="kpi-label" IsVisible="{Binding !Main.IsGeomashTelemetry}" />
+                <TextBlock Text="ВИБРАЦИЯ BAT" Classes="kpi-label" IsVisible="{Binding Main.IsGeomashTelemetry}" />
                 <StackPanel Orientation="Horizontal" Spacing="6">
-                  <TextBlock Text="{Binding Main.RpmZts}" Classes="kpi-value" Classes.low-rel="{Binding Main.IsRpmLowRel}" />
-                  <TextBlock Text="{Binding Main.VibrZts, StringFormat='/ V:{0}'}" Classes="text-secondary" Classes.low-rel="{Binding Main.IsVibrLowRel}" FontSize="14" VerticalAlignment="Bottom" Margin="0,0,0,3" />
+                  <TextBlock IsVisible="{Binding !Main.IsGeomashTelemetry}" Text="{Binding Main.RpmZts}" Classes="kpi-value" Classes.low-rel="{Binding Main.IsRpmLowRel}" />
+                  <TextBlock Text="{Binding Main.VibrationDisplay}" Classes="text-secondary" Classes.low-rel="{Binding Main.IsVibrLowRel}" FontSize="14" VerticalAlignment="Bottom" Margin="0,0,0,3" />
                 </StackPanel>
               </StackPanel>
             </Border>
 
-            <Border Classes="kpi-card" Margin="0,0,6,0">
+            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180" IsVisible="{Binding !Main.IsGeomashTelemetry}">
               <StackPanel>
                 <TextBlock Text="ТЕМПЕРАТУРА ЗТС" Classes="kpi-label" />
                 <TextBlock Text="{Binding Main.TempZts, StringFormat='{}{0:0.0} °C'}" Classes.low-rel="{Binding Main.IsTempLowRel}" FontSize="17" FontWeight="Bold" FontFamily="Consolas, monospace" />
               </StackPanel>
             </Border>
-            <Border Classes="kpi-card" Margin="0,0,6,0">
+            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180">
               <StackPanel>
                 <TextBlock Text="ПИТАНИЕ / БАТАРЕЯ" Classes="kpi-label" />
                 <StackPanel Orientation="Horizontal" Spacing="6">
                   <TextBlock Text="{Binding Main.VoltZts, StringFormat='{}{0:0.0} В'}" Classes.low-rel="{Binding Main.IsVoltLowRel}" FontSize="17" FontWeight="Bold" FontFamily="Consolas, monospace" />
-                  <TextBlock Text="{Binding Main.BatteryPct, StringFormat='({0}%)'}" Classes="status-ok" Classes.low-rel="{Binding Main.IsBatteryLowRel}" FontSize="12" VerticalAlignment="Bottom" />
+                  <TextBlock Text="{Binding Main.BatteryDisplay}" Classes="text-secondary" Classes.low-rel="{Binding Main.IsBatteryLowRel}" FontSize="12" VerticalAlignment="Bottom" />
                 </StackPanel>
               </StackPanel>
             </Border>
-            <Border Classes="kpi-card" Margin="0,0,6,0">
+            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180" IsVisible="{Binding !Main.IsGeomashTelemetry}">
               <StackPanel>
                 <TextBlock Text="G_ОБЩ / H_ОБЩ" Classes="kpi-label" />
                 <TextBlock Text="{Binding Main.GTotal, StringFormat='G:{0:0.000}'}" Classes.low-rel="{Binding Main.IsGTotalLowRel}" FontSize="14" FontWeight="Bold" FontFamily="Consolas, monospace" />
                 <TextBlock Text="{Binding Main.HTotal, StringFormat='H:{0:0} нТл'}" Classes="text-secondary" Classes.low-rel="{Binding Main.IsHTotalLowRel}" FontSize="11" FontFamily="Consolas, monospace" />
               </StackPanel>
             </Border>
-            <Border Classes="kpi-card" Margin="0,0,0,0">
+            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180" IsVisible="{Binding !Main.IsGeomashTelemetry}">
               <StackPanel>
                 <TextBlock Text="НАКЛОНЕНИЕ (DIP)" Classes="kpi-label" />
                 <TextBlock Text="{Binding Main.DipCalcDeg, StringFormat='{}{0:0.00}°'}" Classes.low-rel="{Binding Main.IsDipLowRel}" FontSize="17" FontWeight="Bold" FontFamily="Consolas, monospace" />
               </StackPanel>
             </Border>
-          </UniformGrid>
+            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180" IsVisible="{Binding Main.IsGeomashTelemetry}">
+              <StackPanel>
+                <TextBlock Text="СИГНАЛ ККС" Classes="kpi-label" />
+                <TextBlock Text="{Binding Main.KksSignalMv, StringFormat='{}{0:0.0} мВ'}" FontSize="17" FontFamily="Consolas, monospace" />
+              </StackPanel>
+            </Border>
+          </WrapPanel>
 
           <Border Classes="kpi-card" IsVisible="{Binding Main.IsNdmVisible}">
             <StackPanel Spacing="4">
@@ -661,72 +668,104 @@
 
         <!-- Trajectory Stations Table (Minimum Curvature) -->
         <Border Grid.Row="2" Classes="kpi-card" Padding="0">
-          <Grid RowDefinitions="Auto,*">
-            <Border Grid.Row="0"
-                    Background="{DynamicResource BgCanvasBrush}"
-                    BorderBrush="{DynamicResource BorderSubtleBrush}"
-                    BorderThickness="0,0,0,1"
-                    Padding="8,6">
-              <Grid ColumnDefinitions="42,68,62,68,60,68,66,66,56,88,60,34">
-                <TextBlock Grid.Column="0" Text="РЕЙС" Classes="kpi-label" />
-                <TextBlock Grid.Column="1" Text="MD, м" Classes="kpi-label" />
-                <TextBlock Grid.Column="2" Text="ЗУ, °" Classes="kpi-label" />
-                <TextBlock Grid.Column="3" Text="АЗ.ИСТ, °" Classes="kpi-label" />
-                <TextBlock Grid.Column="4" Text="ОТК, °" Classes="kpi-label" />
-                <TextBlock Grid.Column="5" Text="TVD, м" Classes="kpi-label" />
-                <TextBlock Grid.Column="6" Text="N/S, м" Classes="kpi-label" />
-                <TextBlock Grid.Column="7" Text="E/W, м" Classes="kpi-label" />
-                <TextBlock Grid.Column="8" Text="DLS" Classes="kpi-label" />
-                <TextBlock Grid.Column="9" Text="G / H" Classes="kpi-label" />
-                <TextBlock Grid.Column="10" Text="СТАТУС" Classes="kpi-label" />
-                <TextBlock Grid.Column="11" Text="" Classes="kpi-label" />
-              </Grid>
-            </Border>
+          <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <Grid RowDefinitions="Auto,*">
+              <Border Grid.Row="0"
+                      Background="{DynamicResource BgCanvasBrush}"
+                      BorderBrush="{DynamicResource BorderSubtleBrush}"
+                      BorderThickness="0,0,0,1"
+                      Padding="8,6">
+                <Grid ColumnDefinitions="42,114,68,62,68,60,68,66,66,56,88,60,34">
+                  <TextBlock Grid.Column="0" Text="РЕЙС" Classes="kpi-label" />
+                  <TextBlock Grid.Column="1" Text="ВРЕМЯ ЗАМЕРА" Classes="kpi-label" ToolTip.Tip="Местное время фиксации замера" />
+                  <TextBlock Grid.Column="2" Text="MD, м" Classes="kpi-label" />
+                  <TextBlock Grid.Column="3" Text="ЗУ, °" Classes="kpi-label" />
+                  <TextBlock Grid.Column="4" Text="АЗ.ИСТ, °" Classes="kpi-label" />
+                  <TextBlock Grid.Column="5" Text="ОТК, °" Classes="kpi-label" />
+                  <TextBlock Grid.Column="6" Text="TVD, м" Classes="kpi-label" />
+                  <TextBlock Grid.Column="7" Text="N/S, м" Classes="kpi-label" />
+                  <TextBlock Grid.Column="8" Text="E/W, м" Classes="kpi-label" />
+                  <TextBlock Grid.Column="9" Text="DLS" Classes="kpi-label" />
+                  <TextBlock Grid.Column="10" Text="G / H" Classes="kpi-label" />
+                  <TextBlock Grid.Column="11" Text="СТАТУС" Classes="kpi-label" />
+                  <TextBlock Grid.Column="12" Text="" Classes="kpi-label" />
+                </Grid>
+              </Border>
 
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-              <ItemsControl ItemsSource="{Binding Main.SurveyStations}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:SurveyStationRowViewModel">
-                    <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
-                            BorderThickness="0,0,0,1"
-                            Padding="8,4">
-                      <Grid ColumnDefinitions="42,68,62,68,60,68,66,66,56,88,60,34" VerticalAlignment="Center">
-                        <TextBlock Grid.Column="0" Text="{Binding RunLabel}" FontSize="11.5" FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1" Text="{Binding MdM, StringFormat='{}{0:0.00}'}" FontSize="12" FontWeight="Bold" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="2" Text="{Binding InclinationDeg, StringFormat='{}{0:0.00}'}" FontSize="12" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="3" Text="{Binding AzimuthTrueDeg, StringFormat='{}{0:0.00}'}" FontSize="12" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="4" Text="{Binding OtkStaticDeg, StringFormat='{}{0:0.0}'}" FontSize="11.5" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="5" Text="{Binding TvdM, StringFormat='{}{0:0.00}'}" FontSize="11.5" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="6" Text="{Binding NorthM, StringFormat='{}{0:0.00}'}" FontSize="11.5" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="7" Text="{Binding EastM, StringFormat='{}{0:0.00}'}" FontSize="11.5" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="8" Text="{Binding DoglegDegPer30M, StringFormat='{}{0:0.00}'}" FontSize="11.5" FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentAmberBrush}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="9" Text="{Binding GTotal, StringFormat='{}{0:0.000}g'}" FontSize="11" FontFamily="Consolas, monospace" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
-                        <Button Grid.Column="10"
-                                Content="{Binding ApprovalLabel}"
-                                Command="{Binding ToggleApprovalCommand}"
-                                FontSize="10.5"
-                                Padding="6,2"
-                                VerticalAlignment="Center" />
-                        <Button Grid.Column="11"
-                                Content="×"
-                                Command="{Binding DeleteCommand}"
-                                FontSize="11"
-                                Padding="5,1"
-                                VerticalAlignment="Center"
-                                ToolTip.Tip="Удалить замер" />
-                      </Grid>
-                    </Border>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </ScrollViewer>
-          </Grid>
+              <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <ItemsControl ItemsSource="{Binding Main.SurveyStations}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:SurveyStationRowViewModel">
+                      <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
+                              BorderThickness="0,0,0,1"
+                              Padding="8,4">
+                        <Grid ColumnDefinitions="42,114,68,62,68,60,68,66,66,56,88,60,34" VerticalAlignment="Center">
+                          <TextBlock Grid.Column="0" Text="{Binding RunLabel}" FontSize="11.5" FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="1" Text="{Binding TimestampLocal}" FontSize="11.5" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="2" Text="{Binding MdM, StringFormat='{}{0:0.00}'}" FontSize="12" FontWeight="Bold" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="3" Text="{Binding InclinationDeg, StringFormat='{}{0:0.00}'}" FontSize="12" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="4" Text="{Binding AzimuthTrueDeg, StringFormat='{}{0:0.00}'}" FontSize="12" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="5" Text="{Binding OtkStaticDeg, StringFormat='{}{0:0.0}'}" FontSize="11.5" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="6" Text="{Binding TvdM, StringFormat='{}{0:0.00}'}" FontSize="11.5" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="7" Text="{Binding NorthM, StringFormat='{}{0:0.00}'}" FontSize="11.5" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="8" Text="{Binding EastM, StringFormat='{}{0:0.00}'}" FontSize="11.5" FontFamily="Consolas, monospace" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="9" Text="{Binding DoglegDegPer30M, StringFormat='{}{0:0.00}'}" FontSize="11.5" FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentAmberBrush}" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="10" Text="{Binding GTotal, StringFormat='{}{0:0.000}g'}" FontSize="11" FontFamily="Consolas, monospace" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                          <Button Grid.Column="11"
+                                  Content="{Binding ApprovalLabel}"
+                                  Command="{Binding ToggleApprovalCommand}"
+                                  FontSize="10.5"
+                                  Padding="6,2"
+                                  VerticalAlignment="Center" />
+                          <Button Grid.Column="12"
+                                  Content="×"
+                                  Command="{Binding DeleteCommand}"
+                                  FontSize="11"
+                                  Padding="5,1"
+                                  VerticalAlignment="Center"
+                                  ToolTip.Tip="Удалить замер" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+            </Grid>
+          </ScrollViewer>
         </Border>
       </Grid>
     </DataTemplate>
 
     <!-- 10. Центральный документ: Каротаж (Log) + Диспетчер глубины -->
+    <DataTemplate x:DataType="vm:FidPlot">
+      <Grid RowDefinitions="Auto,Auto,Auto,*" Margin="10" RowSpacing="5">
+        <WrapPanel>
+          <ComboBox ItemsSource="{Binding Sources}" SelectedIndex="{Binding SourceIndex, Mode=TwoWay}" MinWidth="105" Margin="0,0,10,0"/>
+          <TextBlock Text="Пакетов" VerticalAlignment="Center" Margin="0,0,6,0"/>
+          <ComboBox ItemsSource="{Binding Windows}" SelectedItem="{Binding Window, Mode=TwoWay}" MinWidth="78" Margin="0,0,10,0"/>
+          <CheckBox Content="Автомасштаб" IsChecked="{Binding AutoScale, Mode=TwoWay}" Margin="0,0,10,0"/>
+          <CheckBox Content="Сетка" IsChecked="{Binding ShowGrid, Mode=TwoWay}" Margin="0,0,10,0"/>
+          <CheckBox Content="Показать ошибочные" IsChecked="{Binding ShowErrors, Mode=TwoWay}" Margin="0,0,10,0"/>
+          <Button Content="Сброс" Command="{Binding ResetPlotCommand}"/>
+        </WrapPanel>
+        <ItemsControl Grid.Row="1" ItemsSource="{Binding Channels}">
+          <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:FidChannel">
+              <CheckBox Content="{Binding Name}" IsChecked="{Binding Enabled, Mode=TwoWay}" Margin="0,0,12,0"/>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <TextBlock Grid.Row="2" Text="{Binding Summary}" FontSize="12" Foreground="{DynamicResource AccentCyanBrush}" TextWrapping="Wrap"/>
+        <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ctrl:FidChartControl Plot="{Binding}" Revision="{Binding Revision}" MinHeight="{Binding PlotHeight}" />
+        </ScrollViewer>
+      </Grid>
+    </DataTemplate>
+
     <DataTemplate x:DataType="dp:LogChartDocument">
+      <TabControl Padding="0" Background="{DynamicResource BgPanelBrush}" SelectedIndex="{Binding Main.LogTabIndex, Mode=TwoWay}">
+        <TabItem Header="Каротаж">
       <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8" Background="{DynamicResource BgPanelBrush}" Margin="12">
         <!-- Header + Mode Switch + LAS Export -->
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -804,7 +843,7 @@
             <ListBox Grid.Row="1" ItemsSource="{Binding Main.ArchiveRows}" FontFamily="Consolas, monospace" FontSize="12" ScrollViewer.HorizontalScrollBarVisibility="Auto"/>
           </Grid>
         <Border Grid.Row="1" IsVisible="{Binding !Main.ShowArchive}" Classes="kpi-card" Padding="4">
-          <ctrl:LogTrackControl DepthLogs="{Binding Main.ActiveDepthLogs}"
+          <ctrl:LogTrackControl IsGeomash="{Binding Main.IsGeomashTelemetry}" DepthLogs="{Binding Main.ActiveDepthLogs}"
                                 TimeLogs="{Binding Main.ActiveTimeLogs}"
                                 IsDepthMode="{Binding Main.LogChartIsDepthMode}"
                                 IsDarkTheme="{Binding Main.IsDarkTheme}"
@@ -812,6 +851,11 @@
         </Border>
         </Grid>
       </Grid>
+        </TabItem>
+        <TabItem Header="ГЕОМАШ · FID 1" IsVisible="{Binding Main.IsGeomashTelemetry}" IsEnabled="{Binding Main.IsGeomashTelemetry}"><ContentControl Content="{Binding Main.Fid1}"/></TabItem>
+        <TabItem Header="FID 3" IsVisible="{Binding Main.IsGeomashTelemetry}" IsEnabled="{Binding Main.IsGeomashTelemetry}"><ContentControl Content="{Binding Main.Fid3}"/></TabItem>
+        <TabItem Header="FID 6" IsVisible="{Binding Main.IsGeomashTelemetry}" IsEnabled="{Binding Main.IsGeomashTelemetry}"><ContentControl Content="{Binding Main.Fid6}"/></TabItem>
+      </TabControl>
     </DataTemplate>
 
     <!-- 11. Центральный документ: Документы WITSML + Шлюз буровой (WITS Level 0 / Пульт ПБ) -->

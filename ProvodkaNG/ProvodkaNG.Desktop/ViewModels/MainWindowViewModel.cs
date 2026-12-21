@@ -126,8 +126,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         new(DspFrameFormat.GkRetr, "№11 — ЗТС + ГК + Ретр. (43 вект.)"),
         new(DspFrameFormat.Std, "№12 — ЗТС короткий (33 вект.)"),
         new(DspFrameFormat.StdRetr, "№13 — ЗТС + Ретр. (37 вект.)"),
-        new(DspFrameFormat.Geomash, "№30 — Геомаш (34 вект.)"),
-        new(DspFrameFormat.GeomashRetr, "№31 — Геомаш + Ретр. (35 вект.)")
+        new(DspFrameFormat.Geomash, "№30 — Геомаш 128 бит (33 слота)"),
+        new(DspFrameFormat.GeomashRetr, "№31 — Геомаш 128 бит + Ретр. (35 слотов)"),
+        new(DspFrameFormat.Geomash256, "№28 — Геомаш 256 бит (59 слотов)"),
+        new(DspFrameFormat.Geomash256Retr, "№29 — Геомаш 256 бит + Ретр. (63 слота)")
     ];
 
     public IReadOnlyList<SpeedOption> SpeedOptions { get; } =
@@ -217,6 +219,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             if (value && ActiveLayoutPreset != WorkspaceLayoutPreset.Static)
                 SetLayoutPreset(WorkspaceLayoutPreset.Static);
+        }
+    }
+
+    public bool IsGeomashPresetSelected
+    {
+        get => ActiveLayoutPreset == WorkspaceLayoutPreset.Geomash;
+        set
+        {
+            if (value && ActiveLayoutPreset != WorkspaceLayoutPreset.Geomash)
+                SetLayoutPreset(WorkspaceLayoutPreset.Geomash);
         }
     }
 
@@ -739,16 +751,37 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _syncCorrPct;
     [ObservableProperty] private double _stepH = 1.923077;
     [ObservableProperty] private int _lastPikDrift;
-    [ObservableProperty] private string _crcBadge = "Н/Д";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsFrameControlVisible))]
+    private string _crcBadge = "Н/Д";
+    public bool IsFrameControlVisible => !IsGeomashTelemetry && CrcBadge != "Н/Д";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsFrameControlVisible))]
+    private bool _isGeomashTelemetry;
+    [ObservableProperty] private int _logTabIndex;
+    [ObservableProperty] private double _kksSignalMv;
+    public static bool IsGeomashFormat(DspFrameFormat format) => format is
+        DspFrameFormat.Geomash or DspFrameFormat.GeomashRetr or
+        DspFrameFormat.Geomash256 or DspFrameFormat.Geomash256Retr;
 
     [ObservableProperty] private double _zuDeg;
     [ObservableProperty] private double _azimuthDeg;
     [ObservableProperty] private double _gkZts;
     [ObservableProperty] private int _rpmZts;
-    [ObservableProperty] private int _vibrZts;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(VibrationDisplay))]
+    private int _vibrZts;
     [ObservableProperty] private double _tempZts;
     [ObservableProperty] private double _voltZts;
-    [ObservableProperty] private int _batteryPct;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BatteryDisplay))]
+    private int _batteryPct;
+
+    public string VibrationDisplay => BatTelemetry.Vibration(VibrZts).Status == BatStatus.Valid
+        ? $"V:{VibrZts}" : BatTelemetry.StatusText(BatTelemetry.Vibration(VibrZts).Status);
+    public string BatteryDisplay => BatTelemetry.Battery(BatteryPct).Status == BatStatus.Valid
+        ? $"({BatteryPct}%)" : BatTelemetry.StatusText(BatTelemetry.Battery(BatteryPct).Status);
     [ObservableProperty] private double _gTotal;
     [ObservableProperty] private double _hTotal;
     [ObservableProperty] private double _dipCalcDeg;
@@ -905,6 +938,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     partial void OnSelectedFormatChanged(FormatOption value)
     {
         if (value is null) return;
+        if (!IsGeomashFormat(value.Format)) LogTabIndex = 0;
+        IsGeomashTelemetry = IsGeomashFormat(value.Format);
         IsNdmVisible = value.Format == DspFrameFormat.NdmGkRetr;
         ApplyLiveConfigIfRunning();
         SaveSettingsIfReady();
@@ -1694,12 +1729,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsBrowserDockThemeSelected));
     }
 
+    private readonly ProvodkaNG.Core.Protocols.Geomash.GeomashPacketAssembler _geomashPackets = new();
+
     private void NotifyLayoutPresetSelectionFlags()
     {
         OnPropertyChanged(nameof(ActiveLayoutPresetDisplayName));
         OnPropertyChanged(nameof(IsDrillingPresetSelected));
         OnPropertyChanged(nameof(IsStaticPresetSelected));
         OnPropertyChanged(nameof(IsUsoDiagnosticsPresetSelected));
+        OnPropertyChanged(nameof(IsGeomashPresetSelected));
     }
 
     partial void OnStatusBannerChanged(string value)
@@ -3503,6 +3541,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             HTotal = frame.HTotal;
             DipCalcDeg = frame.DipCalcDeg;
 
+            KksSignalMv = frame.KksSignalMv;
             IsNdmVisible = frame.FormatId == DspFrameFormat.NdmGkRetr;
             ZuNdmDeg = frame.ZuNdmDeg;
             GkUpNdm = frame.GkUpNdm;
@@ -3519,6 +3558,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             UpdateFrameMinReliabilities(frame);
             NotifyTelemetryReliabilityFlags();
+            foreach (var packet in _geomashPackets.PushFrame(frame))
+            {
+                AddFidPacket(packet, false);
+                AppendEventLog("ГЕОМАШ", $"FID {packet.Fid} · {packet.Data.Length} байт · {packet.Hex} · повторы {packet.RepeatedBlocks} · качество {(packet.SourceError ? "ошибка источника" : "OK")} · достоверность {packet.MinReliability}% · {packet.CrcStatus} · каналы raw: {string.Join(",", packet.ChannelsRaw)} · поле5: {packet.StatusRaw}");
+            }
             RecordFrameToProject(frame);
             PublishFrameToRigGateway(frame);
         });
@@ -3649,6 +3693,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 _pressNdmMinRel = null;
                 break;
             }
+            case DspFrameFormat.Geomash256:
+            case DspFrameFormat.Geomash256Retr:
             case DspFrameFormat.Geomash:
             case DspFrameFormat.GeomashRetr:
             {
@@ -3658,8 +3704,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 _gTotalMinRel = null;
                 _hTotalMinRel = null;
                 _dipMinRel = null;
-                _vibrMinRel = ComputeMinRel(r, 4, 5);
-                UpdateServiceParamMinRel(frame.ServiceMode, ComputeMinRel(r, 0, 2, 3));
+                bool retr = frame.FormatId is DspFrameFormat.GeomashRetr or DspFrameFormat.Geomash256Retr;
+                int service = retr ? 17 : 16;
+                int vibr = retr ? 33 : 31;
+                _vibrMinRel = ComputeMinRel(r, vibr, vibr + 1);
+                UpdateServiceParamMinRel(frame.ServiceMode, ComputeMinRel(r, 0, service, service + 1));
                 _zuNdmMinRel = null;
                 _gkUpNdmMinRel = null;
                 _gkDnNdmMinRel = null;
@@ -3791,6 +3840,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        _geomashReplayCancellation?.Cancel();
 
         if (!_suppressSaveDuringShutdown)
         {

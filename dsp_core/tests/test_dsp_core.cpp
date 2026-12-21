@@ -98,17 +98,6 @@ std::vector<double> synthesize_frames(
     return input;
 }
 
-uint32_t local_crc32_ieee(const uint8_t* data, size_t len) {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; ++i) {
-        crc ^= data[i];
-        for (int b = 0; b < 8; ++b) {
-            crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
-        }
-    }
-    return ~crc;
-}
-
 /* Test 1: Legacy 24-bit (5-byte) & 32-bit (6-byte uco32) packet parser + 0xFE overflow */
 void test_legacy_packet_parser() {
     int32_t sample = 0;
@@ -483,69 +472,124 @@ void test_pik5_dynamic_step_h_tracking() {
                 frame_cnt, initial_h, tracked_h);
 }
 
-/* Test 6: Format 30 Geomash packet packing + CRC32 verification end-to-end */
-void test_geomash_crc32_format30() {
-    DspConfig cfg{};
-    dsp_config_default(&cfg);
-    cfg.source_type     = DSP_SRC_NEW_ADC32;
-    cfg.carrier_freq_hz = 5.0;
-    cfg.format_id       = DSP_FMT_GEOMASH; /* 34 vectors: 8 header + 26 payload (16 bytes) */
-
-    DspFrameData out{};
-    int frames = 0;
-    struct Ctx { DspFrameData* out; int* frames; } ctx{ &out, &frames };
-
-    DspCallbacks cbs{};
-    cbs.user_data = &ctx;
-    cbs.on_frame = [](const DspFrameData* f, void* ud) {
-        auto* c = static_cast<Ctx*>(ud);
-        *(c->out) = *f;
-        (*(c->frames))++;
-    };
-
-    DspEngine* eng = dsp_create(&cfg, &cbs);
-    CHECK(eng != nullptr);
-
-    /* Build 16-byte Geomash payload: 12 data bytes + 4-byte little-endian CRC32 */
-    uint8_t payload[16]{};
-    for (int i = 0; i < 12; ++i) payload[i] = static_cast<uint8_t>(0x10 + i * 3);
-    const uint32_t crc = local_crc32_ieee(payload, 12);
-    payload[12] = static_cast<uint8_t>(crc & 0xFFu);
-    payload[13] = static_cast<uint8_t>((crc >> 8) & 0xFFu);
-    payload[14] = static_cast<uint8_t>((crc >> 16) & 0xFFu);
-    payload[15] = static_cast<uint8_t>((crc >> 24) & 0xFFu);
-
-    /* Split 16 bytes (128 bits) into 26 x 5-bit symbols (130 bits, 2 padding bits) */
-    std::vector<uint8_t> vecs(34, 0);
-    vecs[0] = 0x10; /* Static mode */
-    vecs[4] = 0x08; /* QUAL_STAT=1 */
-    vecs[5] = 15;   /* VIBR_L */
-    uint32_t bitbuf = 0;
-    int bits = 0;
-    size_t byte_i = 0;
-    for (size_t v = 0; v < 26; ++v) {
-        while (bits < 5) {
-            uint8_t next_b = (byte_i < 16) ? payload[byte_i++] : 0;
-            bitbuf = (bitbuf << 8) | next_b;
-            bits += 8;
+/* ZBT-AMK golden layout (indices copied from firmware headers, not decoder helpers). */
+struct GeomashLayout {
+    int format, slots, subframes, service, vibration;
+    int starts[4];
+    std::vector<int> pauses;
+};
+const GeomashLayout geomash_layouts[] = {
+    {28,59,4,16,31,{3,18,33,46},{}},
+    {29,63,4,17,33,{4,20,36,50},{3,19,35,49}},
+    {30,33,2,16,31,{3,18,0,0},{}},
+    {31,35,2,17,33,{4,20,0,0},{3,19}}
+};
+std::vector<uint8_t> geomash_vectors(const GeomashLayout& l, int mode, int value) {
+    std::vector<uint8_t> v(l.slots, 0);
+    v[0] = static_cast<uint8_t>(mode);
+    v[1] = static_cast<uint8_t>(l.format);
+    v[2] = 27;
+    for (int block = 0; block < l.subframes; ++block) {
+        // Bit-by-bit golden encoder: eight arbitrary bytes, then one quality bit.
+        // Includes bytes that old code misinterpreted as little-endian CRC32.
+        for (int bit = 0; bit < 64; ++bit) {
+            const uint8_t byte = static_cast<uint8_t>(0x81 + block * 43 + (bit / 8) * 29);
+            v[l.starts[block] + bit / 5] |= ((byte >> (7 - bit % 8)) & 1) << (4 - bit % 5);
         }
-        vecs[8 + v] = static_cast<uint8_t>((bitbuf >> (bits - 5)) & 0x1Fu);
-        bits -= 5;
-        bitbuf &= (1u << bits) - 1u;
+        v[l.starts[block]+12] |= block & 1;
     }
+    v[l.service] = static_cast<uint8_t>(value >> 5);
+    v[l.service+1] = static_cast<uint8_t>(value & 31);
+    v[l.vibration] = 0x19; // repeater role, acquisition error, high vibration bit
+    v[l.vibration+1] = 13; // vibration = 45
+    for (int pause : l.pauses) v[pause] = 255;
+    return v;
+}
+void check_geomash_payload(const GeomashLayout& l, const DspFrameData& f) {
+    CHECK(f.crc_valid == -1);
+    CHECK(f.vector_count == l.slots);
+    DspGeomashData data{};
+    CHECK(dsp_decode_geomash_frame_v1(&f, &data) == DSP_OK);
+    CHECK(data.subframe_count == l.subframes);
+    CHECK(data.counter == 27);
+    CHECK(data.is_repeater == 1);
+    for (int block = 0; block < l.subframes; ++block) {
+        CHECK(data.quality[block] == (block & 1));
+        for (int byte = 0; byte < 8; ++byte)
+            CHECK(data.payload[block][byte] == static_cast<uint8_t>(0x81 + block * 43 + byte * 29));
+    }
+}
+void test_geomash_zbt_amk() {
+    for (const auto& l : geomash_layouts) {
+        for (double carrier : {16.0,10.0,7.0,5.0,3.6,2.5,1.8}) {
+            DspConfig cfg{}; dsp_config_default(&cfg);
+            cfg.format_id = l.format; cfg.carrier_freq_hz = carrier;
+            dsp::FrameDecoder d; d.configure(cfg);
+            CHECK(d.total_physical_vectors() == l.slots);
+            CHECK(dsp::compute_sp_timing_spec(l.format, carrier).frame_vectors_n == l.slots);
+            for (int slot=0; slot<l.slots; ++slot) {
+                const bool pause = std::find(l.pauses.begin(),l.pauses.end(),slot) != l.pauses.end();
+                CHECK(d.physical_to_logical_kod(slot) == (pause ? -1 : slot));
+            }
+        }
+        DspConfig cfg{}; dsp_config_default(&cfg); cfg.format_id=l.format;
+        dsp::FrameDecoder d; d.configure(cfg);
+        int number=0;
+        auto feed = [&](int mode, int raw, bool weak=false) {
+            d.begin_frame(++number,1,95,1,0);
+            auto v=geomash_vectors(l,mode,raw);
+            for (int i=0;i<l.slots;++i) if (v[i]!=255)
+                d.process_logical_vector(i,v[i],weak && (i==l.service || i==l.vibration) ? 10 : 98,0,
+                    [](const DspToolfaceEvent&) { CHECK(false); });
+            d.finish_frame();
+            return d.current_frame();
+        };
+        auto f=feed(2,247);
+        check_geomash_payload(l,f);
+        CHECK(std::abs(f.volt_zts-24.7)<1e-9);
+        CHECK(f.vibr_zts==45 && f.qual_stat==1);
+        f=feed(9,81); CHECK(f.battery_pct==81 && std::abs(f.volt_zts-24.7)<1e-9);
+        f=feed(8,123); CHECK(std::abs(f.kks_signal_mv-12.3)<1e-9 && f.battery_pct==81);
+        f=feed(4,37); // current is exposed as raw/10 A without repurposing the NDM current field
+        DspGeomashData data{};
+        CHECK(dsp_decode_geomash_frame_v1(&f,&data)==DSP_OK);
+        CHECK(data.service_raw==37 && data.service_reliability==98);
+        CHECK(std::abs(f.volt_zts-24.7)<1e-9 && f.battery_pct==81 && f.tok_ndm==0);
+        f=feed(2,999,true); CHECK(std::abs(f.volt_zts-24.7)<1e-9 && f.vibr_zts==45);
+        CHECK(dsp_decode_geomash_frame_v1(&f,&data)==DSP_OK); // raw data remains available
+        CHECK(data.service_reliability==10);
+        f=feed(2,0); CHECK(f.volt_zts==0); // zero is a valid measurement
+        f=feed(2,1023); CHECK(std::abs(f.volt_zts-102.3)<1e-9);
+        // CRC status is metadata only, never a payload admission check.
+        for (int crc : {-1,0,1}) { f.crc_valid=crc; CHECK(dsp_decode_geomash_frame_v1(&f,&data)==DSP_OK); }
+        f.vector_count=5; CHECK(dsp_decode_geomash_frame_v1(&f,&data)==DSP_ERR_NOT_FOUND);
+        CHECK(dsp_decode_geomash_frame_v1(nullptr,&data)==DSP_ERR_INVALID_ARG);
+        f.format_id=DSP_FMT_STD; CHECK(dsp_decode_geomash_frame_v1(&f,&data)==DSP_ERR_INVALID_ARG);
 
-    const double step_h = dsp::compute_nominal_step_h(cfg.sample_rate_hz, cfg.carrier_freq_hz, cfg.source_type);
-    auto sig = synthesize_frames(0, 1, {vecs}, step_h, 100000.0, 1000.0, 123);
-
-    CHECK(dsp_push_samples(eng, sig.data(), static_cast<int32_t>(sig.size()), 0) == DSP_OK);
-    CHECK(frames == 1);
-    CHECK(out.crc_valid == 1);
-    CHECK(out.qual_stat == 1);
-    CHECK(out.vibr_zts == 15);
-
-    dsp_destroy(eng);
-    g_tests_passed++;
-    std::printf("[PASS] test_geomash_crc32_format30 (CRC32=0x%08X verified)\n", crc);
+        // Exercise actual correlation and callbacks, both codebooks and polarities.
+        for (int ncod : {0,1}) for (int phase : {-1,1}) {
+            cfg.source_type=DSP_SRC_NEW_ADC32; cfg.ncod=ncod;
+            std::vector<DspFrameData> received;
+            DspCallbacks callbacks{}; callbacks.user_data=&received;
+            callbacks.on_frame=[](const DspFrameData* frame,void* user) {
+                static_cast<std::vector<DspFrameData>*>(user)->push_back(*frame);
+            };
+            DspEngine* engine=dsp_create(&cfg,&callbacks); CHECK(engine);
+            auto v=geomash_vectors(l,2,247);
+            double h=dsp::compute_nominal_step_h(cfg.sample_rate_hz,cfg.carrier_freq_hz,cfg.source_type);
+            auto signal=synthesize_frames(ncod,phase,{v,v},h,100000,1000,123);
+            CHECK(dsp_push_samples(engine,signal.data(),static_cast<int32_t>(signal.size()),0)==DSP_OK);
+            CHECK(received.size()==2);
+            for (const auto& frame : received) {
+                check_geomash_payload(l,frame);
+                CHECK(std::abs(frame.volt_zts-24.7)<1e-9 && frame.vibr_zts==45);
+                for (int pause : l.pauses) CHECK(frame.reliabilities[pause]==0);
+            }
+            dsp_destroy(engine);
+        }
+    }
+    ++g_tests_passed;
+    std::printf("[PASS] test_geomash_zbt_amk (28/29/30/31, subframes, service, pauses, both codebooks/polarities)\n");
 }
 
 /* Test 7: Real legacy .smp binary recording playback via SmpFilePlayerSource + C ABI */
@@ -1102,7 +1146,7 @@ void test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection() {
 
 // Reference periods in microseconds from ZTS_GKI tools/zts/protocol.py
 // frame_timing(), for 16 / 10 / 7.2 / 5 / 3.6 Hz. Marker indices are
-// independently taken from ZBT-2k-UNI/Inc/format*_2k.h.
+// independently taken from ZBT-2k-UNI and (Geomash) ZBT-AMK/Inc/format*_2k.h.
 void test_zts_frame_geometry() {
     struct Reference {
         int format;
@@ -1116,8 +1160,8 @@ void test_zts_frame_geometry() {
         { 11, 39, { 1, 13, 25, 36 }, { 46202880, 73924608, 104540032, 147849216, 209080064 } },
         { 12, 33, {  }, { 36372480, 58195968, 82297472, 116391936, 164594944 } },
         { 13, 33, { 1, 11, 21, 30 }, { 40304640, 64487424, 91194496, 128974848, 182388992 } },
-        { 30, 34, {  }, { 37355520, 59768832, 84521728, 119537664, 169043456 } },
-        { 31, 34, { 34 }, { 38338560, 61341696, 86745984, 122683392, 173491968 } },
+        { 30, 33, {  }, { 36372480, 58195968, 82297472, 116391936, 164594944 } },
+        { 31, 33, { 3, 19 }, { 38338560, 61341696, 86745984, 122683392, 173491968 } },
     };
     const double hz[] = {16, 10, 7.2, 5, 3.6, 2.5, 1.8};
     const int r2_span[] = {3, 2, 2, 1, 1, 1, 1};
@@ -2306,7 +2350,7 @@ int main() {
     test_zero_latency_toolface_callback();
     test_real_legacy_kih_fir_file();
     test_pik5_dynamic_step_h_tracking();
-    test_geomash_crc32_format30();
+    test_geomash_zbt_amk();
     test_real_smp_file_player();
     test_uso_v2_protocol_and_abi();
     test_real_downhole_smp_sp_and_nonblocking_configure();

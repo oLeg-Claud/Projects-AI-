@@ -14,7 +14,8 @@ public enum WorkspaceLayoutPreset
 {
     Drilling = 0,
     Static = 1,
-    UsoDiagnostics = 2
+    UsoDiagnostics = 2,
+    Geomash = 3
 }
 
 public static class WorkspaceLayoutPresetHelper
@@ -26,6 +27,7 @@ public static class WorkspaceLayoutPresetHelper
 
         return stored.Trim().ToLowerInvariant() switch
         {
+            "geomash" or "геомаш" => WorkspaceLayoutPreset.Geomash,
             "static" or "статика" => WorkspaceLayoutPreset.Static,
             "usodiagnostics" or "uso_diagnostics" or "diagnostics" or "диагностика" or "диагностика усо" => WorkspaceLayoutPreset.UsoDiagnostics,
             _ => WorkspaceLayoutPreset.Drilling
@@ -34,6 +36,7 @@ public static class WorkspaceLayoutPresetHelper
 
     public static string ToStoredString(WorkspaceLayoutPreset preset) => preset switch
     {
+        WorkspaceLayoutPreset.Geomash => "Geomash",
         WorkspaceLayoutPreset.Static => "Static",
         WorkspaceLayoutPreset.UsoDiagnostics => "UsoDiagnostics",
         _ => "Drilling"
@@ -41,6 +44,7 @@ public static class WorkspaceLayoutPresetHelper
 
     public static string GetDisplayName(WorkspaceLayoutPreset preset) => preset switch
     {
+        WorkspaceLayoutPreset.Geomash => "ГЕОМАШ",
         WorkspaceLayoutPreset.Static => "Статика",
         WorkspaceLayoutPreset.UsoDiagnostics => "Диагностика УСО",
         _ => "Бурение"
@@ -721,10 +725,26 @@ public sealed class ProvodkaDockFactory : Factory
 
         return preset switch
         {
+            WorkspaceLayoutPreset.Geomash => CreateGeomashLayout(),
             WorkspaceLayoutPreset.Static => CreateStaticLayout(pool),
             WorkspaceLayoutPreset.UsoDiagnostics => CreateUsoDiagnosticsLayout(pool),
             _ => CreateDrillingLayout(pool)
         };
+    }
+
+    private IRootDock CreateGeomashLayout()
+    {
+        // Captured from the operator's saved GEOMASH workspace, including auto-hide anchors.
+        using var stream = typeof(ProvodkaDockFactory).Assembly.GetManifestResourceStream(
+            "ProvodkaNG.Desktop.Docking.Layouts.Geomash.json")
+            ?? throw new InvalidOperationException("Missing GEOMASH layout resource.");
+        var layout = System.Text.Json.JsonSerializer.Deserialize<DockNodeDto>(stream,
+            new System.Text.Json.JsonSerializerOptions
+            {
+                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
+            });
+        return RestoreLayout(layout)
+            ?? throw new InvalidOperationException("Invalid GEOMASH layout resource.");
     }
 
     private DocumentDock CreateCenterDocumentDock(

@@ -1,0 +1,177 @@
+{
+  "Kind": "Proportional",
+  "Id": "MainSplitDock",
+  "Proportion": "NaN",
+  "Orientation": "Horizontal",
+  "Children": [
+    {
+      "Kind": "Proportional",
+      "Id": "CenterDock",
+      "Proportion": 0.7827835880933226,
+      "Orientation": "Vertical",
+      "Children": [
+        {
+          "Kind": "DocumentDock",
+          "Id": "CenterDocumentDock",
+          "Proportion": 0.6654632972322503,
+          "ActiveId": "LogChartDoc",
+          "Children": [
+            {
+              "Kind": "Panel",
+              "Id": "LogChartDoc",
+              "Proportion": "NaN"
+            },
+            {
+              "Kind": "Panel",
+              "Id": "EventLogDoc",
+              "Proportion": "NaN"
+            },
+            {
+              "Kind": "Panel",
+              "Id": "WitsmlProjectDoc",
+              "Proportion": "NaN"
+            }
+          ]
+        },
+        {
+          "Kind": "Proportional",
+          "Id": "SplitDock_3",
+          "Proportion": 0.3345367027677497,
+          "Orientation": "Horizontal",
+          "Children": [
+            {
+              "Kind": "ToolDock",
+              "Id": "ToolDock_1",
+              "Proportion": 0.24896265560165975,
+              "Alignment": "Left",
+              "ActiveId": "OscilloscopeDoc",
+              "Children": [
+                {
+                  "Kind": "Panel",
+                  "Id": "OscilloscopeDoc",
+                  "Proportion": "NaN"
+                }
+              ]
+            },
+            {
+              "Kind": "ToolDock",
+              "Id": "OscilloscopeDock",
+              "Proportion": 0.38070539419087135,
+              "Alignment": "Bottom",
+              "ActiveId": "SyncCorrelationDoc",
+              "Children": [
+                {
+                  "Kind": "Panel",
+                  "Id": "SyncCorrelationDoc",
+                  "Proportion": "NaN"
+                }
+              ]
+            },
+            {
+              "Kind": "ToolDock",
+              "Id": "ToolDock_2",
+              "Proportion": 0.3703319502074689,
+              "Alignment": "Right",
+              "ActiveId": "SpectrumDoc",
+              "Children": [
+                {
+                  "Kind": "Panel",
+                  "Id": "SpectrumDoc",
+                  "Proportion": "NaN"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Kind": "Proportional",
+      "Id": "RightSplitDock",
+      "Proportion": 0.2172164119066774,
+      "Orientation": "Vertical",
+      "Children": [
+        {
+          "Kind": "ToolDock",
+          "Id": "RightToolDock",
+          "Proportion": 0.28053204353083433,
+          "Alignment": "Right",
+          "ActiveId": "InclinometryTool",
+          "Children": [
+            {
+              "Kind": "Panel",
+              "Id": "InclinometryTool",
+              "Proportion": "NaN"
+            }
+          ]
+        },
+        {
+          "Kind": "ToolDock",
+          "Id": "ToolDock_4",
+          "Proportion": 0.2841596130592503,
+          "Alignment": "Bottom",
+          "ActiveId": "CorrelationDoc",
+          "Children": [
+            {
+              "Kind": "Panel",
+              "Id": "CorrelationDoc",
+              "Proportion": "NaN"
+            }
+          ]
+        },
+        {
+          "Kind": "ToolDock",
+          "Id": "RightBottomToolDock",
+          "Proportion": 0.43530834340991537,
+          "Alignment": "Right",
+          "ActiveId": "VectorsTool",
+          "Children": [
+            {
+              "Kind": "Panel",
+              "Id": "VectorsTool",
+              "Proportion": "NaN"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "LeftPinnedIds": [
+    "UsoControlTool"
+  ],
+  "ClosedPanelIds": [
+    "SurveyTableDoc",
+    "ToolfaceTool"
+  ],
+  "PinnedBounds": {
+    "UsoControlTool": {
+      "X": 4,
+      "Y": 39,
+      "Width": 265,
+      "Height": 835
+    }
+  },
+  "LastDockedAnchors": {
+    "UsoControlTool": {
+      "ToolDockId": "LeftToolDock",
+      "Alignment": "Left",
+      "Proportion": 0.2098,
+      "IndexInToolDock": 0,
+      "Ancestors": [
+        {
+          "ContainerId": "MainSplitDock",
+          "ContainerOrientation": "Horizontal",
+          "ChildId": "LeftToolDock",
+          "ChildProportion": 0.2098,
+          "ChildOrientation": "Horizontal",
+          "LogicalIndex": 0,
+          "NextSiblingId": "CenterDock",
+          "SiblingProportionsById": {
+            "CenterDock": 0.5297,
+            "RightSplitDock": 0.2605
+          }
+        }
+      ]
+    }
+  }
+}

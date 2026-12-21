@@ -49,8 +49,10 @@ inline FormatGeometry get_format_geometry(int32_t format_id) {
         case DSP_FMT_GK_RETR:      return { 43,  4, true,  false, false };
         case DSP_FMT_STD:          return { 33,  0, false, false, false };
         case DSP_FMT_STD_RETR:     return { 37,  4, false, false, false };
-        case DSP_FMT_GEOMASH:      return { 34,  0, false, false, true  };
-        case DSP_FMT_GEOMASH_RETR: return { 35,  1, false, false, true  };
+        case DSP_FMT_GEOMASH_256:      return { 59, 0, false, false, true };
+        case DSP_FMT_GEOMASH_256_RETR: return { 63, 4, false, false, true };
+        case DSP_FMT_GEOMASH:          return { 33, 0, false, false, true };
+        case DSP_FMT_GEOMASH_RETR:     return { 35, 2, false, false, true };
         default:                   return { 39,  0, true,  false, false };
     }
 }
@@ -141,7 +143,6 @@ const char* active_simd_isa_name();
  */
 void pars_bits(uint8_t src, int8_t begist, int8_t endist, uint16_t* ptrnazn, int8_t begnazn);
 uint32_t join_5bit_to_bytes(const uint8_t* in, uint32_t len, uint8_t* out);
-uint32_t compute_crc32_ieee(const uint8_t* data, size_t len);
 double scale_gk_log(uint8_t code, double kgk_zts);
 double rotor_deg(double up, double down);
 double resolve_az_deg(double hx, double hy, double hz, double rzu, double rotk);

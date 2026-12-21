@@ -1,3 +1,4 @@
+using ProvodkaNG.Core.Models;
 using System.Globalization;
 using System.Text;
 using System.Xml.Linq;
@@ -350,7 +351,8 @@ public static class WitsmlXmlSerializer
         ("TRQ_NDM", "kN.m", "Torque NDM"),
         ("PRESS_NDM", "MPa", "Annular/internal pressure NDM"),
         ("RUN_NO", "unitless", "BHA run number"),
-        ("TIME_UTC", "", "Timestamp ISO-8601")
+        ("TIME_UTC", "", "Timestamp ISO-8601"),
+        ("VIBR_BAT_STATUS", "", "BAT vibration status")
     ];
 
     public static XDocument SerializeDepthLog(
@@ -385,7 +387,7 @@ public static class WitsmlXmlSerializer
                 new XElement(Ns + "mnemonic", c.Mnemonic),
                 !string.IsNullOrEmpty(c.Unit) ? new XElement(Ns + "unit", c.Unit) : null,
                 new XElement(Ns + "curveDescription", c.Desc),
-                new XElement(Ns + "typeLogData", c.Mnemonic == "TIME_UTC" ? "date time" : "double")));
+                new XElement(Ns + "typeLogData", c.Mnemonic == "TIME_UTC" ? "date time" : c.Mnemonic == "VIBR_BAT_STATUS" ? "string" : "double")));
         }
 
         var logDataEl = new XElement(Ns + "logData",
@@ -415,7 +417,8 @@ public static class WitsmlXmlSerializer
                 FmtOpt(r.TorqueNdm, 2),
                 FmtOpt(r.PressNdm, 2),
                 r.RunNumber.ToString(Inv),
-                Iso(r.TimestampUtc));
+                Iso(r.TimestampUtc),
+                BatTelemetry.StatusText(r.VibrStatus));
 
             logDataEl.Add(new XElement(Ns + "data", line));
         }
@@ -450,6 +453,8 @@ public static class WitsmlXmlSerializer
                 TempZtsC = p.Length > 10 ? ParseOptDbl(p[10]) : double.NaN,
                 RpmZts = p.Length > 11 ? ParseOptDbl(p[11]) : double.NaN,
                 VibrZts = p.Length > 12 ? ParseOptDbl(p[12]) : double.NaN,
+                VibrStatus = ReadBatStatus(dataEl, p, "VIBR_BAT_STATUS",
+                    BatTelemetry.Vibration(p.Length > 12 ? ParseOptDbl(p[12]) : double.NaN).Status),
                 ZuNdmDeg = p.Length > 13 ? ParseOptDbl(p[13]) : double.NaN,
                 GkUpNdm = p.Length > 14 ? ParseOptDbl(p[14]) : double.NaN,
                 GkDnNdm = p.Length > 15 ? ParseOptDbl(p[15]) : double.NaN,
@@ -486,7 +491,9 @@ public static class WitsmlXmlSerializer
         ("SYNC_PCT", "%"),
         ("ZENIT_NDM", "dega"),
         ("GK_UP_NDM", "uR/hr"),
-        ("GK_DN_NDM", "uR/hr")
+        ("GK_DN_NDM", "uR/hr"),
+        ("VIBR_BAT_STATUS", ""),
+        ("BATT_STATUS", "")
     ];
 
     public static XDocument SerializeTimeLog(
@@ -523,7 +530,7 @@ public static class WitsmlXmlSerializer
                 new XAttribute("uid", c.Mnemonic),
                 new XElement(Ns + "mnemonic", c.Mnemonic),
                 !string.IsNullOrEmpty(c.Unit) ? new XElement(Ns + "unit", c.Unit) : null,
-                new XElement(Ns + "typeLogData", c.Mnemonic is "TIME" or "GTI_UTC" or "DEPTH_RX_UTC" or "DEPTH_PC_UTC" ? "date time" : "double")));
+                new XElement(Ns + "typeLogData", c.Mnemonic is "TIME" or "GTI_UTC" or "DEPTH_RX_UTC" or "DEPTH_PC_UTC" ? "date time" : c.Mnemonic is "VIBR_BAT_STATUS" or "BATT_STATUS" ? "string" : "double")));
         }
 
         var logDataEl = new XElement(Ns + "logData",
@@ -544,13 +551,15 @@ public static class WitsmlXmlSerializer
                 FmtOpt(r.GkZts, 2),
                 FmtOpt(r.TempZtsC, 1),
                 FmtOpt(r.VoltZts, 2),
-                r.RpmZts.ToString(Inv),
-                r.VibrZts.ToString(Inv),
-                r.BatteryPct.ToString(Inv),
+                FmtOpt(r.RpmZts, 0),
+                FmtOpt(r.VibrZts, 0),
+                FmtOpt(r.BatteryPct, 0),
                 r.SyncCorrPct.ToString(Inv),
                 FmtOpt(r.ZuNdmDeg, 2),
                 FmtOpt(r.GkUpNdm, 2),
-                FmtOpt(r.GkDnNdm, 2));
+                FmtOpt(r.GkDnNdm, 2),
+                BatTelemetry.StatusText(r.VibrStatus),
+                BatTelemetry.StatusText(r.BatteryStatus));
 
             if (hasWits)
                 line += $",{Stamp(r.GtiTimestampUtc)},{Stamp(r.DepthReceivedUtc)},{Stamp(r.DepthTimeUtc)}";
@@ -588,15 +597,17 @@ public static class WitsmlXmlSerializer
                 IsStaticMode = p[2] == "1",
                 BitMdM = ParseDbl(p[3], 0.0),
                 BottomHoleMdM = ParseDbl(p[4], 0.0),
-                ZuZtsDeg = ParseDbl(p[5], 0.0),
-                AzTrueZtsDeg = ParseDbl(p[6], 0.0),
-                OtkDeg = ParseDbl(p[7], 0.0),
-                GkZts = ParseDbl(p[8], 0.0),
-                TempZtsC = ParseDbl(p[9], 0.0),
-                VoltZts = ParseDbl(p[10], 0.0),
-                RpmZts = ParseInt(p[11], 0),
-                VibrZts = ParseInt(p[12], 0),
-                BatteryPct = ParseInt(p[13], 0),
+                ZuZtsDeg = ParseOptDbl(p[5]),
+                AzTrueZtsDeg = ParseOptDbl(p[6]),
+                OtkDeg = ParseOptDbl(p[7]),
+                GkZts = ParseOptDbl(p[8]),
+                TempZtsC = ParseOptDbl(p[9]),
+                VoltZts = ParseOptDbl(p[10]),
+                RpmZts = ParseOptDbl(p[11]),
+                VibrZts = ParseOptDbl(p[12]),
+                VibrStatus = ReadBatStatus(dataEl, p, "VIBR_BAT_STATUS", BatTelemetry.Vibration(ParseOptDbl(p[12])).Status),
+                BatteryPct = ParseOptDbl(p[13]),
+                BatteryStatus = ReadBatStatus(dataEl, p, "BATT_STATUS", BatTelemetry.Battery(ParseOptDbl(p[13])).Status),
                 SyncCorrPct = ParseInt(p[14], 0),
                 ZuNdmDeg = p.Length > 15 ? ParseOptDbl(p[15]) : double.NaN,
                 GkUpNdm = p.Length > 16 ? ParseOptDbl(p[16]) : double.NaN,
@@ -666,6 +677,13 @@ public static class WitsmlXmlSerializer
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+    private static BatStatus ReadBatStatus(XElement data, string[] fields, string name, BatStatus fallback)
+    {
+        var names = data.Element(Ns + "mnemonicList")?.Value.Split(',') ?? [];
+        int index = Array.IndexOf(names, name);
+        return index >= 0 && index < fields.Length ? BatTelemetry.ParseStatus(fields[index], fallback) : fallback;
+    }
+
     private static XDocument Wrap(string pluralRoot, XElement child) =>
         new(
             new XDeclaration("1.0", "utf-8", "yes"),

@@ -81,7 +81,7 @@ public sealed class InclinometryTool : Tool
     {
         Main = main;
         Id = "InclinometryTool";
-        Title = "Инклинометрия и НДМ";
+        Title = "Параметры телеметрии";
         CanClose = true;
         CanDockAsDocument = false;
     }
