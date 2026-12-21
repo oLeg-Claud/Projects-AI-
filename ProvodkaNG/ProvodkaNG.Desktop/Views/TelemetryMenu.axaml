@@ -1,0 +1,25 @@
+<ContextMenu xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:ProvodkaNG.Desktop.ViewModels"
+             x:Class="ProvodkaNG.Desktop.Views.TelemetryMenu"
+             x:DataType="vm:MainWindowViewModel"
+             AutomationProperties.Name="Панели и поиск СП">
+  <MenuItem Header="Порог ДСП"
+            ToggleType="CheckBox"
+            IsChecked="{Binding ShowSpThreshold, Mode=TwoWay}" />
+  <MenuItem Header="Поиск и накопление СП"
+            ToggleType="CheckBox"
+            IsChecked="{Binding ShowSpDiagnostics, Mode=TwoWay}" />
+  <Separator />
+  <MenuItem Header="Автоматический поиск" ToggleType="Radio" GroupName="SpSearchMode"
+            IsChecked="{Binding AutomaticSpSearch, Mode=OneWay}"
+            Command="{Binding SelectSpSearchCommand}" CommandParameter="Auto" />
+  <MenuItem Header="Максимум за кадр" ToggleType="Radio" GroupName="SpSearchMode"
+            IsChecked="{Binding FrameMaxSearch, Mode=OneWay}"
+            Command="{Binding SelectSpSearchCommand}" CommandParameter="FrameMax" />
+  <Separator />
+  <MenuItem Header="Отменить синхр." Command="{Binding CancelSyncCommand}"
+            ToolTip.Tip="Снять захват и временно исключить текущую гипотезу без удаления истории" />
+  <MenuItem Header="Сброс СП" Command="{Binding ResetSpHistoryCommand}"
+            ToolTip.Tip="Полностью очистить накопленную историю поиска СП и исключения" />
+</ContextMenu>

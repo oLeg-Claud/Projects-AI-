@@ -1,0 +1,35 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:ProvodkaNG.Desktop.Controls"
+        x:Class="ProvodkaNG.Desktop.Views.UsoArchiveReplayWindow"
+        Title="Архив УСО32 · офлайн"
+        Width="900" Height="680" MinWidth="620" MinHeight="530"
+        WindowStartupLocation="CenterOwner">
+  <Grid Margin="16" RowSpacing="8" RowDefinitions="Auto,Auto,Auto,*,Auto,*,Auto,*,Auto">
+    <TextBlock Grid.Row="0" Text="Офлайн-разбор архивной записи УСО32"
+               FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" />
+    <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="8">
+      <Button x:Name="OpenFolderButton" Content="Открыть папку…" Click="OpenFolder_Click" />
+      <ComboBox Grid.Column="1" x:Name="PlaybackSpeed" SelectedIndex="0"
+                AutomationProperties.Name="Скорость воспроизведения">
+        <ComboBoxItem Content="1×" />
+        <ComboBoxItem Content="2×" />
+        <ComboBoxItem Content="4×" />
+        <ComboBoxItem Content="8×" />
+      </ComboBox>
+      <Button Grid.Column="2" x:Name="StopButton" Content="Остановить"
+              Click="Stop_Click" IsEnabled="False" />
+      <TextBlock Grid.Column="3" x:Name="ReplayStatus" VerticalAlignment="Center"
+                 Text="Выберите папку архивной сессии." TextWrapping="Wrap" />
+    </Grid>
+    <TextBlock Grid.Row="2" x:Name="RawTitle" Text="Сигнал АЦП" FontWeight="SemiBold" />
+    <controls:UsoArchiveSignalPlot Grid.Row="3" x:Name="RawPlot" MinHeight="60" />
+    <TextBlock Grid.Row="4" Text="Сигнал после повторной фильтрации" FontWeight="SemiBold" />
+    <controls:UsoArchiveSignalPlot Grid.Row="5" x:Name="FilteredPlot" MinHeight="60" />
+    <TextBlock Grid.Row="6" x:Name="FramesTitle" Text="Декодированные кадры: 0"
+               FontWeight="SemiBold" />
+    <ListBox Grid.Row="7" x:Name="FrameList" FontFamily="Consolas, monospace"
+             ScrollViewer.HorizontalScrollBarVisibility="Auto" />
+    <TextBlock Grid.Row="8" x:Name="SessionPath" TextWrapping="Wrap" />
+  </Grid>
+</Window>

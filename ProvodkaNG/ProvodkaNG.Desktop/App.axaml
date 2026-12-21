@@ -1,5 +1,6 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="using:ProvodkaNG.Desktop.Views"
              xmlns:dp="using:ProvodkaNG.Desktop.Docking"
              xmlns:vm="using:ProvodkaNG.Desktop.ViewModels"
              xmlns:ctrl="using:ProvodkaNG.Desktop.Controls"
@@ -128,99 +129,6 @@
                         SelectedItem="{Binding Main.CarrierFreqHz}"
                         HorizontalAlignment="Stretch" />
             </StackPanel>
-          </Grid>
-
-          <StackPanel Spacing="4">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Grid.Column="0" Text="Порог ДСП" Classes="kpi-label" />
-              <TextBlock Grid.Column="1"
-                         Text="{Binding Main.DcpThreshold, StringFormat='{}{0}%'}"
-                         FontFamily="Consolas, monospace"
-                         FontSize="12"
-                         Foreground="{DynamicResource AccentAmberBrush}" />
-            </Grid>
-            <Slider Minimum="20" Maximum="95" Value="{Binding Main.DcpThreshold}" />
-          </StackPanel>
-
-          <Separator Background="{DynamicResource BorderSubtleBrush}" Margin="0,2" />
-          <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="6">
-            <Border Grid.Row="0" Grid.Column="0" Classes="kpi-card">
-              <StackPanel>
-                <TextBlock Text="КАДР #" Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.FrameNumber}" FontSize="15" FontWeight="Bold" FontFamily="Consolas, monospace" />
-              </StackPanel>
-            </Border>
-            <Border Grid.Row="0" Grid.Column="1" Classes="kpi-card">
-              <StackPanel>
-                <TextBlock Text="СП КОРР." Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.SyncCorrPct, StringFormat='{}{0}%'}" FontSize="15" FontWeight="Bold" FontFamily="Consolas, monospace" />
-              </StackPanel>
-            </Border>
-            <Border Grid.Row="1" Grid.Column="0" Classes="kpi-card">
-              <StackPanel>
-                <TextBlock Text="ШАГ" Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.StepH, StringFormat='{}{0:0.00000}'}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" />
-              </StackPanel>
-            </Border>
-            <Border Grid.Row="1" Grid.Column="1" Classes="kpi-card" IsVisible="{Binding Main.IsFrameControlVisible}">
-              <StackPanel>
-                <TextBlock Text="КОНТРОЛЬ" Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.CrcBadge}" FontSize="12" FontWeight="Bold" FontFamily="Consolas, monospace" />
-              </StackPanel>
-            </Border>
-          </Grid>
-
-          <Border Classes="kpi-card">
-            <StackPanel Spacing="3">
-              <TextBlock Text="ПОИСК И НАКОПЛЕНИЕ СП" Classes="kpi-label" />
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                <TextBlock Grid.Column="0"
-                           Text="{Binding Main.SpSearchStateLabel}"
-                           FontSize="12.5"
-                           FontWeight="Bold"
-                           FontFamily="Consolas, monospace"
-                           Foreground="{DynamicResource AccentCyanBrush}" />
-                <TextBlock Grid.Column="1"
-                           Text="{Binding Main.SpSearchBranchLabel}"
-                           FontSize="11"
-                           FontWeight="SemiBold"
-                           FontFamily="Consolas, monospace"
-                           Foreground="{DynamicResource AccentAmberBrush}"
-                           VerticalAlignment="Center" />
-              </Grid>
-              <TextBlock Text="{Binding Main.SpHistorySummary, StringFormat='История: {0}'}"
-                         FontSize="10.5"
-                         FontFamily="Consolas, monospace"
-                         Foreground="{DynamicResource TextSecondaryBrush}" />
-              <TextBlock Text="{Binding Main.SpPeriodSummary, StringFormat='Период: {0}'}"
-                         FontSize="10.5"
-                         FontFamily="Consolas, monospace"
-                         Foreground="{DynamicResource TextPrimaryBrush}"
-                         TextWrapping="Wrap" />
-              <TextBlock Text="{Binding Main.SpQualitySummary}"
-                         FontSize="10.5"
-                         FontFamily="Consolas, monospace"
-                         Foreground="{DynamicResource TextSecondaryBrush}"
-                         TextWrapping="Wrap" />
-              <TextBlock Text="{Binding Main.SpRejectReasonLabel}"
-                         IsVisible="{Binding Main.HasSpRejectReason}"
-                         FontSize="10"
-                         Foreground="{DynamicResource AccentAmberBrush}"
-                         TextWrapping="Wrap" />
-            </StackPanel>
-          </Border>
-
-          <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
-            <Button Grid.Column="0"
-                    Content="Отменить синхр."
-                    Command="{Binding Main.CancelSyncCommand}"
-                    ToolTip.Tip="Снять захват и временно исключить текущую гипотезу без удаления истории"
-                    HorizontalAlignment="Stretch" />
-            <Button Grid.Column="1"
-                    Content="Сброс истории СП"
-                    Command="{Binding Main.ResetSpHistoryCommand}"
-                    ToolTip.Tip="Полностью очистить накопленную историю поиска СП и исключения"
-                    HorizontalAlignment="Stretch" />
           </Grid>
         </StackPanel>
       </ScrollViewer>
@@ -361,15 +269,98 @@
     <!-- 4. Окно: Корреляция СП (живой график 128-чиповой СП) -->
     <DataTemplate x:DataType="dp:SyncCorrelationDocument">
       <Border Background="{DynamicResource BgPanelBrush}" Padding="6">
-        <ctrl:SyncCorrelationControl WindowPoints="{Binding Main.SyncWindowPoints}" LiveSyncCorrTrace="{Binding Main.LiveSyncCorrTrace}"
-                                     SyncCorrHistory="{Binding Main.SyncCorrHistory}"
-                                     LiveSyncCorrSignedPct="{Binding Main.LiveSyncCorrSignedPct}"
-                                     LiveSyncPeakPct="{Binding Main.LiveSyncPeakPct}"
-                                     LatestSyncCorrPct="{Binding Main.SyncCorrPct}"
-                                     DcpThreshold="{Binding Main.DcpThreshold}"
-                                     LastPikDrift="{Binding Main.LastPikDrift}"
-                                     SpStatusBadge="{Binding Main.SpHeaderBadge}"
-                                     IsDarkTheme="{Binding Main.IsDarkTheme}" />
+        <Border.Styles>
+          <!-- Check the dock pane, not the main window; the user's visibility choice remains independent. -->
+          <ContainerQuery Name="SpDashboard" Query="max-width:480">
+            <Style Selector="Border#SpDiagnosticsContainer">
+              <Setter Property="IsVisible" Value="False" />
+            </Style>
+          </ContainerQuery>
+        </Border.Styles>
+        <Border.ContextMenu>
+          <views:TelemetryMenu DataContext="{Binding Main}" />
+        </Border.ContextMenu>
+        <Grid x:Name="SpDashboard" Container.Name="SpDashboard" Container.Sizing="Width">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+
+          <Border Grid.Column="0" Classes="kpi-card" Padding="4" Width="52" Margin="0,0,6,0"
+                  IsVisible="{Binding Main.ShowSpThreshold}">
+            <Grid RowDefinitions="Auto,*,Auto" RowSpacing="3">
+              <TextBlock Grid.Row="0" Classes="kpi-label" Text="Порог ДСП"
+                         TextAlignment="Center" TextWrapping="Wrap" />
+              <Slider Grid.Row="1" x:Name="DcpThresholdSlider"
+                      Minimum="20" Maximum="95" TickFrequency="1" IsSnapToTickEnabled="True"
+                      Orientation="Vertical" HorizontalAlignment="Center" VerticalAlignment="Stretch"
+                      Value="{Binding Main.DcpThreshold, Mode=TwoWay}"
+                      AutomationProperties.Name="Порог ДСП"
+                      ToolTip.Tip="Порог достоверности СП и кодов, %" />
+              <TextBlock Grid.Row="2" Text="{Binding Main.DcpThreshold, StringFormat='{}{0}%'}"
+                         HorizontalAlignment="Center" FontSize="12" FontWeight="Bold"
+                         FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentAmberBrush}" />
+            </Grid>
+          </Border>
+
+          <ctrl:SyncCorrelationControl Grid.Column="1" MinHeight="0"
+                                       WindowPoints="{Binding Main.SyncWindowPoints}"
+                                       LiveSyncCorrTrace="{Binding Main.LiveSyncCorrTrace}"
+                                       SyncCorrHistory="{Binding Main.SyncCorrHistory}"
+                                       LiveSyncCorrSignedPct="{Binding Main.LiveSyncCorrSignedPct}"
+                                       LiveSyncPeakPct="{Binding Main.LiveSyncPeakPct}"
+                                       LatestSyncCorrPct="{Binding Main.SyncCorrPct}"
+                                       DcpThreshold="{Binding Main.DcpThreshold}"
+                                       LastPikDrift="{Binding Main.LastPikDrift}"
+                                       SpStatusBadge="{Binding Main.SpHeaderBadge}"
+                                       IsDarkTheme="{Binding Main.IsDarkTheme}" />
+
+          <Border Grid.Column="2" x:Name="SpDiagnosticsContainer">
+            <ScrollViewer x:Name="SpDiagnostics" Width="245" Margin="6,0,0,0"
+                          IsVisible="{Binding Main.ShowSpDiagnostics}" HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Поиск и накопление СП">
+              <Border Classes="kpi-card" Padding="6">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="ПОИСК И НАКОПЛЕНИЕ СП" Classes="kpi-label" TextWrapping="Wrap" />
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="{Binding Main.SpSearchStateLabel}" FontSize="12" FontWeight="Bold"
+                               Foreground="{DynamicResource AccentCyanBrush}" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Main.SpSearchBranchLabel}"
+                               FontSize="11" FontWeight="SemiBold"
+                               Foreground="{DynamicResource AccentAmberBrush}" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <TextBlock Text="{Binding Main.SpHistorySummary, StringFormat='История: {0}'}"
+                             FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding Main.SpPeriodSummary, StringFormat='Период: {0}'}"
+                             FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding Main.SpQualitySummary}"
+                             FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding Main.SpRejectReasonLabel}" IsVisible="{Binding Main.HasSpRejectReason}"
+                             FontSize="10.5" Foreground="{DynamicResource AccentAmberBrush}" TextWrapping="Wrap" />
+                  <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,2" />
+                  <ScrollViewer x:Name="SpFrameMetrics" HorizontalScrollBarVisibility="Auto"
+                                VerticalScrollBarVisibility="Disabled"
+                                ToolTip.Tip="{Binding #SpFrameMetricsText.Text}">
+                    <TextBlock x:Name="SpFrameMetricsText" FontFamily="Consolas, monospace"
+                               FontSize="10" FontWeight="SemiBold" TextWrapping="NoWrap">
+                      <TextBlock.Text>
+                        <MultiBinding StringFormat="КАДР # {0}   СП КОРР. {1}%   ШАГ {2:0.00000}">
+                          <Binding Path="Main.FrameNumber" />
+                          <Binding Path="Main.SyncCorrPct" />
+                          <Binding Path="Main.StepH" />
+                        </MultiBinding>
+                      </TextBlock.Text>
+                    </TextBlock>
+                  </ScrollViewer>
+                  <TextBlock Text="{Binding Main.CrcBadge, StringFormat='КОНТРОЛЬ: {0}'}"
+                             Classes="kpi-label" TextWrapping="Wrap"
+                             IsVisible="{Binding Main.IsFrameControlVisible}" />
+                </StackPanel>
+              </Border>
+            </ScrollViewer>
+          </Border>
+        </Grid>
       </Border>
     </DataTemplate>
 
@@ -740,7 +731,6 @@
     <DataTemplate x:DataType="vm:FidPlot">
       <Grid RowDefinitions="Auto,Auto,Auto,*" Margin="10" RowSpacing="5">
         <WrapPanel>
-          <ComboBox ItemsSource="{Binding Sources}" SelectedIndex="{Binding SourceIndex, Mode=TwoWay}" MinWidth="105" Margin="0,0,10,0"/>
           <TextBlock Text="Пакетов" VerticalAlignment="Center" Margin="0,0,6,0"/>
           <ComboBox ItemsSource="{Binding Windows}" SelectedItem="{Binding Window, Mode=TwoWay}" MinWidth="78" Margin="0,0,10,0"/>
           <CheckBox Content="Автомасштаб" IsChecked="{Binding AutoScale, Mode=TwoWay}" Margin="0,0,10,0"/>

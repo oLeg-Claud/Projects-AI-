@@ -186,10 +186,13 @@ public sealed class MainWindowViewModelTests
             engineFactory: _ => fake, uiDispatcher: a => a(),
             usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
             autoStart: false);
-        // File settings must remain independent of the UI's last live Fs.
         vm.ActiveSampleRateHz = 400;
-        Assert.Equal(400, vm.BuildSettings(DspSourceType.LegacySerial, "COM10").SampleRateHz);
-        Assert.Equal(250, vm.BuildSettings(DspSourceType.FilePlayer, "test.smp").SampleRateHz);
+        DspSettings settings = vm.BuildLiveSettings(" COM10 ");
+        Assert.Equal(DspSourceType.LegacySerial, settings.SourceType);
+        Assert.Equal("COM10", settings.PortOrPath);
+        Assert.Equal(400, settings.SampleRateHz);
+        vm.ActiveSampleRateHz = 0;
+        Assert.Equal(250, vm.BuildLiveSettings("COM10").SampleRateHz);
     }
 
     [Fact]
@@ -963,6 +966,125 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public void FreshLayoutOnlyExcludesToolfaceFromGeomash()
+    {
+        using var vm = new MainWindowViewModel(autoStart: false, stateFilePath: null);
+        var factory = new ProvodkaDockFactory(vm);
+        foreach (var preset in new[] { WorkspaceLayoutPreset.Drilling, WorkspaceLayoutPreset.Static,
+            WorkspaceLayoutPreset.UsoDiagnostics, WorkspaceLayoutPreset.Geomash })
+        {
+            var root = factory.CreateLayout(preset);
+            factory.InitLayout(root);
+            Assert.Equal(preset != WorkspaceLayoutPreset.Geomash, factory.IsPanelOpen("ToolfaceTool"));
+            if (preset == WorkspaceLayoutPreset.Geomash)
+                Assert.False(factory.SetPanelOpen("ToolfaceTool", true));
+        }
+    }
+
+    [Theory]
+    [InlineData("Docked")]
+    [InlineData("Pinned")]
+    [InlineData("Floating")]
+    [InlineData("ClosedWithAnchor")]
+    public void GeomashPreset_OmitsOldToolfaceAtStartupAndExplicitLoad(string oldSlot)
+    {
+        using var seed = new MainWindowViewModel(autoStart: false, stateFilePath: null);
+        var oldFactory = new ProvodkaDockFactory(seed);
+        var oldRoot = oldFactory.CreateLayout(WorkspaceLayoutPreset.Drilling);
+        oldFactory.InitLayout(oldRoot);
+        var toolface = FindDockableById(oldRoot, "ToolfaceTool")!;
+        if (oldSlot == "Floating")
+            oldFactory.FloatDockable(toolface);
+        else if (oldSlot == "Pinned")
+            oldFactory.PinDockable(toolface);
+        else if (oldSlot == "ClosedWithAnchor")
+            Assert.True(oldFactory.SetPanelOpen("ToolfaceTool", false));
+        var oldTree = oldFactory.CaptureLayout(oldRoot)!;
+        var oldFloats = oldFactory.CaptureFloatingWindows(oldRoot);
+        if (oldSlot == "Floating")
+            Assert.Single(oldFloats!);
+        else if (oldSlot == "Pinned")
+            Assert.Contains("ToolfaceTool", oldTree.RightPinnedIds!);
+        else if (oldSlot == "ClosedWithAnchor")
+            Assert.True(oldTree.LastDockedAnchors!.ContainsKey("ToolfaceTool"));
+
+        var path = Path.Combine(Path.GetTempPath(), $"provodka_geomash_without_toolface_{Guid.NewGuid():N}.json");
+        try
+        {
+            WorkspaceStateStore.Save(new WorkspaceStateDto
+            {
+                ActiveLayoutPreset = "Geomash", DockLayout = oldTree, FloatingWindows = oldFloats
+            }, path);
+            using (var vm = new MainWindowViewModel(autoStart: false, stateFilePath: path))
+                AssertExcluded(vm);
+
+            WorkspaceStateStore.Save(new WorkspaceStateDto
+            {
+                ActiveLayoutPreset = "Drilling",
+                LayoutPresets = new() { ["Geomash"] = new()
+                    { DockLayout = oldTree, FloatingWindows = oldFloats, HasFullPlan = false } }
+            }, path);
+            using var explicitVm = new MainWindowViewModel(autoStart: false, stateFilePath: path);
+            Assert.True(explicitVm.IsToolfacePanelOpen);
+            explicitVm.SetLayoutPreset(WorkspaceLayoutPreset.Geomash);
+            AssertExcluded(explicitVm);
+            explicitVm.SetLayoutPreset(WorkspaceLayoutPreset.Drilling);
+            Assert.True(explicitVm.IsToolfacePanelOpen);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        static void AssertExcluded(MainWindowViewModel vm)
+        {
+            Assert.Equal(WorkspaceLayoutPreset.Geomash, vm.ActiveLayoutPreset);
+            Assert.False(vm.IsToolfacePanelOpen);
+            Assert.Null(FindDockableById(vm.Layout, "ToolfaceTool"));
+            Assert.DoesNotContain("ToolfaceTool", vm.CaptureCurrentDockLayout()!.RightPinnedIds ?? []);
+            Assert.Empty(vm.CaptureCurrentFloatingWindows() ?? []);
+            vm.SetPanelOpen("ToolfaceTool", true);
+            Assert.False(vm.IsToolfacePanelOpen);
+            Assert.True(vm.IsInclinometryPanelOpen);
+        }
+    }
+
+    [Fact]
+    public void FloatingDocuments_ReturnInOriginalOrderAfterRestart_EvenWhenRedockedOutOfOrder()
+    {
+        using var vm = new MainWindowViewModel(autoStart: false, stateFilePath: null);
+        var factory = new ProvodkaDockFactory(vm);
+        var root = factory.CreateLayout();
+        factory.InitLayout(root);
+        var original = Assert.IsAssignableFrom<IDocumentDock>(FindDockableById(root, "CenterDocumentDock"));
+        string?[] ids = original.VisibleDockables!.Select(tab => tab.Id).ToArray();
+        Assert.Equal(new[] { "SurveyTableDoc", "LogChartDoc", "WitsmlProjectDoc", "EventLogDoc" }, ids);
+        factory.FloatAllDockables(original.VisibleDockables![0], null);
+        var layout = factory.CaptureLayout(root);
+        var floats = factory.CaptureFloatingWindows(root);
+        Assert.NotNull(layout);
+        var window = Assert.Single(floats!);
+        Assert.Equal(4, layout!.LastDockedAnchors!.Count);
+        Assert.All(layout.LastDockedAnchors.Values, slot => Assert.Equal(ids, slot.TabOrderIds));
+
+        var reloaded = new ProvodkaDockFactory(vm);
+        var restoredRoot = reloaded.RestoreLayout(layout, [window]);
+        Assert.NotNull(restoredRoot);
+        reloaded.InitLayout(restoredRoot!);
+        var floatLayout = Assert.Single(restoredRoot!.Windows!).Layout!;
+        foreach (int logicalIndex in new[] { 3, 1, 0, 2 })
+        {
+            var floating = FindDockableById(floatLayout, ids[logicalIndex]!)!;
+            Assert.True(reloaded.IsFloatingInWindow(floating));
+            Assert.True(reloaded.DockFloatingDockable(floating));
+        }
+
+        var restored = Assert.IsAssignableFrom<IDocumentDock>(FindDockableById(restoredRoot, "CenterDocumentDock"));
+        Assert.Equal(ids, restored.VisibleDockables!.Select(tab => tab.Id));
+        Assert.Empty(restoredRoot.Windows ?? []);
+    }
+
+    [Fact]
     public void FloatingPanel_EnablesDockViaOriginalOwner_AndRedocksToExactLastSlot()
     {
         using var vm = new MainWindowViewModel(
@@ -1000,40 +1122,47 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(3, restoredMainDocks.Count);
         Assert.Equal("LeftToolDock", restoredMainDocks[0].Id);
         Assert.Equal("CenterDock", restoredMainDocks[1].Id);
-        Assert.Equal("RightToolDock", restoredMainDocks[2].Id);
+        var restoredRight = Assert.IsAssignableFrom<IProportionalDock>(restoredMainDocks[2]);
+        Assert.Equal("RightSplitDock", restoredRight.Id);
+        Assert.Equal(new[] { "RightToolDock", "RightBottomToolDock" },
+            restoredRight.VisibleDockables!.OfType<IToolDock>().Select(dock => dock.Id));
         Assert.Contains(usoTool, restoredMainDocks[0].VisibleDockables!);
         Assert.InRange(restoredMainDocks.Sum(d => d.Proportion), 0.999, 1.001);
 
-        // 3. Float one tab from multi-tab BottomToolDock (InclinometryTool + VectorsTool) -> redocks into same ToolDock at index 0
+        // 3. Float the first tab from the current drilling analytics tab group.
         var centerDock = Assert.IsAssignableFrom<IProportionalDock>(restoredMainDocks[1]);
-        var bottomDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "BottomToolDock");
-        IDockable inclinometryTool = bottomDock.VisibleDockables!.Single(d => d.Id == "InclinometryTool");
+        var bottomZone = centerDock.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "BottomZoneSplit");
+        var analytics = bottomZone.VisibleDockables!.OfType<IProportionalDock>().Single(d => d.Id == "AnalyticsSplitDock");
+        var tabs = analytics.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "SyncCorrelationDock");
+        string?[] originalTabs = tabs.VisibleDockables!.Select(panel => panel.Id).ToArray();
+        Assert.Equal(new[] { "SyncCorrelationDoc", "CorrelationDoc", "VectorsTool" }, originalTabs);
+        IDockable syncCorrelation = tabs.VisibleDockables![0];
 
-        factory.FloatDockable(inclinometryTool);
-        Assert.True(factory.IsFloatingInWindow(inclinometryTool));
-        Assert.NotNull(inclinometryTool.OriginalOwner);
-        Assert.Single(bottomDock.VisibleDockables!);
+        factory.FloatDockable(syncCorrelation);
+        Assert.True(factory.IsFloatingInWindow(syncCorrelation));
+        Assert.Same(tabs, syncCorrelation.OriginalOwner);
+        Assert.Equal(originalTabs.Skip(1), tabs.VisibleDockables!.Select(panel => panel.Id));
 
-        factory.PinDockable(inclinometryTool);
-        Assert.False(factory.IsFloatingInWindow(inclinometryTool));
-        Assert.Null(inclinometryTool.OriginalOwner);
-        Assert.Equal(2, bottomDock.VisibleDockables!.Count);
-        Assert.Equal("InclinometryTool", bottomDock.VisibleDockables![0].Id);
-        Assert.Equal("VectorsTool", bottomDock.VisibleDockables![1].Id);
+        factory.PinDockable(syncCorrelation);
+        Assert.False(factory.IsFloatingInWindow(syncCorrelation));
+        Assert.Null(syncCorrelation.OriginalOwner);
+        Assert.Same(tabs, syncCorrelation.Owner);
+        Assert.Same(syncCorrelation, tabs.VisibleDockables![0]);
+        Assert.Equal(originalTabs, tabs.VisibleDockables!.Select(panel => panel.Id));
 
         // 4. Drag-to-float via DockService passes targetWindowOwner=mainSplit (IProportionalDock) and sourceToolDock as dockable
-        var oscDock = centerDock.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "OscilloscopeDock");
+        var oscDock = bottomZone.VisibleDockables!.OfType<IToolDock>().Single(d => d.Id == "OscilloscopeDock");
         IDockable oscPanel = Assert.Single(oscDock.VisibleDockables!);
 
         factory.SplitToWindow(mainSplit, oscDock, 100, 100, 600, 320);
         Assert.True(factory.IsFloatingInWindow(oscPanel));
         Assert.NotNull(oscPanel.OriginalOwner);
-        Assert.DoesNotContain(oscDock, centerDock.VisibleDockables!);
+        Assert.DoesNotContain(oscDock, bottomZone.VisibleDockables!);
 
         factory.PinDockable(oscPanel);
         Assert.False(factory.IsFloatingInWindow(oscPanel));
         Assert.Null(oscPanel.OriginalOwner);
-        var restoredCenterDocks = centerDock.VisibleDockables!
+        var restoredCenterDocks = bottomZone.VisibleDockables!
             .Where(d => d is IDock && d is not IProportionalDockSplitter)
             .Cast<IDock>()
             .ToList();
@@ -1145,7 +1274,7 @@ public sealed class MainWindowViewModelTests
             Assert.Equal(3, vm.EffectiveGainIndex);
             vm.GainIndex = -1;
             Assert.Equal(0, vm.GainIndex);
-            Assert.Equal(0, vm.BuildSettings(DspSourceType.LegacySerial, "COM4").GainIndex);
+            Assert.Equal(0, vm.BuildLiveSettings("COM4").GainIndex);
             Assert.Equal(0, vm.EffectiveGainIndex);
         }
         finally { if (File.Exists(tempPath)) File.Delete(tempPath); }
@@ -1989,7 +2118,7 @@ public sealed class MainWindowViewModelTests
         mainDocks[1].Proportion = double.NaN;
         mainDocks[2].Proportion = double.NaN;
 
-        // 1. Uncheck BOTH right-column panels (Toolface + Inclinometry) -> RightSplitDock collapses and remaining Left & Center preserve 15:50 ratio!
+        // 1. Collapse the right column. Its space goes to the workspace, not the opposite toolbar.
         Assert.True(factory.SetPanelOpen("ToolfaceTool", false));
         Assert.True(factory.SetPanelOpen("InclinometryTool", false));
         Assert.False(factory.IsPanelOpen("ToolfaceTool"));
@@ -2000,8 +2129,9 @@ public sealed class MainWindowViewModelTests
             .Cast<IDock>()
             .ToList();
         Assert.Equal(2, afterCloseDocks.Count);
-        Assert.InRange(afterCloseDocks[0].Proportion, 15.0 / 65.0 - 0.005, 15.0 / 65.0 + 0.005);
-        Assert.InRange(afterCloseDocks[1].Proportion, 50.0 / 65.0 - 0.005, 50.0 / 65.0 + 0.005);
+        Assert.Equal(new[] { "LeftToolDock", "CenterDock" }, afterCloseDocks.Select(dock => dock.Id));
+        Assert.Equal(0.15, afterCloseDocks[0].Proportion, precision: 3);
+        Assert.Equal(0.85, afterCloseDocks[1].Proportion, precision: 3);
 
         // 2. Recheck Inclinometry & Toolface -> exact 15% / 50% / 35% outer column proportions and slot order must be restored!
         Assert.True(factory.SetPanelOpen("InclinometryTool", true));
@@ -2388,7 +2518,7 @@ public sealed class MainWindowViewModelTests
             Assert.Equal(220, restoredWin.Y);
             Assert.Equal(680, restoredWin.Width);
             Assert.Equal(460, restoredWin.Height);
-            Assert.True(restoredWin.Topmost);
+            Assert.False(restoredWin.Topmost); // Legacy global Topmost must not be applied to an owned host.
 
             IDockable restoredSpecPanel = FindDockableById(restoredWin.Layout!, "SpectrumDoc")!;
             Assert.NotNull(restoredSpecPanel);
@@ -2976,13 +3106,13 @@ public sealed class MainWindowViewModelTests
             Assert.Equal(WorkspaceLayoutPreset.UsoDiagnostics, vm2.ActiveLayoutPreset);
             Assert.True(vm2.IsUsoDiagnosticsPresetSelected);
 
-            // Switch back to Drilling -> VectorsTool remains closed from earlier customization
+            // Explicitly selecting the named template restores its previously closed member.
             vm2.SetLayoutPreset(WorkspaceLayoutPreset.Drilling);
-            Assert.False(vm2.IsVectorsPanelOpen);
+            Assert.True(vm2.IsVectorsPanelOpen);
 
-            // Switch back to Static -> LogChartDoc remains closed from earlier customization
+            // The same rule applies to a closed document tab from a different template.
             vm2.SetLayoutPreset(WorkspaceLayoutPreset.Static);
-            Assert.False(vm2.IsLogChartPanelOpen);
+            Assert.True(vm2.IsLogChartPanelOpen);
 
             // Reset current preset (Static) -> restores factory Static layout with LogChartDoc open
             vm2.ResetCurrentPresetCommand.Execute(null);
@@ -2995,6 +3125,61 @@ public sealed class MainWindowViewModelTests
             if (File.Exists(statePath))
                 File.Delete(statePath);
         }
+    }
+
+    [Fact]
+    public void LayoutPresets_ExplicitSameTemplateRecoversFloatingPinnedAndTabs_StartupDoesNot()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"provodka_named_{Guid.NewGuid():N}.json");
+        MainWindowViewModel Open() => new(engineFactory: _ => new FakeDspEngine(),
+            usoScanner: () => new UsoProbeResult(string.Empty, false, 0, DspStatusCode.NotFound),
+            uiDispatcher: a => a(), autoStart: false, stateFilePath: path);
+        try
+        {
+            string?[] tabs;
+            using (var vm = Open())
+            {
+                vm.SelectLayoutPresetCommand.Execute("Geomash");
+                Assert.False(vm.IsToolfacePanelOpen);
+                Assert.False(vm.IsSurveyTablePanelOpen);
+                var root = vm.Layout!;
+                var factory = Assert.IsType<ProvodkaDockFactory>(root.Factory);
+                var docs = Assert.IsAssignableFrom<IDocumentDock>(FindDockableById(root, "CenterDocumentDock"));
+                tabs = docs.VisibleDockables!.Select(d => d.Id).ToArray();
+                var vectors = FindDockableById(root, "VectorsTool")!;
+                factory.FloatDockable(vectors);
+                var win = Assert.Single(root.Windows!);
+                win.X = 321; win.Y = 184; win.Width = 510; win.Height = 340;
+                // Close through Dock and the VM toggles, without first explicitly saving any plan.
+                factory.CloseDockable(vectors);
+                vm.IsLogChartPanelOpen = false;
+                vm.IsUsoControlPanelOpen = false;
+                vm.SaveWorkspaceStateOnClosing();
+            }
+            using var reopened = Open();
+            Assert.False(reopened.IsVectorsPanelOpen);
+            Assert.False(reopened.IsLogChartPanelOpen);
+            Assert.False(reopened.IsUsoControlPanelOpen);
+            int presentations = 0;
+            reopened.FloatingWindowsPresentationRequested += (_, _) => presentations++;
+            for (int i = 1; i <= 2; i++)
+            {
+                reopened.SelectLayoutPresetCommand.Execute("Geomash");
+                Assert.Equal(i, presentations);
+                var root = reopened.Layout!;
+                var win = Assert.Single(root.Windows!);
+                Assert.NotNull(FindDockableById(win.Layout!, "VectorsTool"));
+                Assert.Null(FindDockableById(root, "VectorsTool"));
+                Assert.Equal((321d, 184d, 510d, 340d), (win.X, win.Y, win.Width, win.Height));
+                Assert.Contains(root.LeftPinnedDockables!, p => p.Id == "UsoControlTool");
+                var docs = Assert.IsAssignableFrom<IDocumentDock>(FindDockableById(root, "CenterDocumentDock"));
+                Assert.Equal(tabs, docs.VisibleDockables!.Select(d => d.Id).ToArray());
+                Assert.Equal("LogChartDoc", docs.ActiveDockable?.Id);
+                Assert.False(reopened.IsToolfacePanelOpen);
+                Assert.False(reopened.IsSurveyTablePanelOpen);
+            }
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
     }
 
     private static IDockable? FindDockableById(IDockable root, string id)

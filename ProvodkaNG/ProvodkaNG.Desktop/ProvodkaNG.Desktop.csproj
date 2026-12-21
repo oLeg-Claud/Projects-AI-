@@ -12,7 +12,6 @@
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
     <EmbeddedResource Include="Docking\Layouts\Geomash.json" />
-    <EmbeddedResource Include="..\..\data\5Гц.txt" LogicalName="ProvodkaNG.Desktop.GeomashReference.txt" />
   </ItemGroup>
 
   <ItemGroup>

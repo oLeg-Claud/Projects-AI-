@@ -7,7 +7,7 @@ namespace ProvodkaNG.Core.Models;
 /// </summary>
 public sealed class DspSettings
 {
-    public DspSourceType SourceType { get; set; } = DspSourceType.FilePlayer;
+    public DspSourceType SourceType { get; set; } = DspSourceType.LegacySerial;
     public string PortOrPath { get; set; } = string.Empty;
     public int UsoBitMode { get; set; } = 24;
     public int GainIndex { get; set; } = 0;
@@ -19,7 +19,6 @@ public sealed class DspSettings
     public int SearchWindowIg { get; set; } = 13;
     public int DcpThreshold { get; set; } = 55;
     public bool EnableStepTrack { get; set; } = true;
-    public int PlaybackSpeed { get; set; } = 1;
     public string FirFilePath { get; set; } = string.Empty;
 
     public double RefHopNt { get; set; } = 46500.0;
@@ -44,7 +43,6 @@ public sealed class DspSettings
             SearchWindowIg = Math.Clamp(SearchWindowIg, 1, 52),
             DcpThreshold = Math.Clamp(DcpThreshold, 0, 100),
             EnableStepTrack = EnableStepTrack ? 1 : 0,
-            PlaybackSpeed = Math.Max(0, PlaybackSpeed),
             RefHopNt = RefHopNt,
             RefDipDeg = RefDipDeg,
             RefDecDeg = RefDecDeg,
@@ -74,7 +72,6 @@ public sealed class DspSettings
             SearchWindowIg = copy.SearchWindowIg,
             DcpThreshold = copy.DcpThreshold,
             EnableStepTrack = copy.EnableStepTrack != 0,
-            PlaybackSpeed = copy.PlaybackSpeed,
             FirFilePath = copy.GetFirFilePath(),
             RefHopNt = copy.RefHopNt,
             RefDipDeg = copy.RefDipDeg,
@@ -136,6 +133,8 @@ public sealed record SignalSnapshot(
     double[] FilteredSamples,
     bool OverflowDetected)
 {
+    public double? ReplaySampleRateHz { get; init; }
+
     internal HistoryBlock? History { get; init; }
 }
 

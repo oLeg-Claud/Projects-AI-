@@ -194,22 +194,6 @@ bool serial_transmit_immediate(intptr_t handle, uint8_t b) {
 #endif
 }
 
-FILE* open_file_utf8_rb(const char* path) {
-    if (!path || path[0] == '\0') return nullptr;
-#if defined(_WIN32)
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
-    if (wlen > 0) {
-        std::wstring wpath(static_cast<size_t>(wlen), L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, path, -1, &wpath[0], wlen);
-        FILE* f = nullptr;
-        if (_wfopen_s(&f, wpath.c_str(), L"rb") == 0 && f != nullptr) {
-            return f;
-        }
-    }
-#endif
-    return std::fopen(path, "rb");
-}
-
 int32_t serial_read_bytes(intptr_t handle, uint8_t* dst, int32_t len, int32_t timeout_ms) {
     if (handle < 0 || !dst || len <= 0) return -1;
 #if defined(_WIN32)
@@ -1061,87 +1045,5 @@ int32_t NewAdc32UsoSource::set_corrector(bool enabled) {
     corrector_ = enabled;
     return DSP_OK;
 }
-
-/* ============================================================================
- * 3. SmpFilePlayerSource Implementation (Legacy sun32 binary .smp recordings)
- * ============================================================================ */
-SmpFilePlayerSource::SmpFilePlayerSource()
-    : file_(nullptr), bit_mode_(32), playback_speed_(1), sample_rate_hz_(250.0), samples_read_(0) {}
-
-SmpFilePlayerSource::~SmpFilePlayerSource() {
-    close();
-}
-
-int32_t SmpFilePlayerSource::open(const DspConfig& cfg) {
-    close();
-    if (cfg.port_or_path[0] == '\0') return DSP_ERR_INVALID_ARG;
-    file_ = open_file_utf8_rb(cfg.port_or_path);
-    if (!file_) return DSP_ERR_FILE_OPEN;
-
-    char magic[4]{};
-    if (std::fread(magic, 1, 4, file_) == 4 && std::memcmp(magic, "----", 4) == 0) {
-        if (std::fseek(file_, 2048, SEEK_SET) != 0) {
-            std::fseek(file_, 0, SEEK_SET);
-        }
-    } else {
-        std::fseek(file_, 0, SEEK_SET);
-    }
-
-    bit_mode_       = (cfg.uso_bit_mode == 24) ? 24 : 32;
-    playback_speed_ = cfg.playback_speed;
-    sample_rate_hz_ = (cfg.sample_rate_hz > 1.0) ? cfg.sample_rate_hz : 250.0;
-    samples_read_   = 0;
-    return DSP_OK;
-}
-
-void SmpFilePlayerSource::close() {
-    if (file_) {
-        std::fclose(file_);
-        file_ = nullptr;
-    }
-}
-
-bool SmpFilePlayerSource::is_open() const {
-    return file_ != nullptr;
-}
-
-void SmpFilePlayerSource::set_playback_speed(int32_t speed) {
-    playback_speed_ = speed;
-}
-
-int32_t SmpFilePlayerSource::read_samples(
-    double* out_samples,
-    int32_t max_samples,
-    int32_t* out_overflow
-) {
-    if (!file_ || !out_samples || max_samples <= 0) return DSP_ERR_INVALID_ARG;
-    if (out_overflow) *out_overflow = 0;
-
-    std::vector<int32_t> raw(static_cast<size_t>(max_samples));
-    size_t got = std::fread(raw.data(), sizeof(int32_t), raw.size(), file_);
-    if (got == 0) return 0;
-
-    for (size_t i = 0; i < got; ++i) {
-        int32_t v = raw[i];
-        if (bit_mode_ == 24) {
-            v = v >> 8;
-        }
-        out_samples[i] = static_cast<double>(v);
-    }
-
-    samples_read_ += got;
-
-    if (playback_speed_ > 0 && sample_rate_hz_ > 0.0) {
-        double block_us = (static_cast<double>(got) * 1e6) / (sample_rate_hz_ * static_cast<double>(playback_speed_));
-        if (block_us >= 200.0) {
-            std::this_thread::sleep_for(std::chrono::microseconds(static_cast<int64_t>(block_us)));
-        }
-    }
-
-    return static_cast<int32_t>(got);
-}
-
-int32_t SmpFilePlayerSource::set_gain(int32_t) { return DSP_OK; }
-int32_t SmpFilePlayerSource::set_corrector(bool) { return DSP_OK; }
 
 } // namespace dsp

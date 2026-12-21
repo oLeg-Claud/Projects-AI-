@@ -592,62 +592,49 @@ void test_geomash_zbt_amk() {
     std::printf("[PASS] test_geomash_zbt_amk (28/29/30/31, subframes, service, pauses, both codebooks/polarities)\n");
 }
 
-/* Test 7: Real legacy .smp binary recording playback via SmpFilePlayerSource + C ABI */
-void test_real_smp_file_player() {
-    const char* candidates[] = { DSP_TEST_FIXTURES "/legacy.smp" };
-    const char* smp_path = nullptr;
-    for (const char* p : candidates) {
-        if (FILE* f = std::fopen(p, "rb")) {
-            std::fclose(f);
-            smp_path = p;
-            break;
-        }
-    }
-    CHECK(smp_path != nullptr);
-
+/* Retired config value must not open a file or fall back to a hardware source. */
+void test_retired_source_is_rejected_and_manual_push_works() {
+    static_assert(DSP_SRC_FILE_PLAYER == 2);
+    static_assert(sizeof(DspConfig) == 624 && offsetof(DspConfig, playback_speed) == 312);
     DspConfig cfg{};
     dsp_config_default(&cfg);
-    cfg.source_type    = DSP_SRC_FILE_PLAYER;
-    cfg.uso_bit_mode   = 32;
-    cfg.playback_speed = 0;
-    std::snprintf(cfg.port_or_path, sizeof(cfg.port_or_path), "%s", smp_path);
+    DspConfig retired = cfg;
+    retired.source_type = 2;
+    retired.format_id = DSP_FMT_GEOMASH;
+    std::snprintf(retired.port_or_path, sizeof(retired.port_or_path), "COM9999");
+    CHECK(dsp_create(&retired, nullptr) == nullptr);
+    DspConfig unknown = cfg;
+    unknown.source_type = 123;
+    CHECK(dsp_create(&unknown, nullptr) == nullptr);
 
-    struct SmpStats {
-        int64_t total_samples = 0;
-        int     blocks = 0;
-        double  first_sample = 0.0;
-    } st;
-
-    DspCallbacks cbs{};
-    cbs.user_data = &st;
-    cbs.on_signal = [](const DspSignalBlock* blk, void* ud) {
-        auto* s = static_cast<SmpStats*>(ud);
-        if (s->blocks == 0 && blk->sample_count > 0 && blk->raw_samples) {
-            s->first_sample = blk->raw_samples[0];
-        }
-        s->total_samples += blk->sample_count;
-        s->blocks++;
+    struct Capture { int samples; int flags; int source; int format; } cap{};
+    DspCallbacks callbacks{};
+    callbacks.user_data = &cap;
+    callbacks.on_signal = [](const DspSignalBlock* signal, void* caller) {
+        auto* received = static_cast<Capture*>(caller);
+        const auto* history = dsp_history_block_v1();
+        CHECK(history != nullptr);
+        received->samples = signal->sample_count;
+        received->flags = signal->overflow_flag;
+        received->source = history->config.source_type;
+        received->format = history->config.format_id;
+        CHECK(signal->raw_samples && signal->raw_samples[0] == 42.5);
     };
-
-    DspEngine* eng = dsp_create(&cfg, &cbs);
-    CHECK(eng != nullptr);
-    CHECK(dsp_start(eng) == DSP_OK);
-
-    for (int i = 0; i < 60 && dsp_is_running(eng) != 0; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    for (int32_t source : {DSP_SRC_LEGACY_SERIAL, DSP_SRC_NEW_ADC32}) {
+        cfg.source_type = source;
+        DspEngine* eng = dsp_create(&cfg, &callbacks);
+        CHECK(eng != nullptr && dsp_is_running(eng) == 0);
+        CHECK(dsp_configure(eng, &retired) == DSP_ERR_INVALID_ARG);
+        CHECK(dsp_configure(eng, &unknown) == DSP_ERR_INVALID_ARG);
+        const double raw[] = {42.5, -15.5};
+        CHECK(dsp_push_samples(eng, raw, 2, 2) == DSP_OK);
+        CHECK(cap.samples == 2 && cap.flags == 2);
+        CHECK(cap.source == source && cap.format == cfg.format_id);
+        CHECK(dsp_is_running(eng) == 0);
+        dsp_destroy(eng);
     }
-    dsp_stop(eng);
-    CHECK(dsp_is_running(eng) == 0);
-    dsp_destroy(eng);
-
-    CHECK(st.blocks > 0);
-    CHECK(st.total_samples > 0);
-    /* Verify 2048-byte ASCII "----" header (0x2D2D2D2D = 757935405) was skipped */
-    CHECK(std::fabs(st.first_sample - 757935405.0) > 1.0);
-
-    g_tests_passed++;
-    std::printf("[PASS] test_real_smp_file_player (%lld samples streamed from legacy .smp, header skipped)\n",
-                static_cast<long long>(st.total_samples));
+    ++g_tests_passed;
+    std::puts("[PASS] test_retired_source_is_rejected_and_manual_push_works");
 }
 
 /* Test 8: USO-32 Dual-Mode Protocol V2 framing, CRC-16, batching & C ABI parity */
@@ -725,8 +712,8 @@ void test_uso_v2_protocol_and_abi() {
     std::printf("[PASS] test_uso_v2_protocol_and_abi (V2Options=56B, RuntimeInfo=96B, CRC16 batch OK)\n");
 }
 
-/* Test 9: Real downhole .smp SP lock (NO KIH*.dat!), DC bias immunity, and non-blocking format switch */
-void test_real_downhole_smp_sp_and_nonblocking_configure() {
+/* Real recorded ADC signal, user-controlled configuration without hardware, and DC bias immunity. */
+void test_recorded_adc_sp_and_offline_configure() {
     /* 9a. DC-offset immunity: add +5e7 DC bias to 1e5-amplitude signal -> still locks SP >= 90% */
     {
         DspConfig cfg{};
@@ -760,19 +747,22 @@ void test_real_downhole_smp_sp_and_nonblocking_configure() {
         dsp_destroy(eng);
     }
 
-    /* 9b. Real downhole recording 24-08-23 10-35-20.smp @ 16 Hz WITHOUT any KIH*.dat file */
+    /* Captured 400 Hz USO32 input, format 13 @ 16 Hz, no serial or KIH required. */
     {
         DspConfig cfg{};
         dsp_config_default(&cfg);
-        cfg.source_type     = DSP_SRC_FILE_PLAYER;
-        cfg.uso_bit_mode    = 32;
-        cfg.sample_rate_hz  = 250.0;
+        cfg.source_type     = DSP_SRC_LEGACY_SERIAL;
+        cfg.sample_rate_hz  = 400.0;
         cfg.carrier_freq_hz = 16.0;
-        cfg.format_id       = DSP_FMT_STD_GK;
+        cfg.format_id       = DSP_FMT_STD_RETR;
         cfg.ncod            = 0;
         cfg.dcp_threshold   = 55;
-        cfg.playback_speed  = 0; /* MAX speed */
-        std::snprintf(cfg.port_or_path, sizeof(cfg.port_or_path), DSP_TEST_FIXTURES "/downhole_16hz.smp");
+        std::ifstream input(DSP_TEST_FIXTURES "/format13_16hz.i32", std::ios::binary);
+        CHECK(input.good());
+        std::vector<double> samples;
+        int32_t sample = 0;
+        while (input.read(reinterpret_cast<char*>(&sample), sizeof(sample))) samples.push_back(sample);
+        CHECK(samples.size() == 56100);
 
         struct RealCap {
             int frames = 0;
@@ -789,14 +779,13 @@ void test_real_downhole_smp_sp_and_nonblocking_configure() {
 
         DspEngine* eng = dsp_create(&cfg, &cbs);
         CHECK(eng != nullptr);
-        CHECK(dsp_start(eng) == DSP_OK);
-
-        for (int wait = 0; wait < 200 && dsp_is_running(eng); ++wait) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        for (size_t i = 0; i < samples.size(); i += 100) {
+            CHECK(dsp_push_samples(eng, samples.data() + i,
+                static_cast<int32_t>(std::min<size_t>(100, samples.size() - i)), 0) == DSP_OK);
         }
-        dsp_stop(eng);
-        CHECK(rcap.frames >= 1);
-        CHECK(rcap.best_sync >= 80);
+        CHECK(dsp_is_running(eng) == 0);
+        CHECK(rcap.frames == 3);
+        CHECK(rcap.best_sync >= 90);
 
         int32_t trace[1024]{};
         int32_t live_pct = 0, locked_pct = 0, lock_count = 0;
@@ -810,27 +799,22 @@ void test_real_downhole_smp_sp_and_nonblocking_configure() {
         }
         CHECK(trace_peak >= 80);
 
-        /* 9c. Non-blocking live format switch during real-time 1x playback (must return in < 25 ms) */
-        cfg.playback_speed = 1;
-        CHECK(dsp_configure(eng, &cfg) == DSP_OK);
-        CHECK(dsp_start(eng) == DSP_OK);
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-
-        const int32_t fmts[] = { DSP_FMT_NDM_GK_RETR, DSP_FMT_GK_RETR, DSP_FMT_STD, DSP_FMT_GEOMASH, DSP_FMT_STD_GK };
-        double worst_ms = 0.0;
-        for (int32_t fmt : fmts) {
+        /* Reconfigure the manual DSP and replay the capture without a foreground receiver. */
+        for (int32_t fmt : {DSP_FMT_NDM_GK_RETR, DSP_FMT_GK_RETR, DSP_FMT_STD, DSP_FMT_GEOMASH, DSP_FMT_STD_RETR}) {
             cfg.format_id = fmt;
-            auto t0 = std::chrono::steady_clock::now();
-            CHECK(dsp_configure(eng, &cfg) == DSP_OK);
-            double dt_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            if (dt_ms > worst_ms) worst_ms = dt_ms;
+            CHECK(dsp_configure(eng, &cfg) == DSP_OK && dsp_is_running(eng) == 0);
         }
-        CHECK(worst_ms < 25.0);
+        rcap.frames = 0;
+        for (size_t i = 0; i < samples.size(); i += 100) {
+            CHECK(dsp_push_samples(eng, samples.data() + i,
+                static_cast<int32_t>(std::min<size_t>(100, samples.size() - i)), 0) == DSP_OK);
+        }
+        CHECK(rcap.frames == 3);
         dsp_destroy(eng);
 
         g_tests_passed++;
-        std::printf("[PASS] test_real_downhole_smp_sp_and_nonblocking_configure (real SP=%d%%, frames=%d, max_cfg=%.2fms)\n",
-                    rcap.best_sync, rcap.frames, worst_ms);
+        std::printf("[PASS] test_recorded_adc_sp_and_offline_configure (real SP=%d%%, %d frames after reconfigure)\n",
+                    rcap.best_sync, rcap.frames);
     }
 }
 
@@ -2351,9 +2335,9 @@ int main() {
     test_real_legacy_kih_fir_file();
     test_pik5_dynamic_step_h_tracking();
     test_geomash_zbt_amk();
-    test_real_smp_file_player();
+    test_retired_source_is_rejected_and_manual_push_works();
     test_uso_v2_protocol_and_abi();
-    test_real_downhole_smp_sp_and_nonblocking_configure();
+    test_recorded_adc_sp_and_offline_configure();
     test_manual_gain_only();
     test_pc_frontend_filter_all_rates_and_carriers();
     test_pc_frontend_end_to_end_50hz_mains_and_dc_rejection();

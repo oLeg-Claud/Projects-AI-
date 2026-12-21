@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using ProvodkaNG.Core.Protocols.Geomash;
 using ProvodkaNG.Core.Models;
 using ProvodkaNG.Core.Native;
+using ProvodkaNG.Desktop.ViewModels;
 using Xunit;
 
 namespace ProvodkaNG.Tests;
@@ -105,6 +106,25 @@ public sealed class GeomashPacketTests
         var padding = assembler.PushBlock(bytes)!;
         Assert.True(padding.CrcValid);
         Assert.False(padding.PaddingValid);
+    }
+
+    [Fact]
+    public void FidPlot_DisplaysLivePacketValuesAndPreservesQuality()
+    {
+        var assembler = new GeomashPacketAssembler();
+        var block = Convert.FromHexString("603c1eb1fa500000");
+        var plot = new FidPlot(6, 2) { Window = 1 };
+
+        plot.Add(assembler.PushBlock(block)!);
+        var sample = Assert.Single(plot.Samples);
+        Assert.Equal(1, sample.Number);
+        Assert.Equal(new[] { 15, 30, 22 }, sample.Values);
+        Assert.True(sample.Valid);
+
+        plot.Add(assembler.PushBlock(block, sourceError: true)!);
+        sample = Assert.Single(plot.Samples);
+        Assert.Equal(2, sample.Number);
+        Assert.False(sample.Valid);
     }
 
     [Theory]

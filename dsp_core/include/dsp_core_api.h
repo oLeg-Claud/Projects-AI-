@@ -43,7 +43,7 @@ extern "C" {
 typedef enum DspSourceType {
     DSP_SRC_LEGACY_SERIAL = 0,  /* Legacy USO: 57600 8N1, 5-byte (24-bit) / 6-byte (32-bit uco32) */
     DSP_SRC_NEW_ADC32     = 1,  /* New 32-bit ADC USO: 8 samples/half-period (256 samples/vector) */
-    DSP_SRC_FILE_PLAYER   = 2   /* Binary .smp (sun32) emulator with variable playback speed */
+    DSP_SRC_FILE_PLAYER   = 2   /* Reserved retired value: .smp is not a supported source */
 } DspSourceType;
 
 typedef enum DspFrameFormat {
@@ -79,7 +79,7 @@ typedef enum DspStatusCode {
  * ============================================================================ */
 typedef struct DspConfig {
     int32_t source_type;       /* DspSourceType */
-    char    port_or_path[260]; /* COM port ("COM3", "/dev/ttyUSB0") or .smp path */
+    char    port_or_path[260]; /* Serial port ("COM3", "/dev/ttyUSB0") */
     int32_t uso_bit_mode;      /* 24 or 32 (uco32) */
     int32_t gain_index;        /* Manual 0..5 -> 0x20..0x25 (24-bit) / 0x90..0x95 (32-bit) */
     double  carrier_freq_hz;   /* 16, 10, 7, 5, 3.6, 2.5, 1.8 */
@@ -90,7 +90,7 @@ typedef struct DspConfig {
     int32_t search_window_ig;  /* Sliding window ±iG samples (default 13) */
     int32_t dcp_threshold;     /* Reliability threshold % (0..100, default 55) */
     int32_t enable_step_track; /* 1 = enable PIK5/ID dynamic H drift tracking */
-    int32_t playback_speed;    /* File player speed multiplier: 1, 2, 4, 8 (0 = max speed no sleep) */
+    int32_t playback_speed;    /* Reserved for ABI compatibility; ignored */
     char    fir_file_path[260];/* Optional path to KIH*.dat file (empty = passthrough / built-in) */
 
     /* Reference geophysical parameters for surface inclinometry */
@@ -265,13 +265,13 @@ typedef struct DspEngine DspEngine;
 /** Populate a DspConfig structure with safe default values. */
 DSPCORE_API void DSPCORE_CALL dsp_config_default(DspConfig* cfg);
 
-/** Create a new DSP engine instance. Returns NULL on allocation failure. */
+/** Create a DSP engine. Returns NULL on allocation failure or an unsupported source_type. */
 DSPCORE_API DspEngine* DSPCORE_CALL dsp_create(const DspConfig* cfg, const DspCallbacks* callbacks);
 
 /** Destroy a DSP engine instance (stops worker thread if active). */
 DSPCORE_API void DSPCORE_CALL dsp_destroy(DspEngine* engine);
 
-/** Update runtime parameters (gain, corrector, threshold, format, passport refs). */
+/** Update runtime parameters. An unsupported source_type returns DSP_ERR_INVALID_ARG without applying changes. */
 DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfig* cfg);
 
 /** Load FIR filter coefficients from a legacy KIH*.dat text file. Returns tap count or < 0 on error. */
@@ -416,7 +416,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_uso_refresh_diag(DspEngine* engine);
 
 /**
  * Control built-in PC-side front-end filter (DC-blocking HPF + linear-phase FIR carrier LPF):
- *   mode =  0 : Auto (enabled automatically for V2 streams when MCU LPF/HPF are bypassed; off for Legacy/.smp)
+ *   mode =  0 : Auto (enabled automatically for V2 streams when MCU LPF/HPF are bypassed; off for Legacy and manual sample injection)
  *   mode =  1 : Force ON (e.g. offline replay of raw 250/400/500 Hz recordings via dsp_push_samples)
  *   mode = -1 : Force OFF (bypass built-in PC filter)
  * Note: An explicitly loaded KIH*.dat file via dsp_load_fir_file() always overrides the built-in LPF.

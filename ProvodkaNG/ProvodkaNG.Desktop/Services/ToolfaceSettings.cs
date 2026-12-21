@@ -160,8 +160,7 @@ public static class ToolfaceSettingsHelper
     public static double EstimateNominalOtkIntervalSec(
         DspFrameFormat format,
         double carrierFreqHz,
-        double? knownFramePeriodSec = null,
-        int playbackSpeedMultiplier = 1)
+        double? knownFramePeriodSec = null)
     {
         double frameSec;
         if (knownFramePeriodSec.HasValue && double.IsFinite(knownFramePeriodSec.Value) && knownFramePeriodSec.Value > 0.5)
@@ -188,8 +187,7 @@ public static class ToolfaceSettingsHelper
         }
 
         double otkSlotsPerFrame = format == DspFrameFormat.NdmGkRetr ? 7.0 : 4.0;
-        double speedMult = playbackSpeedMultiplier > 0 ? playbackSpeedMultiplier : 1.0;
-        double nominal = (frameSec / otkSlotsPerFrame) / speedMult;
+        double nominal = frameSec / otkSlotsPerFrame;
         return Math.Clamp(nominal, 0.25, 120.0);
     }
 }

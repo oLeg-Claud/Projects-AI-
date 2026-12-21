@@ -21,8 +21,8 @@ public static class DspConstants
 public enum DspSourceType : int
 {
     LegacySerial = 0, // Legacy USO: 57600 8N1, 5-byte (24-bit) / 6-byte (32-bit uco32)
-    NewAdc32 = 1,     // New 32-bit ADC USO: 8 samples/half-period (256 samples/vector)
-    FilePlayer = 2    // Binary .smp (sun32) emulator with variable playback speed
+    NewAdc32 = 1      // New 32-bit ADC USO: 8 samples/half-period (256 samples/vector)
+    // Source value 2 is reserved; do not reuse it.
 }
 
 public enum DspFrameFormat : int
@@ -76,7 +76,7 @@ public unsafe struct DspConfigNative
     public int SearchWindowIg;
     public int DcpThreshold;
     public int EnableStepTrack;
-    public int PlaybackSpeed;
+    public int ReservedPlaybackSpeed; // Reserved C ABI slot; leave at zero.
     public fixed byte FirFilePath[DspConstants.PathBufferSize];
 
     // Reference geophysical parameters for surface inclinometry

@@ -16,7 +16,6 @@ using ProvodkaNG.Desktop.Services;
 namespace ProvodkaNG.Desktop.ViewModels;
 
 public sealed record FormatOption(DspFrameFormat Format, string DisplayName);
-public sealed record SpeedOption(int Multiplier, string DisplayName);
 public sealed record RateModeOption(bool Adaptive, int DrCode, int Decimation, string DisplayName);
 public sealed record AdcFilterOption(int FilterCode, string DisplayName);
 public sealed record McuLpfOption(int ModeCode, string DisplayName);
@@ -55,7 +54,6 @@ public sealed record EventLogEntry(string Timestamp, string Category, string Mes
 /// - Exclusively targets legacy USO32 (uco32: 57600 8N1, 6-byte packets, gain 0x90..0x95, freq 0..5, corr 0x71/0x72).
 /// - Fully automatic lifecycle (NO manual Start button): auto-discovers USO32 on all COM/ttyUSB ports,
 ///   auto-starts acquisition, and automatically re-initializes on cable disconnect or stream stall.
-/// - Supports opening a legacy .smp recording as a temporary player override; closing returns to live USO32.
 /// - Drives Oscilloscope, FFT Spectrum, RM(1,4) Correlation, and Zero-Latency Toolface windows inside Avalonia Dock Manager.
 /// </summary>
 public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
@@ -101,8 +99,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private volatile bool _forceReinitRequested;
     private volatile bool _isUsoNotFoundIdle;
     private string? _lastUsoNotFoundDetails;
-    private volatile string? _pendingSmpPath;
-    private volatile bool _isSmpMode;
 
     private IDspEngineClient? _engine;
     private Task? _supervisorTask;
@@ -114,7 +110,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public event EventHandler<DockVisualTheme>? DockThemeChanged;
     public event EventHandler? FloatingWindowsPresentationRequested;
 
-    public Func<Task<string?>>? PickSmpFileAsync { get; set; }
     public Func<WindowPlacementDto?>? CaptureWindowPlacement { get; set; }
     public Action? RequestExit { get; set; }
     public WindowPlacementDto? SavedWindowPlacement { get; private set; }
@@ -130,15 +125,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         new(DspFrameFormat.GeomashRetr, "№31 — Геомаш 128 бит + Ретр. (35 слотов)"),
         new(DspFrameFormat.Geomash256, "№28 — Геомаш 256 бит (59 слотов)"),
         new(DspFrameFormat.Geomash256Retr, "№29 — Геомаш 256 бит + Ретр. (63 слота)")
-    ];
-
-    public IReadOnlyList<SpeedOption> SpeedOptions { get; } =
-    [
-        new(1, "x1 (Реал. время)"),
-        new(2, "x2"),
-        new(4, "x4"),
-        new(8, "x8"),
-        new(0, "MAX")
     ];
 
     public IReadOnlyList<double> CarrierFrequencies { get; } = [16.0, 10.0, 7.0, 5.0, 3.6, 2.5, 1.8];
@@ -308,56 +294,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    public bool IsPlaybackSpeed1Selected
-    {
-        get => SelectedSpeed?.Multiplier == 1;
-        set { if (value) SelectPlaybackSpeedMultiplier(1); }
-    }
-
-    public bool IsPlaybackSpeed2Selected
-    {
-        get => SelectedSpeed?.Multiplier == 2;
-        set { if (value) SelectPlaybackSpeedMultiplier(2); }
-    }
-
-    public bool IsPlaybackSpeed4Selected
-    {
-        get => SelectedSpeed?.Multiplier == 4;
-        set { if (value) SelectPlaybackSpeedMultiplier(4); }
-    }
-
-    public bool IsPlaybackSpeed8Selected
-    {
-        get => SelectedSpeed?.Multiplier == 8;
-        set { if (value) SelectPlaybackSpeedMultiplier(8); }
-    }
-
-    public bool IsPlaybackSpeedMaxSelected
-    {
-        get => SelectedSpeed?.Multiplier == 0;
-        set { if (value) SelectPlaybackSpeedMultiplier(0); }
-    }
-
-    private void SelectPlaybackSpeedMultiplier(int multiplier)
-    {
-        SpeedOption? match = SpeedOptions.FirstOrDefault(o => o.Multiplier == multiplier);
-        if (match is not null && !ReferenceEquals(SelectedSpeed, match))
-        {
-            SelectedSpeed = match;
-        }
-    }
-
-    private void NotifyPlaybackSpeedSelectionFlags()
-    {
-        OnPropertyChanged(nameof(IsPlaybackSpeed1Selected));
-        OnPropertyChanged(nameof(IsPlaybackSpeed2Selected));
-        OnPropertyChanged(nameof(IsPlaybackSpeed4Selected));
-        OnPropertyChanged(nameof(IsPlaybackSpeed8Selected));
-        OnPropertyChanged(nameof(IsPlaybackSpeedMaxSelected));
-    }
     [ObservableProperty] private bool _isConnected;
-    [ObservableProperty] private bool _isSmpPlayerActive;
-    [ObservableProperty] private string _activeSmpFileName = string.Empty;
     [ObservableProperty] private string _detectedUsoLabel = "Поиск УСО32...";
     [ObservableProperty] private string _detectedPort = string.Empty;
     [ObservableProperty] private int _detectedUsoId;
@@ -371,7 +308,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     // --- USO32 & DSP Configuration (Dual-Mode V2 + Legacy uco32 fallback) ---
     [ObservableProperty] private FormatOption _selectedFormat;
-    [ObservableProperty] private SpeedOption _selectedSpeed;
     [ObservableProperty] private RateModeOption _selectedRateMode;
     [ObservableProperty] private AdcFilterOption _selectedAdcFilter;
     [ObservableProperty] private McuLpfOption _selectedMcuLpfMode;
@@ -455,7 +391,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private double? _lastToolfaceReceivedClockSec;
     private double? _lastToolfaceAgingClockSec;
     private double _measuredToolfaceCadenceSec;
-    private int _lastSpeedMultiplierForCadence = 1;
     private int _hasToolfaceClockWork;
 
     private sealed class ToolfaceTrailEntry
@@ -864,7 +799,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ];
 
         _selectedFormat = FormatOptions[0];
-        _selectedSpeed = SpeedOptions[0];
         _selectedRateMode = RateModeOptions[0];
         _selectedAdcFilter = AdcFilterOptions[0];
         _selectedMcuLpfMode = McuLpfOptions[0]; // Adaptive 4th-order Butterworth on MCU
@@ -872,6 +806,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _selectedGainOption = GainOptions.First(o => o.GainIndex == _gainIndex);
 
         _dockFactory = new ProvodkaDockFactory(this);
+        _dockFactory.BeforePanelOrWindowClose += () =>
+        {
+            if (!_isLoadingState && !_suppressSaveDuringShutdown)
+                RememberNamedPlan();
+        };
         _dockFactory.PanelsStateChanged += (_, _) => OnDockPanelsStateChanged();
 
         WorkspaceStateDto? saved = _stateFilePath is not null ? WorkspaceStateStore.Load(_stateFilePath) : null;
@@ -904,7 +843,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 initialFloatingDto = storedPreset.FloatingWindows;
             }
 
-            IRootDock? restored = _dockFactory.RestoreLayout(initialLayoutDto, initialFloatingDto);
+            IRootDock? restored = _dockFactory.RestoreLayout(initialLayoutDto, initialFloatingDto, preset: ActiveLayoutPreset);
             if (restored is not null)
             {
                 _dockFactory.InitLayout(restored);
@@ -915,6 +854,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 IRootDock defaultLayout = _dockFactory.CreateLayout(ActiveLayoutPreset);
                 _dockFactory.InitLayout(defaultLayout);
                 Layout = defaultLayout;
+                RememberNamedPlan(isKnownFull: true);
             }
         }
         finally
@@ -1013,30 +953,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         // Fast live reconfigure directly on the open USO32 handle (~25 ms V2 / ~130 ms Legacy, zero COM rescan!)
         ApplyLiveConfigIfRunning();
         SaveSettingsIfReady();
-        if (IsConnected && !_isSmpMode)
+        if (IsConnected)
         {
             StatusBanner = $"Переключение несущей на {value:0.#} Гц...";
-        }
-    }
-
-    partial void OnSelectedSpeedChanged(SpeedOption value)
-    {
-        if (value is null) return;
-        int nextMult = value.Multiplier > 0 ? value.Multiplier : 1;
-        if (_measuredToolfaceCadenceSec > 0.0 && _lastSpeedMultiplierForCadence > 0 && nextMult != _lastSpeedMultiplierForCadence)
-        {
-            _measuredToolfaceCadenceSec = Math.Clamp(
-                _measuredToolfaceCadenceSec * _lastSpeedMultiplierForCadence / nextMult,
-                0.1,
-                300.0);
-        }
-        _lastSpeedMultiplierForCadence = nextMult;
-        NotifyPlaybackSpeedSelectionFlags();
-        SaveSettingsIfReady();
-        if (_isSmpMode && !string.IsNullOrEmpty(_pendingSmpPath))
-        {
-            _forceReinitRequested = true;
-            WakeSupervisor();
         }
     }
 
@@ -1577,26 +1496,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         AutoRecover = true
     };
 
-    public DspSettings BuildSettings(DspSourceType sourceType, string portOrPath)
+    public DspSettings BuildLiveSettings(string portName)
     {
-        double fs = (sourceType == DspSourceType.FilePlayer)
-            ? 250.0
-            : (ActiveSampleRateHz > 1.0 ? ActiveSampleRateHz : 250.0);
         return new DspSettings
         {
-            SourceType = sourceType,
-            PortOrPath = portOrPath.Trim(),
+            SourceType = DspSourceType.LegacySerial,
+            PortOrPath = portName.Trim(),
             UsoBitMode = 32, // Exclusively uco32: 6-byte packets, gain 0x90..0x95
             GainIndex = GainIndex,
             CarrierFreqHz = CarrierFreqHz,
-            SampleRateHz = fs,
+            SampleRateHz = ActiveSampleRateHz > 1.0 ? ActiveSampleRateHz : 250.0,
             CorrectorEnabled = CorrectorEnabled,
             FormatId = SelectedFormat?.Format ?? DspFrameFormat.StdGk,
             Ncod = Ncod,
             SearchWindowIg = 13,
             DcpThreshold = DcpThreshold,
             EnableStepTrack = EnableStepTrack,
-            PlaybackSpeed = SelectedSpeed?.Multiplier ?? 1,
             FirFilePath = string.Empty,
             RefHopNt = WellboreRefHopNt,
             RefDipDeg = WellboreRefDipDeg,
@@ -1648,9 +1563,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         IReadOnlyList<DockFloatingWindowDto>? floatingSnapshot = null)
     {
         IRootDock? restored = snapshot is not null
-            ? _dockFactory.RestoreLayout(snapshot, floatingSnapshot)
+            ? _dockFactory.RestoreLayout(snapshot, floatingSnapshot, preset: ActiveLayoutPreset)
             : null;
-        IRootDock layout = restored ?? _dockFactory.CreateLayout();
+        IRootDock layout = restored ?? _dockFactory.CreateLayout(ActiveLayoutPreset);
         _dockFactory.InitLayout(layout);
         Layout = layout;
     }
@@ -1777,37 +1692,75 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         EventLogEntries.Clear();
     }
 
+    // Keep the last COMPLETE named plan. Autosaves and session shutdown still record every
+    // hidden panel, but a temporary close must not erase a saved tab, split, or floating host.
+    // While a member is closed the prior complete plan is authoritative, not the collapsed tree.
+    private void RememberNamedPlan(DockNodeDto? tree = null, List<DockFloatingWindowDto>? floats = null,
+        bool isKnownFull = false)
+    {
+        if (Layout is null) return;
+        if (tree is null)
+        {
+            tree = _dockFactory.CaptureLayout(Layout);
+            floats = _dockFactory.CaptureFloatingWindows(Layout);
+        }
+        if (tree is null) return;
+        var key = WorkspaceLayoutPresetHelper.ToStoredString(ActiveLayoutPreset);
+        _savedPresetLayouts.TryGetValue(key, out var previous);
+        if (!isKnownFull && previous?.DockLayout is { } prior)
+        {
+            // CaptureLayout records all registered-but-unattached IDs, including panels
+            // intentionally absent from this preset (notably the factory GeoMash template).
+            var previouslyAbsent = (prior.ClosedPanelIds ?? []).ToHashSet(StringComparer.Ordinal);
+            if (tree.ClosedPanelIds?.Any(id => !previouslyAbsent.Contains(id)) == true)
+                return;
+        }
+        _savedPresetLayouts[key] = new DockLayoutPresetDto
+        {
+            DockLayout = tree, FloatingWindows = floats, HasFullPlan = isKnownFull || previous?.HasFullPlan == true
+        };
+    }
+
     public void SetLayoutPreset(WorkspaceLayoutPreset preset)
     {
-        if (ActiveLayoutPreset == preset && Layout is not null)
-            return;
-
-        if (Layout is not null)
+        if (_isLoadingState) return;
+        _isLoadingState = true; // Ignore close/init callbacks from BOTH transient trees.
+        try
         {
-            string prevKey = WorkspaceLayoutPresetHelper.ToStoredString(ActiveLayoutPreset);
-            _savedPresetLayouts[prevKey] = new DockLayoutPresetDto
-            {
-                DockLayout = _dockFactory.CaptureLayout(Layout),
-                FloatingWindows = _dockFactory.CaptureFloatingWindows(Layout)
-            };
+            RememberNamedPlan();
             _dockFactory.CloseAllFloatingWindows(Layout);
+            ActiveLayoutPreset = preset;
+            NotifyLayoutPresetSelectionFlags();
+
+            string key = WorkspaceLayoutPresetHelper.ToStoredString(preset);
+            _savedPresetLayouts.TryGetValue(key, out DockLayoutPresetDto? plan);
+            IRootDock? next = _dockFactory.RestoreLayout(plan?.DockLayout, plan?.FloatingWindows,
+                attachUnlistedPanels: false, preset: preset);
+            bool migrateLegacy = next is not null && plan?.HasFullPlan == false;
+            next ??= _dockFactory.CreateLayout(preset);
+            _dockFactory.InitLayout(next);
+            Layout = next;
+
+            if (migrateLegacy && plan!.DockLayout!.ClosedPanelIds is { Count: > 0 } legacyClosed)
+            {
+                // Old sessions used the incomplete session tree as their named plan.
+                // Reopen only members of this preset (or panels with an explicit saved anchor).
+                // A window position erased by an old version cannot be recovered.
+                var defaultsFactory = new ProvodkaDockFactory(this);
+                var defaults = defaultsFactory.CreateLayout(preset);
+                var excluded = (defaultsFactory.CaptureLayout(defaults)?.ClosedPanelIds ?? [])
+                    .ToHashSet(StringComparer.Ordinal);
+                foreach (string id in legacyClosed)
+                    if (!excluded.Contains(id) || plan.DockLayout.LastDockedAnchors?.ContainsKey(id) == true
+                        || plan.DockLayout.ClosedPinnedEdges?.ContainsKey(id) == true)
+                        _dockFactory.SetPanelOpen(id, true);
+            }
+            RememberNamedPlan(isKnownFull: true);
         }
-
-        ActiveLayoutPreset = preset;
-        NotifyLayoutPresetSelectionFlags();
-
-        string targetKey = WorkspaceLayoutPresetHelper.ToStoredString(preset);
-        IRootDock? nextLayout = null;
-        if (_savedPresetLayouts.TryGetValue(targetKey, out DockLayoutPresetDto? storedPreset) &&
-            storedPreset?.DockLayout is not null)
+        finally
         {
-            nextLayout = _dockFactory.RestoreLayout(storedPreset.DockLayout, storedPreset.FloatingWindows);
+            _isLoadingState = false;
         }
-
-        nextLayout ??= _dockFactory.CreateLayout(preset);
-        _dockFactory.InitLayout(nextLayout);
-        Layout = nextLayout;
-
         NotifyPanelOpenFlags();
         FloatingWindowsPresentationRequested?.Invoke(this, EventArgs.Empty);
         AppendEventLog("РАСКЛАДКА", $"Активирован пресет «{ActiveLayoutPresetDisplayName}».");
@@ -1824,11 +1777,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void ResetCurrentPreset()
     {
         string activeKey = WorkspaceLayoutPresetHelper.ToStoredString(ActiveLayoutPreset);
-        _savedPresetLayouts.Remove(activeKey);
-        _dockFactory.CloseAllFloatingWindows(Layout);
-        IRootDock layout = _dockFactory.CreateLayout(ActiveLayoutPreset);
-        _dockFactory.InitLayout(layout);
-        Layout = layout;
+        _isLoadingState = true;
+        try
+        {
+            _savedPresetLayouts.Remove(activeKey);
+            _dockFactory.CloseAllFloatingWindows(Layout);
+            IRootDock layout = _dockFactory.CreateLayout(ActiveLayoutPreset);
+            _dockFactory.InitLayout(layout);
+            Layout = layout;
+            RememberNamedPlan(isKnownFull: true);
+        }
+        finally
+        {
+            _isLoadingState = false;
+        }
         NotifyPanelOpenFlags();
         AppendEventLog("РАСКЛАДКА", $"Пресет «{ActiveLayoutPresetDisplayName}» сброшен к значениям по умолчанию.");
         SaveSettingsIfReady();
@@ -1862,14 +1824,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         DockNodeDto? currentLayoutDto = _dockFactory.CaptureLayout(Layout);
         List<DockFloatingWindowDto>? currentFloatingDto = _dockFactory.CaptureFloatingWindows(Layout);
         string activePresetKey = WorkspaceLayoutPresetHelper.ToStoredString(ActiveLayoutPreset);
-        if (currentLayoutDto is not null || currentFloatingDto is not null)
-        {
-            _savedPresetLayouts[activePresetKey] = new DockLayoutPresetDto
-            {
-                DockLayout = currentLayoutDto,
-                FloatingWindows = currentFloatingDto
-            };
-        }
+        if (currentLayoutDto is not null)
+            RememberNamedPlan(currentLayoutDto, currentFloatingDto);
 
         var dto = new WorkspaceStateDto
         {
@@ -1888,7 +1844,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 DcpThreshold = DcpThreshold,
                 CorrectorEnabled = CorrectorEnabled,
                 EnableStepTrack = EnableStepTrack,
-                PlaybackSpeedMultiplier = SelectedSpeed?.Multiplier ?? 1,
                 RateModeIndex = rateIdx,
                 AdcFilterCode = SelectedAdcFilter?.FilterCode ?? 3,
                 McuLpfModeCode = SelectedMcuLpfMode?.ModeCode ?? 0,
@@ -1971,10 +1926,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         DcpThreshold = Math.Clamp(s.DcpThreshold, 20, 95);
         CorrectorEnabled = s.CorrectorEnabled;
         EnableStepTrack = true;
-
-        SpeedOption? spd = SpeedOptions.FirstOrDefault(o => o.Multiplier == s.PlaybackSpeedMultiplier);
-        if (spd is not null)
-            SelectedSpeed = spd;
 
         // Migrate old manual-rate / Legacy10 settings to the adaptive V2 path.
         SelectedRateMode = RateModeOptions[0];
@@ -2188,10 +2139,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ForceReinitUso()
     {
-        _isSmpMode = false;
-        _pendingSmpPath = null;
-        IsSmpPlayerActive = false;
-        ActiveSmpFileName = string.Empty;
         _isUsoNotFoundIdle = false;
         _lastUsoNotFoundDetails = null;
         _forceReinitRequested = true;
@@ -2247,33 +2194,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             : $"Ошибка сброса АЦП ({rc}) — переинициализация...";
         _forceReinitRequested = true;
         WakeSupervisor();
-    }
-
-    [RelayCommand]
-    private async Task OpenSmpFileAsync()
-    {
-        if (PickSmpFileAsync is null)
-            return;
-
-        string? path = await PickSmpFileAsync();
-        if (!string.IsNullOrWhiteSpace(path))
-        {
-            PlaySmpFile(path);
-        }
-    }
-
-    [RelayCommand]
-    private void CloseSmpAndReturnToUso()
-    {
-        _isSmpMode = false;
-        _pendingSmpPath = null;
-        IsSmpPlayerActive = false;
-        ActiveSmpFileName = string.Empty;
-        _isUsoNotFoundIdle = false;
-        _lastUsoNotFoundDetails = null;
-        _forceReinitRequested = true;
-        WakeSupervisor();
-        StatusBanner = "Плеер .smp закрыт — возврат к автопоиску УСО32...";
     }
 
     [RelayCommand]
@@ -2369,17 +2289,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     [RelayCommand]
     private void ExitApplication() => RequestExit?.Invoke();
-
-    public void PlaySmpFile(string path)
-    {
-        _pendingSmpPath = path;
-        _isSmpMode = true;
-        IsSmpPlayerActive = true;
-        ActiveSmpFileName = Path.GetFileName(path);
-        _forceReinitRequested = true;
-        WakeSupervisor();
-        StatusBanner = $"Запуск записи .smp: {ActiveSmpFileName}";
-    }
 
     /// <summary>
     /// Manually pumps one synchronous signal/plot flush (used both by 30 FPS UI timer and headless unit tests).
@@ -2610,9 +2519,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Autonomous USO32 &amp; SMP supervisor loop:
-    /// 1. In USO32 mode: scans all COM/ttyUSB ports -> opens uco32 -> monitors live packet heartbeat -> auto-reinits on fault.
-    /// 2. In SMP mode: opens .smp file -> streams samples -> loops or waits until closed -> resumes USO32 automatically.
+    /// Scans COM/ttyUSB ports, opens the detected USO32, and restarts the live stream on a fault.
     /// </summary>
     private async Task RunAutoSupervisorAsync(CancellationToken ct)
     {
@@ -2620,14 +2527,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             try
             {
-                if (_isSmpMode && !string.IsNullOrWhiteSpace(_pendingSmpPath))
-                {
-                    await RunSmpSessionAsync(_pendingSmpPath!, ct);
-                }
-                else
-                {
-                    await RunUso32SessionAsync(ct);
-                }
+                await RunUso32SessionAsync(ct);
             }
             catch (OperationCanceledException)
             {
@@ -2712,7 +2612,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _isUsoNotFoundIdle = false;
         _lastUsoNotFoundDetails = null;
 
-        DspSettings cfg = BuildSettings(DspSourceType.LegacySerial, probe.PortName);
+        DspSettings cfg = BuildLiveSettings(probe.PortName);
         if (!TryStartEngine(cfg, out DspStatusCode startRc))
         {
             _dispatchToUi(() =>
@@ -2752,10 +2652,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         // Watchdog loop: monitor hardware stream health, reflect live Fs/StepH changes & poll V2 diagnostics
         int diagTick = 0;
-        while (!ct.IsCancellationRequested && !_forceReinitRequested && !_isSmpMode)
+        while (!ct.IsCancellationRequested && !_forceReinitRequested)
         {
             await WaitWakeupOrDelayAsync(300, ct);
-            if (ct.IsCancellationRequested || _forceReinitRequested || _isSmpMode)
+            if (ct.IsCancellationRequested || _forceReinitRequested)
                 break;
 
             bool engineAlive = _engine is not null && _engine.IsRunning;
@@ -2805,64 +2705,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                         StepH = curH;
                     });
                 }
-            }
-        }
-    }
-
-    private async Task RunSmpSessionAsync(string smpPath, CancellationToken ct)
-    {
-        _forceReinitRequested = false;
-        _isUsoNotFoundIdle = false;
-        _lastUsoNotFoundDetails = null;
-        DisposeEngine();
-        ResetSignalBuffers();
-
-        DspSettings cfg = BuildSettings(DspSourceType.FilePlayer, smpPath);
-        if (!TryStartEngine(cfg, out DspStatusCode startRc))
-        {
-            _dispatchToUi(() =>
-            {
-                IsConnected = false;
-                ModeBadge = "ОШИБКА .SMP";
-                StatusBanner = $"Не удалось открыть .smp ({startRc}): {Path.GetFileName(smpPath)}";
-            });
-            await DelayWithWakeupAsync(1500, ct);
-            return;
-        }
-
-        _dispatchToUi(() =>
-        {
-            IsConnected = true;
-            IsUsoV2Active = false;
-            ActiveSampleRateHz = 250.0;
-            ActiveProtocolLabel = "Файл .smp • 250 Гц";
-            ModeBadge = "ПЛЕЕР .SMP";
-            DetectedUsoLabel = $"Файл: {Path.GetFileName(smpPath)}";
-            StepH = _engine?.CurrentStepH ?? StepH;
-            StatusBanner = $"Воспроизведение .smp: {Path.GetFileName(smpPath)} ({SelectedSpeed.DisplayName})";
-        });
-
-        while (!ct.IsCancellationRequested && !_forceReinitRequested && _isSmpMode)
-        {
-            await WaitWakeupOrDelayAsync(150, ct);
-            if (_forceReinitRequested || !_isSmpMode)
-                break;
-            if (_engine is null || !_engine.IsRunning)
-            {
-                // Ensure final samples of .smp file are always rendered onto oscilloscope & FFT
-                FlushPlotsToUi();
-                _dispatchToUi(() =>
-                {
-                    ModeBadge = "КОНЕЦ .SMP";
-                    StatusBanner = $"Файл {Path.GetFileName(smpPath)} воспроизведён ({_totalSamples} отсч.). Выберите другой файл или вернитесь к УСО32.";
-                });
-
-                // Wait until user opens another file, changes speed, or returns to live USO32
-                while (!ct.IsCancellationRequested && !_forceReinitRequested && _isSmpMode)
-                {
-                    await WaitWakeupOrDelayAsync(200, ct);
-                }
-                break;
             }
         }
     }
@@ -3212,11 +3054,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (eng is null)
             return;
 
-        DspSourceType src = _isSmpMode ? DspSourceType.FilePlayer : DspSourceType.LegacySerial;
-        string path = _isSmpMode ? (_pendingSmpPath ?? string.Empty) : DetectedPort;
         try
         {
-            eng.Configure(BuildSettings(src, path));
+            eng.Configure(BuildLiveSettings(DetectedPort));
             StepH = eng.CurrentStepH;
         }
         catch (ObjectDisposedException)
@@ -3269,7 +3109,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
 
         IDspEngineClient? eng = _engine;
-        if (eng is null || _isSmpMode)
+        if (eng is null)
             return;
 
         try
@@ -3301,9 +3141,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private double GetNominalToolfaceCadenceSec()
     {
         DspFrameFormat format = SelectedFormat?.Format ?? DspFrameFormat.StdGk;
-        int speedMult = _isSmpMode ? Math.Max(1, SelectedSpeed?.Multiplier ?? 1) : 1;
         double? knownPeriod = _lastSpPeriodSec > 0.5 ? _lastSpPeriodSec : null;
-        return ToolfaceSettingsHelper.EstimateNominalOtkIntervalSec(format, CarrierFreqHz, knownPeriod, speedMult);
+        return ToolfaceSettingsHelper.EstimateNominalOtkIntervalSec(format, CarrierFreqHz, knownPeriod);
     }
 
     private double GetEffectiveToolfaceCadenceSec()
@@ -3560,7 +3399,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             NotifyTelemetryReliabilityFlags();
             foreach (var packet in _geomashPackets.PushFrame(frame))
             {
-                AddFidPacket(packet, false);
+                AddFidPacket(packet);
                 AppendEventLog("ГЕОМАШ", $"FID {packet.Fid} · {packet.Data.Length} байт · {packet.Hex} · повторы {packet.RepeatedBlocks} · качество {(packet.SourceError ? "ошибка источника" : "OK")} · достоверность {packet.MinReliability}% · {packet.CrcStatus} · каналы raw: {string.Join(",", packet.ChannelsRaw)} · поле5: {packet.StatusRaw}");
             }
             RecordFrameToProject(frame);
@@ -3840,7 +3679,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (_disposed)
             return;
         _disposed = true;
-        _geomashReplayCancellation?.Cancel();
 
         if (!_suppressSaveDuringShutdown)
         {

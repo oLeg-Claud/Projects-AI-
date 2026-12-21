@@ -240,7 +240,10 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
         }
     }
 
-    public DspStatusCode PushSamples(ReadOnlySpan<double> samples, bool overflowFlag = false)
+    public DspStatusCode PushSamples(ReadOnlySpan<double> samples, bool overflowFlag = false) =>
+        PushSampleBlock(samples, overflowFlag ? 1 : 0);
+
+    internal DspStatusCode PushSampleBlock(ReadOnlySpan<double> samples, int flags)
     {
         if (samples.IsEmpty)
             return DspStatusCode.Ok;
@@ -251,7 +254,7 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
             ThrowIfDisposed();
             fixed (double* ptr = samples)
             {
-                return DspNativeMethods.PushSamples(_handle, ptr, samples.Length, overflowFlag ? 1 : 0);
+                return DspNativeMethods.PushSamples(_handle, ptr, samples.Length, flags);
             }
         }
         finally

@@ -2,7 +2,6 @@
 #define DSP_USO_SOURCE_HPP
 
 #include <cstdint>
-#include <cstdio>
 #include <deque>
 #include <string>
 #include <vector>
@@ -14,7 +13,7 @@
 namespace dsp {
 
 /**
- * Unified hardware/emulator input interface (TZ §3.1 — IUsoSource).
+ * Unified hardware input interface (TZ §3.1 — IUsoSource).
  */
 class IUsoSource {
 public:
@@ -27,11 +26,11 @@ public:
     /**
      * Read up to max_samples samples into out_samples (converted to double).
      * Sets *out_overflow = 1 if an ADC overflow marker (0xFE / V2 PGA_OVF) was seen.
-     * Returns number of samples read (>= 0), 0 on EOF/timeout, or < 0 on fatal error.
+     * Returns number of samples read (>= 0), 0 on timeout, or < 0 on fatal error.
      */
     virtual int32_t read_samples(double* out_samples, int32_t max_samples, int32_t* out_overflow) = 0;
 
-    /** Runtime control commands (gain / corrector / live reconfigure). No-op for file player. */
+    /** Runtime control commands (gain / corrector / live reconfigure). */
     virtual int32_t set_gain(int32_t gain_index) = 0;
     virtual int32_t set_corrector(bool enabled) = 0;
     virtual int32_t reconfigure(const DspConfig&) { return DSP_OK; }
@@ -39,12 +38,12 @@ public:
     /** Negotiated actual sample rate (<= 0 means use cfg.sample_rate_hz). */
     virtual double effective_sample_rate_hz() const { return 0.0; }
 
-    /** Live MCU software filter status (true by default for already-filtered Legacy/.smp streams). */
+    /** Live MCU software filter status (true by default for already-filtered legacy streams). */
     virtual bool mcu_lpf_active() const { return true; }
     virtual void batch_clock(DspHistoryBlock&) const {}
     virtual bool mcu_hpf_active() const { return true; }
 
-    /** V2 hardware/DSP extensions (no-op defaults for legacy/file sources). */
+    /** V2 hardware/DSP extensions (no-op defaults when not supported). */
     virtual void set_v2_options(const DspUsoV2Options&) {}
     virtual void get_runtime_info(DspUsoRuntimeInfo& out) const {
         std::memset(&out, 0, sizeof(out));
@@ -149,32 +148,6 @@ private:
     intptr_t handle_;
     int32_t  gain_index_;
     bool     corrector_;
-};
-
-/**
- * 3. Binary .smp (sun32) File Player Emulator (TZ §3.1.3 & YCO8_1.cpp).
- */
-class SmpFilePlayerSource final : public IUsoSource {
-public:
-    SmpFilePlayerSource();
-    ~SmpFilePlayerSource() override;
-
-    int32_t open(const DspConfig& cfg) override;
-    void close() override;
-    bool is_open() const override;
-    int32_t read_samples(double* out_samples, int32_t max_samples, int32_t* out_overflow) override;
-    int32_t set_gain(int32_t gain_index) override;
-    int32_t set_corrector(bool enabled) override;
-
-    void set_playback_speed(int32_t speed);
-    uint64_t samples_read() const { return samples_read_; }
-
-private:
-    FILE*    file_;
-    int32_t  bit_mode_;
-    int32_t  playback_speed_;
-    double   sample_rate_hz_;
-    uint64_t samples_read_;
 };
 
 } // namespace dsp

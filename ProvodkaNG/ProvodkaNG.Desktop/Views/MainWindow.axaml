@@ -34,37 +34,7 @@
                  PointerPressed="TitleBarDragZone_PointerPressed" />
           <Menu VerticalAlignment="Center">
           <MenuItem Header="_Файл">
-            <MenuItem Header="Воспроизведение ГЕОМАШ">
-              <MenuItem Header="Воспроизвести эталон 5Гц.txt" Command="{Binding PlayGeomashReferenceCommand}" IsEnabled="{Binding !IsGeomashReplayRunning}" />
-              <MenuItem Header="Открыть журнал ГЕОМАШ (.txt)..." Command="{Binding OpenGeomashReplayCommand}" IsEnabled="{Binding !IsGeomashReplayRunning}" />
-              <MenuItem Header="Остановить воспроизведение ГЕОМАШ" Command="{Binding StopGeomashReplayCommand}" IsEnabled="{Binding IsGeomashReplayRunning}" />
-            </MenuItem>
-            <MenuItem Header="Открыть запись сигнала (.smp)..." Command="{Binding OpenSmpFileCommand}" />
-            <MenuItem Header="Закрыть .smp и вернуться к УСО32"
-                      Command="{Binding CloseSmpAndReturnToUsoCommand}"
-                      IsEnabled="{Binding IsSmpPlayerActive}" />
-            <MenuItem Header="Скорость воспроизведения">
-              <MenuItem Header="×1 (реал. время)"
-                        ToggleType="Radio"
-                        GroupName="SmpPlaybackSpeed"
-                        IsChecked="{Binding IsPlaybackSpeed1Selected, Mode=TwoWay}" />
-              <MenuItem Header="×2"
-                        ToggleType="Radio"
-                        GroupName="SmpPlaybackSpeed"
-                        IsChecked="{Binding IsPlaybackSpeed2Selected, Mode=TwoWay}" />
-              <MenuItem Header="×4"
-                        ToggleType="Radio"
-                        GroupName="SmpPlaybackSpeed"
-                        IsChecked="{Binding IsPlaybackSpeed4Selected, Mode=TwoWay}" />
-              <MenuItem Header="×8"
-                        ToggleType="Radio"
-                        GroupName="SmpPlaybackSpeed"
-                        IsChecked="{Binding IsPlaybackSpeed8Selected, Mode=TwoWay}" />
-              <MenuItem Header="MAX"
-                        ToggleType="Radio"
-                        GroupName="SmpPlaybackSpeed"
-                        IsChecked="{Binding IsPlaybackSpeedMaxSelected, Mode=TwoWay}" />
-            </MenuItem>
+            <MenuItem Header="Открыть архив УСО32…" Click="OpenUsoArchiveReplay_Click" />
             <Separator />
             <MenuItem Header="Выход" Command="{Binding ExitApplicationCommand}" />
           </MenuItem>
@@ -144,17 +114,6 @@
             <MenuItem Header="Корректор УСО32"
                       ToggleType="CheckBox"
                       IsChecked="{Binding CorrectorEnabled, Mode=TwoWay}" />
-            <Separator />
-            <MenuItem Header="Режим поиска СП">
-              <MenuItem Header="Автоматический поиск" ToggleType="Radio" GroupName="SpSearchMode"
-                        IsChecked="{Binding AutomaticSpSearch, Mode=OneWay}"
-                        Command="{Binding SelectSpSearchCommand}" CommandParameter="Auto" />
-              <MenuItem Header="Максимум за кадр" ToggleType="Radio" GroupName="SpSearchMode"
-                        IsChecked="{Binding FrameMaxSearch, Mode=OneWay}"
-                        Command="{Binding SelectSpSearchCommand}" CommandParameter="FrameMax" />
-            </MenuItem>
-            <MenuItem Header="Отменить синхронизацию СП" Command="{Binding CancelSyncCommand}" />
-            <MenuItem Header="Сбросить историю поиска СП" Command="{Binding ResetSpHistoryCommand}" />
           </MenuItem>
 
           <MenuItem Header="_Окна">
@@ -176,7 +135,8 @@
                       IsChecked="{Binding IsUsoControlPanelOpen, Mode=TwoWay}" />
             <MenuItem Header="Отклонитель"
                       ToggleType="CheckBox"
-                      IsChecked="{Binding IsToolfacePanelOpen, Mode=TwoWay}" />
+                      IsChecked="{Binding IsToolfacePanelOpen, Mode=TwoWay}"
+                      IsVisible="{Binding !IsGeomashPresetSelected}" />
             <MenuItem Header="Параметры телеметрии"
                       ToggleType="CheckBox"
                       IsChecked="{Binding IsInclinometryPanelOpen, Mode=TwoWay}" />
@@ -200,19 +160,23 @@
               <MenuItem Header="Бурение"
                         ToggleType="Radio"
                         GroupName="WorkspaceLayoutPreset"
-                        IsChecked="{Binding IsDrillingPresetSelected, Mode=TwoWay}" />
+                        IsChecked="{Binding IsDrillingPresetSelected, Mode=OneWay}"
+                        Command="{Binding SelectLayoutPresetCommand}" CommandParameter="Drilling" />
               <MenuItem Header="Статика"
                         ToggleType="Radio"
                         GroupName="WorkspaceLayoutPreset"
-                        IsChecked="{Binding IsStaticPresetSelected, Mode=TwoWay}" />
+                        IsChecked="{Binding IsStaticPresetSelected, Mode=OneWay}"
+                        Command="{Binding SelectLayoutPresetCommand}" CommandParameter="Static" />
               <MenuItem Header="ГЕОМАШ"
                         ToggleType="Radio"
                         GroupName="WorkspaceLayoutPreset"
-                        IsChecked="{Binding IsGeomashPresetSelected, Mode=TwoWay}" />
+                        IsChecked="{Binding IsGeomashPresetSelected, Mode=OneWay}"
+                        Command="{Binding SelectLayoutPresetCommand}" CommandParameter="Geomash" />
               <MenuItem Header="Диагностика УСО"
                         ToggleType="Radio"
                         GroupName="WorkspaceLayoutPreset"
-                        IsChecked="{Binding IsUsoDiagnosticsPresetSelected, Mode=TwoWay}" />
+                        IsChecked="{Binding IsUsoDiagnosticsPresetSelected, Mode=OneWay}"
+                        Command="{Binding SelectLayoutPresetCommand}" CommandParameter="UsoDiagnostics" />
               <Separator />
               <MenuItem Header="Сбросить текущий пресет"
                         Command="{Binding ResetCurrentPresetCommand}" />
@@ -315,26 +279,10 @@
           </StackPanel>
         </Border>
 
-        <!-- Draggable title bar spacer + optional .smp playback indicator -->
+        <!-- Draggable title bar spacer -->
         <Grid Grid.Column="2"
               Background="Transparent"
-              PointerPressed="TitleBarDragZone_PointerPressed">
-          <StackPanel Orientation="Horizontal"
-                      Spacing="8"
-                      HorizontalAlignment="Center"
-                      VerticalAlignment="Center"
-                      IsVisible="{Binding IsSmpPlayerActive}">
-            <TextBlock Text="{Binding ActiveSmpFileName, StringFormat='Плеер .smp: {0}'}"
-                       FontSize="11.5"
-                       FontWeight="SemiBold"
-                       Foreground="{DynamicResource AccentAmberBrush}"
-                       VerticalAlignment="Center" />
-            <Button Content="Вернуться к УСО32"
-                    Command="{Binding CloseSmpAndReturnToUsoCommand}"
-                    FontSize="11.5"
-                    Padding="8,2" />
-          </StackPanel>
-        </Grid>
+              PointerPressed="TitleBarDragZone_PointerPressed" />
 
         <!-- Quick shift theme toggle -->
         <StackPanel Grid.Column="3"

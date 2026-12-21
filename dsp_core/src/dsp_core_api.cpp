@@ -1216,7 +1216,7 @@ DSPCORE_API void DSPCORE_CALL dsp_config_default(DspConfig* cfg) {
     cfg->search_window_ig  = 13;
     cfg->dcp_threshold     = 55;
     cfg->enable_step_track = 1;
-    cfg->playback_speed    = 1;
+    cfg->playback_speed    = 0; /* Reserved; must not be used to select an input. */
     cfg->ref_hop_nt        = 46500.0;
     cfg->ref_dip_deg       = 71.0;
     cfg->ref_dec_deg       = 0.1;
@@ -1225,7 +1225,14 @@ DSPCORE_API void DSPCORE_CALL dsp_config_default(DspConfig* cfg) {
     cfg->use_nubt          = 0;
 }
 
+namespace {
+bool supported_uso_source(int32_t source_type) {
+    return source_type == DSP_SRC_LEGACY_SERIAL || source_type == DSP_SRC_NEW_ADC32;
+}
+} // namespace
+
 DSPCORE_API DspEngine* DSPCORE_CALL dsp_create(const DspConfig* cfg, const DspCallbacks* callbacks) {
+    if (cfg && !supported_uso_source(cfg->source_type)) return nullptr;
     auto* eng = new (std::nothrow) DspEngine();
     if (!eng) return nullptr;
 
@@ -1258,7 +1265,7 @@ DSPCORE_API void DSPCORE_CALL dsp_destroy(DspEngine* engine) {
 }
 
 DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfig* cfg) {
-    if (!engine || !cfg) return DSP_ERR_INVALID_ARG;
+    if (!engine || !cfg || !supported_uso_source(cfg->source_type)) return DSP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(engine->mutex);
 
     const bool is_live_serial = engine->running.load() &&
@@ -1292,7 +1299,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfi
         if (freq_changed && engine->cfg.source_type == DSP_SRC_LEGACY_SERIAL) {
             engine->pending_reconfig = true;
         } else {
-            if (hw_gain_changed && engine->cfg.source_type != DSP_SRC_FILE_PLAYER) {
+            if (hw_gain_changed) {
                 engine->pending_gain     = true;
                 engine->pending_gain_val = target_hw_gain;
             }
@@ -1345,14 +1352,11 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
         case DSP_SRC_NEW_ADC32:
             src = std::make_unique<dsp::NewAdc32UsoSource>();
             break;
-        case DSP_SRC_FILE_PLAYER:
-            src = std::make_unique<dsp::SmpFilePlayerSource>();
-            break;
         default:
             return DSP_ERR_INVALID_ARG;
     }
 
-    /* Perform blocking serial/file open OUTSIDE engine->mutex */
+    /* Perform blocking serial open OUTSIDE engine->mutex */
     src->set_v2_options(local_v2);
     int32_t rc = src->open(local_cfg);
     if (rc != DSP_OK) return rc;
@@ -1503,7 +1507,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                 engine->sync_op_cv.notify_all();
             }
 
-            /* 3. Blocking read from hardware / .smp file OUTSIDE engine->mutex */
+            /* 3. Blocking read from hardware OUTSIDE engine->mutex */
             int32_t overflow = 0;
             int32_t got = src_ptr->read_samples(
                 chunk.data(),
@@ -1555,10 +1559,6 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                         live_info.active_gain_index = engine->cfg.gain_index;
                     }
                     engine->cached_uso_info = live_info;
-                }
-                if (src_type == DSP_SRC_FILE_PLAYER) {
-                    engine->running.store(false);
-                    break;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }

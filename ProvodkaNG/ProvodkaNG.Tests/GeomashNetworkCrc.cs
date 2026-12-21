@@ -1,8 +1,8 @@
 using System.Buffers.Binary;
 
-namespace ProvodkaNG.Core.Protocols.Geomash;
+namespace ProvodkaNG.Tests;
 
-public static class GeomashNetworkCrc
+internal static class GeomashNetworkCrc
 {
     // CRC-32/ISO-HDLC (IEEE), reflected polynomial 0xEDB88320.
     public static uint Compute(ReadOnlySpan<byte> bytes)

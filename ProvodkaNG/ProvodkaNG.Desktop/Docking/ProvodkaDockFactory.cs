@@ -76,11 +76,13 @@ public sealed class ProvodkaDockFactory : Factory
 
     private sealed record LastDockAnchor(
         string ToolDockId,
-        IToolDock? ToolDockRef,
+        IDock? ToolDockRef,
         Alignment Alignment,
         double Proportion,
         int IndexInToolDock,
-        List<ProportionalSlotAnchor> Ancestors);
+        List<ProportionalSlotAnchor> Ancestors,
+        List<string>? TabOrderIds,
+        bool IsDocumentDock);
 
     private sealed record ClosedPinnedAnchor(
         Alignment Edge,
@@ -96,6 +98,7 @@ public sealed class ProvodkaDockFactory : Factory
     private int _generatedDockIdCounter;
 
     public event EventHandler? PanelsStateChanged;
+    internal event Action? BeforePanelOrWindowClose;
 
     public ProvodkaDockFactory(MainWindowViewModel main)
     {
@@ -116,7 +119,8 @@ public sealed class ProvodkaDockFactory : Factory
                 if (Application.Current is not { } app)
                     return null;
 
-                var host = new HostWindow
+                var host = new MainOwnedHostWindow(() =>
+                    (app.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow)
                 {
                     RequestedThemeVariant = app.RequestedThemeVariant
                 };
@@ -182,6 +186,7 @@ public sealed class ProvodkaDockFactory : Factory
         if (!dockable.CanClose)
             return;
 
+        BeforePanelOrWindowClose?.Invoke();
         IRootDock? pinnedRoot = FindPinnedRoot(dockable);
         if (pinnedRoot is not null)
         {
@@ -256,6 +261,12 @@ public sealed class ProvodkaDockFactory : Factory
     {
         base.OnDockableClosed(dockable);
         SyncClosedPanelsAndNotify();
+    }
+
+    public override bool OnWindowClosing(IDockWindow? window)
+    {
+        BeforePanelOrWindowClose?.Invoke();
+        return base.OnWindowClosing(window);
     }
 
     public override void OnWindowClosed(IDockWindow? window)
@@ -334,12 +345,11 @@ public sealed class ProvodkaDockFactory : Factory
         DockWindowOptions? options)
     {
         var captured = new List<(IDockable Panel, LastDockAnchor Anchor)>();
-        var capturedDocumentOwners = new List<(IDockable Panel, IDocumentDock OwnerDocDock)>();
 
         if (!IsFloatingInWindow(dockable))
         {
             SyncTreeProportionsFromVisibleBounds(_mainRootDock);
-            if (dockable is IToolDock draggedToolDock && draggedToolDock.VisibleDockables is not null)
+            if (dockable is IDock draggedToolDock && (draggedToolDock is IToolDock or IDocumentDock) && draggedToolDock.VisibleDockables is not null)
             {
                 // Dragging an entire ToolDock by its header grip out into a floating HostWindow
                 foreach (IDockable child in draggedToolDock.VisibleDockables)
@@ -357,7 +367,11 @@ public sealed class ProvodkaDockFactory : Factory
             else if (IsWorkspaceDocument(dockable) &&
                      (FindContainingDocumentDock(_mainRootDock, dockable) ?? dockable.Owner as IDocumentDock ?? dock as IDocumentDock) is { } sourceDocDock)
             {
-                capturedDocumentOwners.Add((dockable, sourceDocDock));
+                if (!string.IsNullOrEmpty(dockable.Id) && CaptureLastDockAnchor(dockable, sourceDocDock) is { } anchor)
+                {
+                    _lastDockedAnchors[dockable.Id] = anchor;
+                    captured.Add((dockable, anchor));
+                }
             }
             else if ((FindContainingToolDock(_mainRootDock, dockable) ?? dockable.Owner as IToolDock ?? dock as IToolDock) is { } sourceToolDock)
             {
@@ -387,29 +401,24 @@ public sealed class ProvodkaDockFactory : Factory
                 panel.OriginalOwner = anchor.ToolDockRef;
             }
         }
-
-        foreach ((IDockable panel, IDocumentDock ownerDocDock) in capturedDocumentOwners)
-        {
-            if (IsFloatingInWindow(panel))
-            {
-                panel.OriginalOwner = ownerDocDock;
-            }
-        }
     }
 
     public override void FloatAllDockables(IDockable dockable, DockWindowOptions? options)
     {
         var captured = new List<(IDockable Panel, LastDockAnchor Anchor)>();
-        if (!IsFloatingInWindow(dockable) &&
-            (FindContainingToolDock(_mainRootDock, dockable) ?? dockable.Owner as IToolDock) is { } sourceToolDock &&
-            sourceToolDock.VisibleDockables is not null)
+        IDock? sourceDock = dockable is IToolDock or IDocumentDock
+            ? (IDock)dockable
+            : (IDock?)FindContainingToolDock(_mainRootDock, dockable)
+                ?? FindContainingDocumentDock(_mainRootDock, dockable)
+                ?? dockable.Owner as IDock;
+        if (!IsFloatingInWindow(dockable) && sourceDock?.VisibleDockables is not null)
         {
             SyncTreeProportionsFromVisibleBounds(_mainRootDock);
-            foreach (IDockable child in sourceToolDock.VisibleDockables)
+            foreach (IDockable child in sourceDock.VisibleDockables)
             {
                 if (child is IProportionalDockSplitter)
                     continue;
-                LastDockAnchor? anchor = CaptureLastDockAnchor(child, sourceToolDock);
+                LastDockAnchor? anchor = CaptureLastDockAnchor(child, sourceDock);
                 if (anchor is not null && !string.IsNullOrEmpty(child.Id))
                 {
                     _lastDockedAnchors[child.Id] = anchor;
@@ -627,14 +636,14 @@ public sealed class ProvodkaDockFactory : Factory
 
         SyncTreeProportionsFromVisibleBounds(_mainRootDock);
 
-        if (IsWorkspaceDocument(dockable))
+        if (anchor?.IsDocumentDock == true || (anchor is null && IsWorkspaceDocument(dockable)))
         {
-            restored = RestoreDocumentToCenterDock(dockable);
+            restored = RestoreFloatingDocument(dockable, anchor);
         }
         else if (anchor is not null)
         {
             // Case A: Original ToolDock is still alive and non-empty in the main layout (e.g., had sibling tabs).
-            IToolDock? liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
+            IToolDock? liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef as IToolDock, anchor.ToolDockId);
             if (liveToolDock is not null &&
                 (liveToolDock.VisibleDockables is null || liveToolDock.VisibleDockables.Count == 0) &&
                 liveToolDock.IsCollapsable)
@@ -646,7 +655,7 @@ public sealed class ProvodkaDockFactory : Factory
             if (liveToolDock is not null)
             {
                 liveToolDock.VisibleDockables ??= CreateList<IDockable>();
-                int insertIndex = Math.Clamp(anchor.IndexInToolDock, 0, liveToolDock.VisibleDockables.Count);
+                int insertIndex = ResolveLastDockTabIndex(dockable, liveToolDock, anchor);
                 InitDockable(dockable, liveToolDock);
                 liveToolDock.VisibleDockables.Insert(insertIndex, dockable);
                 liveToolDock.ActiveDockable = dockable;
@@ -743,7 +752,7 @@ public sealed class ProvodkaDockFactory : Factory
             {
                 NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
             });
-        return RestoreLayout(layout)
+        return RestoreLayout(layout, preset: WorkspaceLayoutPreset.Geomash)
             ?? throw new InvalidOperationException("Invalid GEOMASH layout resource.");
     }
 
@@ -1284,7 +1293,7 @@ public sealed class ProvodkaDockFactory : Factory
             if (win.Layout is null || !HasAnyLeafPanel(win.Layout))
                 continue;
 
-            if (win.Host is Avalonia.Controls.Window { IsVisible: true })
+            if (IsFloatingHostPresented(win))
                 continue;
 
             double x = double.IsFinite(win.X) ? win.X : 120.0;
@@ -1312,7 +1321,7 @@ public sealed class ProvodkaDockFactory : Factory
 
             if (win.Host is Avalonia.Controls.Window hostWin)
             {
-                if (hostWin.IsVisible)
+                if (IsFloatingHostPresented(win))
                     continue;
 
                 hostWin.WindowStartupLocation = Avalonia.Controls.WindowStartupLocation.Manual;
@@ -1339,6 +1348,11 @@ public sealed class ProvodkaDockFactory : Factory
             win.Present(isDialog: false);
         }
     }
+
+    private static bool IsFloatingHostPresented(IDockWindow window)
+        => window.Host is MainOwnedHostWindow owned
+            ? owned.IsPresentedWithCurrentOwner
+            : window.Host is Avalonia.Controls.Window { IsVisible: true };
 
     /// <summary>
     /// Cleanly closes all floating HostWindows attached to <paramref name="root"/> (e.g. on shutdown or layout reset).
@@ -1374,7 +1388,9 @@ public sealed class ProvodkaDockFactory : Factory
     /// </summary>
     public IRootDock? RestoreLayout(
         DockNodeDto? savedTree,
-        IReadOnlyList<DockFloatingWindowDto>? savedFloatingWindows = null)
+        IReadOnlyList<DockFloatingWindowDto>? savedFloatingWindows = null,
+        bool attachUnlistedPanels = true,
+        WorkspaceLayoutPreset? preset = null)
     {
         if (savedTree is null)
             return null;
@@ -1384,9 +1400,11 @@ public sealed class ProvodkaDockFactory : Factory
             _closedPanelIds.Clear();
             _closedPinnedAnchors.Clear();
             _lastDockedAnchors.Clear();
-            Dictionary<string, IDockable> pool = CreateAllPanels();
+            Dictionary<string, IDockable> pool = CreateAllPanels(preset);
             ApplySavedPinnedBounds(savedTree.PinnedBounds, pool);
             RestoreSavedLastDockedAnchors(savedTree.LastDockedAnchors);
+            if (preset == WorkspaceLayoutPreset.Geomash)
+                _lastDockedAnchors.Remove("ToolfaceTool");
             SyncGeneratedDockIdCounterFromDto(savedTree, savedFloatingWindows);
 
             HashSet<string>? savedClosed = savedTree.ClosedPanelIds is { Count: > 0 }
@@ -1434,7 +1452,7 @@ public sealed class ProvodkaDockFactory : Factory
                     dockWin.Y = double.IsFinite(winDto.Y) ? winDto.Y : 120.0;
                     dockWin.Width = double.IsFinite(winDto.Width) && winDto.Width >= 120.0 ? winDto.Width : 420.0;
                     dockWin.Height = double.IsFinite(winDto.Height) && winDto.Height >= 100.0 ? winDto.Height : 360.0;
-                    dockWin.Topmost = winDto.Topmost;
+                    dockWin.Topmost = false;
                     dockWin.Layout = winRoot;
                     winRoot.Window = dockWin;
 
@@ -1462,7 +1480,7 @@ public sealed class ProvodkaDockFactory : Factory
                 if (usedIds.Contains(id))
                     continue;
 
-                if (savedClosed is not null && savedClosed.Contains(id))
+                if (!attachUnlistedPanels || (savedClosed is not null && savedClosed.Contains(id)))
                 {
                     _closedPanelIds.Add(id);
                     panel.Factory = this;
@@ -1654,7 +1672,7 @@ public sealed class ProvodkaDockFactory : Factory
         else if (!string.IsNullOrEmpty(dockable.Id) &&
             _lastDockedAnchors.TryGetValue(dockable.Id, out LastDockAnchor? anchor))
         {
-            IToolDock? liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef, anchor.ToolDockId);
+            IToolDock? liveToolDock = FindInTreeStrict<IToolDock>(_mainRootDock, anchor.ToolDockRef as IToolDock, anchor.ToolDockId);
             if (liveToolDock is not null &&
                 (liveToolDock.VisibleDockables is null || liveToolDock.VisibleDockables.Count == 0) &&
                 liveToolDock.IsCollapsable)
@@ -1902,6 +1920,49 @@ public sealed class ProvodkaDockFactory : Factory
             default:
                 return false;
         }
+    }
+
+    private static int ResolveLastDockTabIndex(IDockable panel, IDock dock, LastDockAnchor anchor)
+    {
+        var tabs = dock.VisibleDockables!;
+        if (anchor.TabOrderIds is { } originalOrder && panel.Id is { } panelId &&
+            originalOrder.IndexOf(panelId) is int position && position >= 0)
+        {
+            int afterPredecessor = -1;
+            for (int i = 0; i < tabs.Count; i++)
+            {
+                int siblingPosition = originalOrder.IndexOf(tabs[i].Id ?? string.Empty);
+                if (siblingPosition > position)
+                    return i;
+                if (siblingPosition >= 0)
+                    afterPredecessor = i + 1;
+            }
+            if (afterPredecessor >= 0)
+                return afterPredecessor;
+        }
+        return Math.Clamp(anchor.IndexInToolDock, 0, tabs.Count);
+    }
+
+    private bool RestoreFloatingDocument(IDockable dockable, LastDockAnchor? anchor)
+    {
+        if (_mainRootDock is null)
+            return false;
+
+        if (anchor is not null)
+        {
+            if (FindInTreeStrict<IDocumentDock>(_mainRootDock, anchor.ToolDockRef as IDocumentDock, anchor.ToolDockId) is { } docDock)
+            {
+                docDock.VisibleDockables ??= CreateList<IDockable>();
+                InitDockable(dockable, docDock);
+                docDock.VisibleDockables.Insert(ResolveLastDockTabIndex(dockable, docDock, anchor), dockable);
+                docDock.ActiveDockable = dockable;
+                return true;
+            }
+            if (RestoreIntoCollapsedHierarchy(dockable, anchor))
+                return true;
+        }
+
+        return RestoreDocumentToCenterDock(dockable);
     }
 
     private bool RestoreDocumentToCenterDock(IDockable dockable)
@@ -2402,11 +2463,11 @@ public sealed class ProvodkaDockFactory : Factory
         IToolDock? liveToolDock = null;
         if (anchor is not null)
         {
-            if (anchor.ToolDockRef is not null)
+            if (anchor.ToolDockRef is IToolDock originalToolDock)
             {
-                if (ContainsReference(_mainRootDock, anchor.ToolDockRef))
+                if (ContainsReference(_mainRootDock, originalToolDock))
                 {
-                    liveToolDock = anchor.ToolDockRef;
+                    liveToolDock = originalToolDock;
                 }
             }
             else
@@ -2969,9 +3030,10 @@ public sealed class ProvodkaDockFactory : Factory
     private static bool IsValidBoundsSize(double width, double height)
         => double.IsFinite(width) && width > 10.0 && double.IsFinite(height) && height > 10.0;
 
-    private LastDockAnchor? CaptureLastDockAnchor(IDockable dockable, IToolDock sourceToolDock)
+    private LastDockAnchor? CaptureLastDockAnchor(IDockable dockable, IDock sourceToolDock)
     {
-        EnsureUniqueDockId(sourceToolDock, "ToolDock");
+        string dockIdPrefix = sourceToolDock is IDocumentDock ? "DocumentDock" : "ToolDock";
+        EnsureUniqueDockId(sourceToolDock, dockIdPrefix);
 
         int indexInToolDock = 0;
         if (sourceToolDock.VisibleDockables is not null)
@@ -3066,12 +3128,14 @@ public sealed class ProvodkaDockFactory : Factory
         }
 
         return new LastDockAnchor(
-            ToolDockId: sourceToolDock.Id ?? GenerateUniqueDockId("ToolDock"),
+            ToolDockId: sourceToolDock.Id ?? GenerateUniqueDockId(dockIdPrefix),
             ToolDockRef: sourceToolDock,
-            Alignment: sourceToolDock.Alignment,
+            Alignment: sourceToolDock is IToolDock tool ? tool.Alignment : Alignment.Unset,
             Proportion: leafProportion,
             IndexInToolDock: indexInToolDock,
-            Ancestors: ancestors);
+            Ancestors: ancestors,
+            TabOrderIds: sourceToolDock.VisibleDockables?.Select(tab => tab.Id).OfType<string>().Where(id => !string.IsNullOrEmpty(id)).ToList(),
+            IsDocumentDock: sourceToolDock is IDocumentDock);
     }
 
     private ProportionalSlotAnchor EnrichSlotFromSavedSiblingAnchors(
@@ -3243,6 +3307,8 @@ public sealed class ProvodkaDockFactory : Factory
                 Alignment = anchor.Alignment.ToString(),
                 Proportion = IsValidProportion(anchor.Proportion) ? Math.Round(anchor.Proportion, 4) : double.NaN,
                 IndexInToolDock = anchor.IndexInToolDock,
+                TabOrderIds = anchor.TabOrderIds,
+                IsDocumentDock = anchor.IsDocumentDock,
                 Ancestors = ancestorsDto.Count > 0 ? ancestorsDto : null
             };
         }
@@ -3315,7 +3381,9 @@ public sealed class ProvodkaDockFactory : Factory
                 Alignment: alignment,
                 Proportion: SanitizeProportion(dto.Proportion),
                 IndexInToolDock: Math.Max(0, dto.IndexInToolDock),
-                Ancestors: ancestors);
+                Ancestors: ancestors,
+                TabOrderIds: dto.TabOrderIds,
+                IsDocumentDock: dto.IsDocumentDock);
         }
     }
 
@@ -3343,7 +3411,7 @@ public sealed class ProvodkaDockFactory : Factory
             if (!string.IsNullOrEmpty(panel.Id) &&
                 _lastDockedAnchors.TryGetValue(panel.Id, out LastDockAnchor? anchor))
             {
-                resolvedOwner = FindInTreeStrict<IToolDock>(mainRoot, anchor.ToolDockRef, anchor.ToolDockId)
+                resolvedOwner = FindInTreeStrict<IToolDock>(mainRoot, anchor.ToolDockRef as IToolDock, anchor.ToolDockId)
                     ?? new ToolDock
                     {
                         Id = anchor.ToolDockId,
@@ -3403,8 +3471,18 @@ public sealed class ProvodkaDockFactory : Factory
         if (survivingParent is null || survivingIdx < 0)
             return false;
 
-        // Recreate the leaf ToolDock and any collapsed intermediate ProportionalDocks between it and survivingParent.
-        IDock subtree = CreateRestoredToolDock(dockable, anchor);
+        // Recreate the leaf and any intermediate split docks between it and survivingParent.
+        IDock subtree = anchor.IsDocumentDock
+            ? new DocumentDock
+            {
+                Id = IsGenericDockId(anchor.ToolDockId) ? GenerateUniqueDockId("DocumentDock") : anchor.ToolDockId,
+                Proportion = anchor.Proportion,
+                IsCollapsable = true,
+                CanCreateDocument = false,
+                VisibleDockables = CreateList<IDockable>(dockable),
+                ActiveDockable = dockable
+            }
+            : CreateRestoredToolDock(dockable, anchor);
         for (int i = 0; i < survivingIdx; i++)
         {
             // Inside a recreated single-child ProportionalDock, the sole child must fill 100% of it.
@@ -4474,7 +4552,7 @@ public sealed class ProvodkaDockFactory : Factory
         return null;
     }
 
-    private Dictionary<string, IDockable> CreateAllPanels()
+    private Dictionary<string, IDockable> CreateAllPanels(WorkspaceLayoutPreset? preset = null)
     {
         _panels.Clear();
         IDockable[] all =
@@ -4489,14 +4567,21 @@ public sealed class ProvodkaDockFactory : Factory
             new SyncCorrelationDocument(_main),
             new CorrelationDocument(_main),
             new InclinometryTool(_main),
-            new VectorsTool(_main),
-            new ToolfaceTool(_main)
+            new VectorsTool(_main)
         ];
 
         foreach (IDockable p in all)
         {
             if (!string.IsNullOrEmpty(p.Id))
                 _panels[p.Id] = p;
+        }
+
+        // Not just hidden: older GeoMash trees may have it docked, pinned, floated,
+        // or explicitly marked for recovery. Excluding it here covers all paths.
+        if (preset != WorkspaceLayoutPreset.Geomash)
+        {
+            var toolface = new ToolfaceTool(_main);
+            _panels[toolface.Id!] = toolface;
         }
 
         return new Dictionary<string, IDockable>(_panels, StringComparer.Ordinal);

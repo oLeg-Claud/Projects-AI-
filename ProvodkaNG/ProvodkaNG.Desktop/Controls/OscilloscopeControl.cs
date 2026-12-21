@@ -387,7 +387,7 @@ public sealed class OscilloscopeControl : Control
         }
         else
         {
-            info = "Ожидание сигнала с УСО32 / .smp...  (ПКМ по заголовку или графику — настройки)";
+            info = "Ожидание сигнала с УСО32...  (ПКМ по заголовку или графику — настройки)";
         }
 
         var legendText = new FormattedText(

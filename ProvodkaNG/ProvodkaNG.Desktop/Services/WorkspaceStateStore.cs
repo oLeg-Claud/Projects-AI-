@@ -16,6 +16,8 @@ public sealed class WorkspaceStateDto
 
 public sealed class DockLayoutPresetDto
 {
+    // A named plan is independent of temporary panel closures in the session snapshot.
+    public bool HasFullPlan { get; set; }
     public DockNodeDto? DockLayout { get; set; }
     public List<DockFloatingWindowDto>? FloatingWindows { get; set; }
 }
@@ -42,7 +44,6 @@ public sealed class AppSettingsDto
     public int DcpThreshold { get; set; } = 55;
     public bool CorrectorEnabled { get; set; } = true;
     public bool EnableStepTrack { get; set; } = true;
-    public int PlaybackSpeedMultiplier { get; set; } = 1;
     public int RateModeIndex { get; set; } = 0;
     public int AdcFilterCode { get; set; } = 3;
     public int McuLpfModeCode { get; set; } = 0;
@@ -139,6 +140,8 @@ public sealed class DockLastAnchorDto
     public string? Alignment { get; set; }
     public double Proportion { get; set; } = double.NaN;
     public int IndexInToolDock { get; set; }
+    public List<string>? TabOrderIds { get; set; }
+    public bool IsDocumentDock { get; set; }
     public List<DockSlotAnchorDto>? Ancestors { get; set; }
 }
 

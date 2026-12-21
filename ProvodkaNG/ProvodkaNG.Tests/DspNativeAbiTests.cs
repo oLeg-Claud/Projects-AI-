@@ -44,6 +44,7 @@ public sealed class DspNativeAbiTests
         Assert.Equal(4, (int)Marshal.OffsetOf<DspConfigNative>(nameof(DspConfigNative.PortOrPath)));
         Assert.Equal(264, (int)Marshal.OffsetOf<DspConfigNative>(nameof(DspConfigNative.UsoBitMode)));
         Assert.Equal(272, (int)Marshal.OffsetOf<DspConfigNative>(nameof(DspConfigNative.CarrierFreqHz)));
+        Assert.Equal(312, (int)Marshal.OffsetOf<DspConfigNative>(nameof(DspConfigNative.ReservedPlaybackSpeed)));
         Assert.Equal(316, (int)Marshal.OffsetOf<DspConfigNative>(nameof(DspConfigNative.FirFilePath)));
         Assert.Equal(576, (int)Marshal.OffsetOf<DspConfigNative>(nameof(DspConfigNative.RefHopNt)));
         Assert.Equal(616, (int)Marshal.OffsetOf<DspConfigNative>(nameof(DspConfigNative.UseNubt)));
@@ -97,9 +98,9 @@ public sealed class DspNativeAbiTests
     {
         var settings = new DspSettings
         {
-            SourceType = DspSourceType.FilePlayer,
-            PortOrPath = "/tek/smp/26-06-26 15-44-56.smp",
-            FirFilePath = "/KIH5_4F.dat",
+            SourceType = DspSourceType.NewAdc32,
+            PortOrPath = @"\\.\COM25",
+            FirFilePath = "/тест/KIH5 4F.dat",
             FormatId = DspFrameFormat.Geomash,
             GainIndex = 4,
             CarrierFreqHz = 5.0,
@@ -110,6 +111,8 @@ public sealed class DspNativeAbiTests
         DspConfigNative native = settings.ToNative();
         DspSettings back = DspSettings.FromNative(in native);
 
+        Assert.Equal(0, native.ReservedPlaybackSpeed);
+        Assert.Equal(DspSourceType.NewAdc32, back.SourceType);
         Assert.Equal(settings.PortOrPath, back.PortOrPath);
         Assert.Equal(settings.FirFilePath, back.FirFilePath);
         Assert.Equal(DspFrameFormat.Geomash, back.FormatId);

@@ -42,8 +42,6 @@ public partial class MainWindow : Window
         {
             _attachedVm = vm;
             vm.FloatingWindowsPresentationRequested += OnFloatingWindowsPresentationRequested;
-            vm.PickSmpFileAsync = PickSmpFileAsync;
-            vm.PickGeomashReplayFileAsync = PickGeomashReplayFileAsync;
             vm.PickProjectFolderAsync = PickProjectFolderAsync;
             vm.ShowCreateVisitDialogAsync = ShowCreateVisitDialogAsync;
             vm.ShowCreateRunDialogAsync = ShowCreateRunDialogAsync;
@@ -67,7 +65,7 @@ public partial class MainWindow : Window
 
         Dispatcher.UIThread.Post(() =>
         {
-            if (ReferenceEquals(DataContext, vm))
+            if (IsVisible && ReferenceEquals(DataContext, vm))
             {
                 vm.PresentRestoredFloatingWindows(ClampFloatingWindowToVisibleScreens);
             }
@@ -89,7 +87,7 @@ public partial class MainWindow : Window
 
             Dispatcher.UIThread.Post(() =>
             {
-                if (ReferenceEquals(DataContext, vm))
+                if (IsVisible && ReferenceEquals(DataContext, vm))
                 {
                     vm.PresentRestoredFloatingWindows(ClampFloatingWindowToVisibleScreens);
                     _ = vm.HandleStartupProjectPromptAsync();
@@ -311,32 +309,6 @@ public partial class MainWindow : Window
             Height = Math.Round(h),
             IsMaximized = maximized
         };
-    }
-
-    private async Task<string?> PickGeomashReplayFileAsync()
-    {
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            Title = "Журнал пакетов ГЕОМАШ", AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("Журнал ГЕОМАШ (.txt)") { Patterns = ["*.txt"] }]
-        });
-        return files.Count > 0 ? files[0].TryGetLocalPath() : null;
-    }
-
-    private async Task<string?> PickSmpFileAsync()
-    {
-        IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            Title = "Выбор бинарной записи сигнала (.smp)",
-            AllowMultiple = false,
-            FileTypeFilter =
-            [
-                new FilePickerFileType("Записи ПРОВОДКА (.smp)") { Patterns = ["*.smp"] },
-                FilePickerFileTypes.All
-            ]
-        });
-
-        return files.Count > 0 ? files[0].TryGetLocalPath() : null;
     }
 
     private async Task<string?> PickProjectFolderAsync(string title)

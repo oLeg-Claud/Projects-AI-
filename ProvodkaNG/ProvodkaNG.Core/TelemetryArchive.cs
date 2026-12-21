@@ -136,7 +136,8 @@ public sealed class TelemetryArchive : IDisposable
 
     public void ObserveSignal(object engine, SignalSnapshot signal, SensorOffsets offsets)
     {
-        if (signal.History is not { } h || h.Config.SourceType == DspSourceType.FilePlayer) return;
+        if (signal.History is not { } h ||
+            h.Config.SourceType is not (DspSourceType.LegacySerial or DspSourceType.NewAdc32)) return;
         double now = Now;
         var utc = DateTimeOffset.UtcNow;
         Post(() =>

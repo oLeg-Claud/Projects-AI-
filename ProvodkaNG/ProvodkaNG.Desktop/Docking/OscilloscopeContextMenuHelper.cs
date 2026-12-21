@@ -5,14 +5,16 @@ using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using Dock.Avalonia.Controls;
 using Dock.Model.Controls;
+using Dock.Model.Core;
 using ProvodkaNG.Desktop.Controls;
 using ProvodkaNG.Desktop.Services;
 using ProvodkaNG.Desktop.ViewModels;
+using ProvodkaNG.Desktop.Views;
 
 namespace ProvodkaNG.Desktop.Docking;
 
 /// <summary>
-/// Dynamically injects panel-specific settings (Oscilloscope, Spectrum/Spectrogram, and Toolface)
+/// Dynamically injects panel-specific settings (Oscilloscope, Spectrum/Spectrogram, Toolface, and SP Correlation)
 /// into the Non-Client (NC) chrome menu (<see cref="ToolChromeControl.ToolFlyout"/>) and
 /// tab context menu (<see cref="ToolTabStripItem.TabContextMenu"/>) whenever the user
 /// right-clicks or opens the header menu of the corresponding tool window (both docked and floating).
@@ -49,6 +51,7 @@ public static class OscilloscopeContextMenuHelper
     {
         if (e.Source is Visual visual &&
             FindAncestor<ToolTabStripItem>(visual) is null &&
+            FindAncestor<DocumentTabStripItem>(visual) is null &&
             TryFindToolfaceClientTarget(visual, out ContextMenu menu, out ToolfaceDialControl dial))
         {
             double? mouseAngleDeg = null;
@@ -173,9 +176,17 @@ public static class OscilloscopeContextMenuHelper
         if (source is not Visual visual)
             return;
 
+        if (FindAncestor<DocumentTabStripItem>(visual) is { DocumentContextMenu: ContextMenu documentMenu } document)
+        {
+            FloatingDockMenu.Prepare(documentMenu, document.DataContext as IDockable);
+            SyncMenuItems(documentMenu.Items, vm, document.DataContext is SyncCorrelationDocument sp ? sp : null);
+            return;
+        }
+
         ToolTabStripItem? tabItem = FindAncestor<ToolTabStripItem>(visual);
         if (tabItem is not null && tabItem.TabContextMenu is ContextMenu tabMenu)
         {
+            FloatingDockMenu.Prepare(tabMenu, tabItem.DataContext as IDockable);
             SyncMenuItems(tabMenu.Items, vm, tabItem.DataContext);
             return;
         }
@@ -183,9 +194,8 @@ public static class OscilloscopeContextMenuHelper
         ToolChromeControl? chrome = FindAncestor<ToolChromeControl>(visual);
         if (chrome is not null && chrome.ToolFlyout is MenuFlyout flyout)
         {
-            object? activePanel = chrome.DataContext is IToolDock toolDock
-                ? toolDock.ActiveDockable
-                : null;
+            IDockable? activePanel = (chrome.DataContext as IToolDock)?.ActiveDockable;
+            FloatingDockMenu.Prepare(flyout, activePanel);
             SyncMenuItems(flyout.Items, vm, activePanel);
         }
     }
@@ -217,6 +227,7 @@ public static class OscilloscopeContextMenuHelper
             OscilloscopeDocument => BuildOscilloscopeMenuItems(vm),
             SpectrumDocument => BuildSpectrumMenuItems(vm),
             ToolfaceTool => BuildToolfaceMenuItems(vm),
+            SyncCorrelationDocument => BuildSyncCorrelationMenuItems(vm),
             _ => null
         };
 
@@ -227,6 +238,15 @@ public static class OscilloscopeContextMenuHelper
         {
             items.Add(item);
         }
+    }
+
+    private static IReadOnlyList<Control> BuildSyncCorrelationMenuItems(MainWindowViewModel vm)
+    {
+        var settings = TelemetryMenu.CreateItems(vm);
+        foreach (Control item in settings)
+            item.Tag = PanelMenuTag;
+
+        return [new Separator { Tag = PanelMenuTag }, .. settings];
     }
 
     private static IReadOnlyList<Control> BuildOscilloscopeMenuItems(MainWindowViewModel vm)

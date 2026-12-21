@@ -23,7 +23,7 @@
 | `src/pc_frontend_filter.hpp` | Встроенный ПК-фильтр: DC-blocking HPF (0.1 Гц, без переходного скачка) + линейно-фазовый FIR LPF под `Fs ∈ {250, 400, 500}` и все 7 несущих (`1.8..16` Гц), подавление 50 Гц > 70 дБ. |
 | `src/fir_resampler.hpp/.cpp` | `VirtualGridResampler` (пересчёт в виртуальную сетку 13 отсч./полупериод с динамическим `step_h` и осторожной подстройкой `apply_cautious_step_h`) + загрузчик legacy `KIH*.dat`. |
 | `src/frame_decoder.hpp/.cpp` | Декодер форматов `1, 2, 11, 12, 13, 30, 31` (включая одиночные паузы ретранслятора в формате #13: физические слоты 1, 11, 21, 30), инклинометрия, CRC32 (Геомаш), zero-latency выдача отклонителя `OnToolfaceCallback`. |
-| `src/uso_source.hpp/.cpp`, `src/uso_proto_v2.hpp`, `src/uso_v2_receiver.hpp` | Драйверы legacy COM УСО32, нового протокола V2 (ADS1262/ADS1282, CRC16, батчи, реконнект, только ручное усиление) и файлового плеера `.smp`. |
+| `src/uso_source.hpp/.cpp`, `src/uso_proto_v2.hpp`, `src/uso_v2_receiver.hpp` | Драйверы legacy COM УСО32, нового протокола V2 (ADS1262/ADS1282, CRC16, батчи, реконнект, только ручное усиление); для архива УСО32 отсчёты подаются вручную через `dsp_push_samples` без запуска фонового источника. Старый `.smp` не поддерживается. |
 
 ---
 

@@ -1,38 +1,36 @@
-# ПРОВОДКА NG — Наземный комплекс телесистемы MWD/LWD
+# ПРОВОДКА NG — наземный комплекс MWD/LWD
 
-Нативное кроссплатформенное ПО (C++17 + C# / .NET 8 / Avalonia UI 12) и прошивки микроконтроллеров УСО32 для приёма, цифровой обработки и визуализации телеметрии бурения.
+Десктопное ПО для приёма, обработки и визуализации телеметрии бурения и две прошивки УСО32. Приложение: .NET 8 / C# 12, Avalonia 12.2.1, Dock 12.2.0. Ядро ЦОС: C++17 с C ABI.
 
-## Структура репозитория
+| Каталог | Назначение |
+| --- | --- |
+| [ProvodkaNG](ProvodkaNG/README.md) | Операторское приложение: УСО32, осциллограмма, спектр, корреляция СП, инклинометрия, глубины, каротаж, WITS Level 0 и WITSML. |
+| [dsp_core](dsp_core/README.md) | ЦОС, декодер, источники УСО и штатные нативные тесты. Форматы: №1, 2, 11, 12, 13, 28–31. |
+| [uso_emb](uso_emb/README.md) | Прошивка и загрузчик новой платы УСО32: STM32G431 + ADS1262. |
+| [uso_emb_old](uso_emb_old/README.md) | Прошивка и загрузчик УСО32-2: SiM3U166 + ADS1282. |
+| [Install](Install/README.md) | Публикация приложения и сборка автономного установщика Windows x64. |
+| `data/` | Материалы УСО32 и тестовая запись Geomash. |
 
-- **`dsp_core/`** — нативное C++17 ядро ЦОС и драйвера УСО (`DspCore.dll` / `libDspCore.so`, C ABI, AVX2/SSE2 коррелятор СП и кодов `RM(1,4)`, декодер форматов №1/2/11/12/13/30/31, протокол USO-NG V2 и Legacy, проигрыватель `.smp`, 26 юнит-тестов). Подробнее: [`dsp_core/README.md`](dsp_core/README.md).
-- **`ProvodkaNG/`** — десктопное приложение на .NET 8, Avalonia UI 12.2.1 и Dock 12.2.0 (осциллограф, спектр/спектрограмма, корреляция СП и кодов, инклинометрия и НДМ, векторы, Zero-Latency циферблат отклонителя, управление УСО32). Подробнее: [`ProvodkaNG/README.md`](ProvodkaNG/README.md).
-- **`uso_emb/`** — прошивка и USB-загрузчик для новой платы УСО32 (STM32G431KBU6 + ADS1262, PlatformIO). Подробнее: [`uso_emb/README.md`](uso_emb/README.md).
-- **`uso_emb_old/`** — прошивка V2 и UART-загрузчик для УСО32-2 (SiM3U166 + ADS1282IPW + CP2102, Makefile). Подробнее: [`uso_emb_old/README.md`](uso_emb_old/README.md).
-- **`data/`** — схемотехника и материалы аппаратной платформы УСО32.
+Форматы ГЕОМАШ №28–31 описаны в [раскладке ZBT-AMK](dsp_core/GEOMASH_ZBT_AMK.md). `ZBT-AMK/` — отдельный локальный исходник передатчика, исключённый из Git. Он не нужен для сборки наземного ПО из чистого клона. Старый `ZBT-2k-UNI/` не входит в актуальный рабочий набор; старые записи с прежней раскладкой №30/31 не считаются автоматически совместимыми с ZBT-AMK. Локальный `Imit-GeoMash/` также не входит в Git.
 
-## Быстрая сборка и проверка
+## Сборка и проверки без прибора
 
-### 1. Ядро ЦОС (`dsp_core`)
+Выполняйте из корня репозитория. Нужны CMake, компилятор C++17 и SDK .NET 8. Сборка с `DSPCORE_ENABLE_AVX2=OFF` не требует предполагать поддержку AVX2 у целевого процессора.
 
-**Windows (MSVC x64):**
+**Windows x64 (MSVC):**
 ```powershell
-cmake -S dsp_core -B dsp_core/build -G "Visual Studio 17 2022" -A x64
+cmake -S dsp_core -B dsp_core/build -A x64 -DDSPCORE_ENABLE_AVX2=OFF
 cmake --build dsp_core/build --config Release
 ctest --test-dir dsp_core/build -C Release --output-on-failure
+dotnet test ProvodkaNG/ProvodkaNG.sln -c Release
 ```
 
-**Linux:**
-```bash
-cmake -S dsp_core -B dsp_core/build -DCMAKE_BUILD_TYPE=Release
+**Linux x64:**
+```sh
+cmake -S dsp_core -B dsp_core/build -DCMAKE_BUILD_TYPE=Release -DDSPCORE_ENABLE_AVX2=OFF
 cmake --build dsp_core/build
 ctest --test-dir dsp_core/build --output-on-failure
-# или без CMake:
-make -C dsp_core test
+dotnet test ProvodkaNG/ProvodkaNG.sln -c Release
 ```
 
-### 2. Десктопное приложение (`ProvodkaNG`, .NET 8 SDK)
-
-```bash
-dotnet test ProvodkaNG/ProvodkaNG.sln
-dotnet run --project ProvodkaNG/ProvodkaNG.Desktop
-```
+Запуск интерфейса: `dotnet run --project ProvodkaNG/ProvodkaNG.Desktop -c Release`. Подключение и прошивка приборов не входят в штатный тестовый прогон. Для проверки записи без оборудования используйте [офлайн-архив УСО32](ProvodkaNG/README.md#архив-усо32-офлайн).

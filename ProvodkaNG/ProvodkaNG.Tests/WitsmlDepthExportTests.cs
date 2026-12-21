@@ -569,7 +569,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
         Assert.True(vm.HasActiveProject);
         Assert.False(vm.HasActiveRun);
         Assert.Empty(ws.Runs);
-        Assert.Equal(53100.0, vm.BuildSettings(DspSourceType.FilePlayer, "test.smp").RefHopNt, 2);
+        Assert.Equal(53100.0, vm.BuildLiveSettings("COM4").RefHopNt, 2);
 
         // Create Run 1 via dialog ViewModel before capturing static surveys
         var runDlg = vm.BuildCreateRunDialogViewModel();
