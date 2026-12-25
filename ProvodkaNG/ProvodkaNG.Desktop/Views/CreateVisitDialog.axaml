@@ -149,7 +149,7 @@
               </StackPanel>
 
               <StackPanel Spacing="2">
-                <TextBlock Text="Куст * (extensionNameValue: pad)" FontSize="11.5" />
+                <TextBlock Text="Куст * (extensionAny: pad)" FontSize="11.5" />
                 <TextBox Text="{Binding Pad, Mode=TwoWay}" PlaceholderText="Например: Куст 12" FontSize="11.5" />
                 <TextBlock Text="{Binding PadError}"
                            IsVisible="{Binding PadError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
@@ -188,6 +188,20 @@
                              FontStyle="Italic" />
                 </StackPanel>
               </Grid>
+
+              <StackPanel Spacing="2">
+                <TextBlock Text="Часовой пояс скважины * (&lt;timeZone&gt;, стандартный UTC)" FontSize="11.5" />
+                <TextBox Text="{Binding TimeZone, Mode=TwoWay}"
+                         PlaceholderText="Z или ±HH:MM (например: +05:00, +03:00, Z)"
+                         FontFamily="Consolas, monospace"
+                         FontSize="11.5" />
+                <TextBlock Text="{Binding TimeZoneError}"
+                           IsVisible="{Binding TimeZoneError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource StatusAlarmBrush}"
+                           FontSize="10.5"
+                           FontStyle="Italic"
+                           TextWrapping="Wrap" />
+              </StackPanel>
 
               <StackPanel Spacing="2">
                 <TextBlock Text="Заказчик / Оператор (необязательно)" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />

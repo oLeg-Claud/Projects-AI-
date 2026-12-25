@@ -215,6 +215,24 @@
                         IsChecked="{Binding IsSystemThemeSelected, Mode=TwoWay}" />
             </MenuItem>
           </MenuItem>
+          <MenuItem Header="_Справка">
+            <MenuItem Header="{Binding CurrentAppVersion, StringFormat='Версия: {0}'}" IsEnabled="False" />
+            <MenuItem Header="Проверить обновления"
+                      Command="{Binding CheckForUpdatesCommand}" />
+            <MenuItem Header="Проверять обновления при запуске"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding AutoCheckUpdates, Mode=TwoWay}" />
+            <Separator />
+            <MenuItem IsEnabled="False"><MenuItem.Header><TextBlock Text="{Binding UpdateStatusText}" TextWrapping="Wrap" MaxWidth="320" /></MenuItem.Header></MenuItem>
+            <MenuItem Header="{Binding UpdateOpenMenuLabel}"
+                      IsVisible="{Binding HasUpdateAvailable}"
+                      Command="{Binding OpenUpdateReleaseCommand}"
+                      ToolTip.Tip="{Binding UpdateReleaseAddress}" />
+            <MenuItem Header="Скопировать адрес выпуска (для открытия после выхода)"
+                      IsVisible="{Binding HasUpdateAvailable}"
+                      Command="{Binding CopyUpdateReleaseLinkCommand}"
+                      ToolTip.Tip="{Binding UpdateReleaseAddress}" />
+          </MenuItem>
           </Menu>
         </StackPanel>
 
@@ -349,13 +367,26 @@
             BorderBrush="{DynamicResource BorderSubtleBrush}"
             BorderThickness="0,1,0,0"
             Padding="10,5">
-      <Grid ColumnDefinitions="*,Auto">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12">
         <TextBlock Grid.Column="0"
                    Text="{Binding StatusBanner}"
                    FontSize="11.5"
                    FontFamily="Consolas, monospace"
+                   TextTrimming="CharacterEllipsis"
                    Foreground="{DynamicResource TextPrimaryBrush}" />
         <TextBlock Grid.Column="1"
+                   Text="{Binding UpdateIndicatorText}"
+                   IsVisible="{Binding HasUpdateAvailable}"
+                   ToolTip.Tip="{Binding UpdateStatusText}"
+                   FontSize="11"
+                   FontWeight="SemiBold"
+                   Foreground="{DynamicResource AccentAmberBrush}" />
+        <TextBlock Grid.Column="2"
+                   Text="{Binding SimdIsa, StringFormat='ЦОС: {0}'}"
+                   FontSize="11"
+                   FontFamily="Consolas, monospace"
+                   Foreground="{DynamicResource TextSecondaryBrush}" />
+        <TextBlock Grid.Column="3"
                    Text="{Binding TotalSamplesReceived, StringFormat='Отсчётов: {0}'}"
                    FontSize="11"
                    FontFamily="Consolas, monospace"

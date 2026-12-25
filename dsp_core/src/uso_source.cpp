@@ -91,9 +91,11 @@ intptr_t open_serial_57600_8n1(const char* port_name, int32_t read_timeout_ms) {
 
     COMMTIMEOUTS cto{};
     if (!GetCommTimeouts(h, &cto)) { CloseHandle(h); return -1; }
-    cto.ReadIntervalTimeout         = 0;
+    /* Use bounded inter-byte interval timeout (10 ms) so short ACKs and V2 batches
+     * return promptly once burst ends, while still respecting ReadTotalTimeoutConstant. */
+    cto.ReadIntervalTimeout         = 10;
     cto.ReadTotalTimeoutMultiplier  = 0;
-    cto.ReadTotalTimeoutConstant    = static_cast<DWORD>(read_timeout_ms);
+    cto.ReadTotalTimeoutConstant    = static_cast<DWORD>(std::max<int32_t>(1, read_timeout_ms));
     cto.WriteTotalTimeoutMultiplier = 0;
     cto.WriteTotalTimeoutConstant   = 40;
     if (!SetCommTimeouts(h, &cto)) { CloseHandle(h); return -1; }
@@ -164,11 +166,28 @@ bool serial_write_bytes(intptr_t handle, const uint8_t* data, int32_t len) {
     return WriteFile(reinterpret_cast<HANDLE>(handle), data, static_cast<DWORD>(len), &written, nullptr)
            && static_cast<int32_t>(written) == len;
 #else
+    int fd = static_cast<int>(handle);
     int32_t total = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
     while (total < len) {
-        ssize_t w = ::write(static_cast<int>(handle), data + total, static_cast<size_t>(len - total));
+        ssize_t w = ::write(fd, data + total, static_cast<size_t>(len - total));
         if (w < 0) {
-            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                auto now = std::chrono::steady_clock::now();
+                if (now >= deadline) return false;
+                auto rem_us = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
+                fd_set wfds;
+                FD_ZERO(&wfds);
+                FD_SET(fd, &wfds);
+                struct timeval tv{};
+                tv.tv_sec  = static_cast<long>(rem_us / 1000000);
+                tv.tv_usec = static_cast<long>(rem_us % 1000000);
+                int rv = ::select(fd + 1, nullptr, &wfds, nullptr, &tv);
+                if (rv < 0 && errno != EINTR) return false;
+                if (rv == 0) return false;
+                continue;
+            }
             return false;
         }
         if (w == 0) return false;
@@ -197,9 +216,21 @@ bool serial_transmit_immediate(intptr_t handle, uint8_t b) {
 int32_t serial_read_bytes(intptr_t handle, uint8_t* dst, int32_t len, int32_t timeout_ms) {
     if (handle < 0 || !dst || len <= 0) return -1;
 #if defined(_WIN32)
-    (void)timeout_ms;
+    HANDLE h = reinterpret_cast<HANDLE>(handle);
+    const DWORD desired_timeout = static_cast<DWORD>(std::max<int32_t>(1, timeout_ms));
+    COMMTIMEOUTS cto{};
+    if (GetCommTimeouts(h, &cto)) {
+        const DWORD desired_interval = std::min<DWORD>(10, desired_timeout);
+        if (cto.ReadTotalTimeoutConstant != desired_timeout ||
+            cto.ReadIntervalTimeout != desired_interval) {
+            cto.ReadIntervalTimeout        = desired_interval;
+            cto.ReadTotalTimeoutMultiplier = 0;
+            cto.ReadTotalTimeoutConstant   = desired_timeout;
+            (void)SetCommTimeouts(h, &cto);
+        }
+    }
     DWORD got = 0;
-    if (!ReadFile(reinterpret_cast<HANDLE>(handle), dst, static_cast<DWORD>(len), &got, nullptr)) {
+    if (!ReadFile(h, dst, static_cast<DWORD>(len), &got, nullptr)) {
         return -1;
     }
     return static_cast<int32_t>(got);
@@ -504,7 +535,20 @@ bool LegacySerialUsoSource::write_bytes(const uint8_t* data, int32_t len) {
 }
 
 int32_t LegacySerialUsoSource::read_exact(uint8_t* buf, int32_t len) {
-    return serial_read_bytes(handle_, buf, len, 25);
+    if (!buf || len <= 0) return 0;
+    int32_t total = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
+    while (total < len) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        const int32_t rem = static_cast<int32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        const int32_t got = serial_read_bytes(handle_, buf + total, len - total, std::max<int32_t>(1, rem));
+        if (got < 0) return (total > 0) ? total : got;
+        if (got == 0) break;
+        total += got;
+    }
+    return total;
 }
 
 bool LegacySerialUsoSource::send_v2_cmd(
@@ -678,6 +722,7 @@ int32_t LegacySerialUsoSource::open(const DspConfig& cfg) {
     v2_active_      = false;
     mcu_lpf_active_ = true;
     mcu_hpf_active_ = true;
+    legacy_framer_.reset(bit_mode_);
     std::memset(&runtime_info_, 0, sizeof(runtime_info_));
 
     handle_ = open_serial_57600_8n1(cfg.port_or_path, 40);
@@ -703,10 +748,28 @@ int32_t LegacySerialUsoSource::open(const DspConfig& cfg) {
     double legacy_fs = cfg.sample_rate_hz > 1.0 ? cfg.sample_rate_hz : 250.0;
     if (write_byte(0xA1)) {
         uint8_t info[128]{};
-        const int got = serial_read_bytes(handle_, info, sizeof(info), 150);
-        const std::string text(reinterpret_cast<const char*>(info), got > 0 ? got : 0);
-        if (text.find("USO32_App_v2") != std::string::npos && text.find("400Hz") != std::string::npos)
+        size_t total_got = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+        while (total_got < sizeof(info)) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) break;
+            const int rem_ms = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+            const int got = serial_read_bytes(
+                handle_, info + total_got, static_cast<int>(sizeof(info) - total_got), std::max(rem_ms, 1));
+            if (got <= 0) break;
+            const size_t prev = total_got;
+            total_got += static_cast<size_t>(got);
+            if (std::memchr(info + prev, 0, static_cast<size_t>(got)) != nullptr) break;
+        }
+        const std::string text(reinterpret_cast<const char*>(info), total_got);
+        const bool is_uso32_app =
+            (text.find("USO32_App_v2") != std::string::npos) ||
+            (text.find("USO32_App_v3") != std::string::npos);
+        if (is_uso32_app && text.find("400Hz") != std::string::npos)
             legacy_fs = 400.0;
+        else if (is_uso32_app && text.find("250Hz") != std::string::npos)
+            legacy_fs = 250.0;
     }
     purge_serial_handle(handle_);
     const uint8_t gain_cmd = legacy_gain_command_byte(gain_index_, bit_mode_);
@@ -743,6 +806,7 @@ int32_t LegacySerialUsoSource::reconfigure(const DspConfig& cfg) {
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
     purge_serial_handle(handle_);
     synced_ = false;
+    legacy_framer_.reset(bit_mode_);
 
     const uint8_t gain_cmd = legacy_gain_command_byte(gain_index_, bit_mode_);
     const uint8_t freq_cmd = legacy_freq_command_byte(cfg.carrier_freq_hz);
@@ -773,6 +837,7 @@ void LegacySerialUsoSource::close() {
     mcu_lpf_active_ = true;
     mcu_hpf_active_ = true;
     v2_receiver_.reset();
+    legacy_framer_.reset(bit_mode_);
 }
 
 bool LegacySerialUsoSource::is_open() const {
@@ -894,37 +959,17 @@ int32_t LegacySerialUsoSource::read_samples(
         return read_samples_v2(out_samples, max_samples, out_overflow);
     }
 
-    if (!synced_ && !resync_stream()) {
-        return 0;
+    int32_t count = legacy_framer_.read(out_samples, max_samples, out_overflow, &runtime_info_.rx_packets);
+    synced_ = legacy_framer_.is_synced();
+    if (count > 0) return count;
+
+    uint8_t raw[128]{};
+    const int32_t got = serial_read_bytes(handle_, raw, sizeof(raw), 40);
+    if (got > 0) {
+        legacy_framer_.feed(raw, static_cast<size_t>(got));
+        count = legacy_framer_.read(out_samples, max_samples, out_overflow, &runtime_info_.rx_packets);
+        synced_ = legacy_framer_.is_synced();
     }
-
-    const int32_t pkt_len = (bit_mode_ == 32) ? 6 : 5;
-    int32_t count = 0;
-    uint8_t buf[8]{};
-
-    while (count < max_samples) {
-        int32_t got = read_exact(buf, pkt_len);
-        if (got == 0) break;
-        if (got < pkt_len) {
-            synced_ = false;
-            break;
-        }
-
-        int32_t sample = 0;
-        int32_t rc = parse_packet(buf, pkt_len, bit_mode_, &sample);
-        if (rc == DSP_ERR_OVERFLOW) {
-            if (out_overflow) *out_overflow = 1;
-            out_samples[count++] = static_cast<double>(sample);
-            runtime_info_.rx_packets++;
-        } else if (rc == DSP_OK) {
-            out_samples[count++] = static_cast<double>(sample);
-            runtime_info_.rx_packets++;
-        } else {
-            synced_ = false;
-            if (!resync_stream()) break;
-        }
-    }
-
     return count;
 }
 
@@ -993,6 +1038,7 @@ int32_t NewAdc32UsoSource::open(const DspConfig& cfg) {
     close();
     gain_index_ = std::clamp(cfg.gain_index, 0, 5);
     corrector_  = cfg.corrector_enabled != 0;
+    assembler_.reset();
     handle_ = open_serial_57600_8n1(cfg.port_or_path, 500);
     if (handle_ < 0) return DSP_ERR_PORT_OPEN;
     return DSP_OK;
@@ -1003,6 +1049,7 @@ void NewAdc32UsoSource::close() {
         close_serial_handle(handle_);
         handle_ = -1;
     }
+    assembler_.reset();
 }
 
 bool NewAdc32UsoSource::is_open() const {
@@ -1018,20 +1065,16 @@ int32_t NewAdc32UsoSource::read_samples(
     if (out_overflow) *out_overflow = 0;
 
     int32_t count = 0;
-    uint8_t raw[4]{};
     while (count < max_samples) {
-        int32_t got = serial_read_bytes(handle_, raw, 4, 100);
-        if (got < 4) break;
-        uint32_t u =
-            static_cast<uint32_t>(raw[0]) |
-            (static_cast<uint32_t>(raw[1]) << 8) |
-            (static_cast<uint32_t>(raw[2]) << 16) |
-            (static_cast<uint32_t>(raw[3]) << 24);
-        int32_t s = static_cast<int32_t>(u);
-        if (s == INT32_MAX || s == INT32_MIN) {
-            if (out_overflow) *out_overflow = 1;
-        }
-        out_samples[count++] = static_cast<double>(s);
+        uint8_t chunk[4]{};
+        const int32_t need = assembler_.bytes_needed();
+        const int32_t got = serial_read_bytes(handle_, chunk, need, 100);
+        if (got <= 0) break;
+        int32_t ovf = 0;
+        const int32_t emitted = assembler_.feed(chunk, static_cast<size_t>(got), out_samples + count, max_samples - count, &ovf);
+        if (ovf && out_overflow) *out_overflow = 1;
+        count += emitted;
+        if (emitted == 0) break;
     }
     return count;
 }

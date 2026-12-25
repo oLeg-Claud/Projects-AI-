@@ -11,18 +11,40 @@ public static unsafe class DspNativeMethods
 {
     public const string LibraryName = "DspCore";
 
-    private static int _resolverInitialized;
-
-    static DspNativeMethods()
+    // All P/Invoke sites (including HistoryNative) must bind to the same module.
+    // Keep that reference for the lifetime of the process, never unload a selected DLL.
+    private static readonly object LibraryLoadLock = new();
+    private static DspNativeLibrarySelection? _selectedLibrary;
+    private static readonly Lazy<bool> ResolverRegistration = new(() =>
     {
-        EnsureResolverRegistered();
-    }
+        NativeLibrary.SetDllImportResolver(typeof(DspNativeMethods).Assembly, ResolveLibrary);
+        return true;
+    });
 
-    public static void EnsureResolverRegistered()
+    // HistoryNative may be the first native call in a history-only session.
+    // Register before any method in this assembly can bind an import.
+#pragma warning disable CA2255
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void RegisterResolver() => EnsureResolverRegistered();
+#pragma warning restore CA2255
+
+    public static void EnsureResolverRegistered() => _ = ResolverRegistration.Value;
+
+    internal static DspNativeLibrarySelection LoadedLibrary
     {
-        if (Interlocked.Exchange(ref _resolverInitialized, 1) == 0)
+        get
         {
-            NativeLibrary.SetDllImportResolver(typeof(DspNativeMethods).Assembly, ResolveLibrary);
+            lock (LibraryLoadLock)
+            {
+                if (_selectedLibrary is { } loaded)
+                    return loaded;
+
+                // Cache only successful loads: development sessions can recover from
+                // a temporarily missing DLL without restarting the managed application.
+                var selection = LoadLibrary();
+                _selectedLibrary = selection;
+                return selection;
+            }
         }
     }
 
@@ -31,9 +53,17 @@ public static unsafe class DspNativeMethods
         if (!string.Equals(libraryName, LibraryName, StringComparison.Ordinal))
             return nint.Zero;
 
-        // First try default OS resolution (next to executable, PATH / LD_LIBRARY_PATH)
-        if (NativeLibrary.TryLoad(libraryName, assembly, searchPath, out nint handle))
-            return handle;
+        return LoadedLibrary.Handle;
+    }
+
+    private static DspNativeLibrarySelection LoadLibrary()
+    {
+        // Preserve the existing Unix system-library search. On Windows only explicit,
+        // known baseline locations are searched, so an unrelated DLL on PATH cannot win.
+        nint handle;
+        if (!OperatingSystem.IsWindows() &&
+            NativeLibrary.TryLoad(LibraryName, typeof(DspNativeMethods).Assembly, null, out handle))
+            return new(handle, LibraryName, false);
 
         string fileName = OperatingSystem.IsWindows()
             ? "DspCore.dll"
@@ -64,13 +94,18 @@ public static unsafe class DspNativeMethods
             Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "dsp_core", "build", fileName))
         ];
 
+        if (OperatingSystem.IsWindows())
+            return DspNativeLibrarySelector.SelectWindows(candidates,
+                DspNativeLibrarySelector.CanUseAvx2, File.Exists,
+                DspNativeLibrarySelector.TryLoadWindowsCandidate);
+
         foreach (string path in candidates)
         {
             if (File.Exists(path) && NativeLibrary.TryLoad(path, out handle))
-                return handle;
+                return new(handle, path, false);
         }
 
-        return nint.Zero;
+        throw new DllNotFoundException($"Could not find or load {fileName}.");
     }
 
     [DllImport(LibraryName, EntryPoint = "dsp_config_default", CallingConvention = CallingConvention.StdCall)]

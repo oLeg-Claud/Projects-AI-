@@ -533,7 +533,7 @@
         <Border.ContextMenu>
           <ContextMenu />
         </Border.ContextMenu>
-        <Grid RowDefinitions="*,Auto" RowSpacing="8">
+        <Grid RowDefinitions="*,Auto,Auto" RowSpacing="8">
           <ctrl:ToolfaceDialControl Grid.Row="0"
                                     MinHeight="240"
                                     AngleDeg="{Binding Main.ToolfaceAngleDeg}"
@@ -546,7 +546,7 @@
                                     HistoryFreshness="{Binding Main.ToolfaceHistoryFreshness}"
                                     IsLowReliability="{Binding Main.IsToolfaceLowReliability}"
                                     AngleFormat="{Binding Main.ToolfaceAngleFormat}"
-                                    OffsetDeg="{Binding Main.ToolfaceOffsetDeg}"
+                                    RunMarkOffsetDeg="{Binding Main.ToolfaceOffsetDeg}"
                                     TargetEnabled="{Binding Main.ToolfaceTargetEnabled}"
                                     TargetAngleDeg="{Binding Main.ToolfaceTargetDeg}"
                                     ToleranceDeg="{Binding Main.ToolfaceToleranceDeg}"
@@ -554,7 +554,16 @@
                                     HistoryMatchChannel="{Binding Main.ToolfaceHistoryMatchChannel}"
                                     IsFrozen="{Binding Main.ToolfaceIsFrozen}"
                                     IsDarkTheme="{Binding Main.IsDarkTheme}" />
-          <Grid Grid.Row="1"
+          <!-- All three corrected channels stay visible regardless of the needle's display filter. -->
+          <StackPanel Grid.Row="1">
+            <TextBlock Text="{Binding Main.RunToolfaceCaption}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <WrapPanel Orientation="Horizontal">
+            <TextBlock Margin="0,0,10,0" Text="{Binding Main.GravityToolfaceText, StringFormat='Грав.: {0}'}" />
+            <TextBlock Margin="0,0,10,0" Text="{Binding Main.MagneticToolfaceText, StringFormat='Магн.: {0}'}" />
+            <TextBlock Text="{Binding Main.StaticToolfaceText, StringFormat='Стат.: {0}'}" />
+            </WrapPanel>
+          </StackPanel>
+          <Grid Grid.Row="2"
                 IsVisible="{Binding Main.ToolfaceShowMetrics}"
                 ColumnDefinitions="*,*"
                 RowDefinitions="Auto,Auto"
@@ -636,7 +645,7 @@
             </StackPanel>
             <StackPanel Grid.Column="3">
               <TextBlock Text="ОТКЛОНИТЕЛЬ" Classes="kpi-label" />
-              <TextBlock Text="{Binding Main.ToolfaceAngleDeg, StringFormat='{}{0:0.0}°'}" Classes.low-rel="{Binding Main.IsToolfaceLowReliability}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" />
+              <TextBlock Text="{Binding Main.ActiveToolfaceText}" Classes.low-rel="{Binding Main.IsToolfaceLowReliability}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" />
             </StackPanel>
             <StackPanel Grid.Column="4">
               <TextBlock Text="G ОБЩ., g" Classes="kpi-label" />
@@ -914,7 +923,18 @@
                 <Border Grid.Column="0" Classes="kpi-card" Padding="10">
                   <StackPanel Spacing="6">
                     <TextBlock Text="ПАСПОРТ СКВАЖИНЫ И СТВОЛА (well.xml / wellbore.xml)" Classes="kpi-label" Foreground="{DynamicResource AccentAmberBrush}" />
-                    <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
+                    <Border IsVisible="{Binding Main.WellTimeZoneMissing}"
+                            Background="{DynamicResource BgPanelBrush}"
+                            BorderBrush="{DynamicResource AccentAmberBrush}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="8,5">
+                      <TextBlock Text="В старом well.xml отсутствует &lt;timeZone&gt;. Укажите стандартный часовой пояс скважины (Z или ±HH:MM) и нажмите «Сохранить XML»."
+                                 Foreground="{DynamicResource AccentAmberBrush}"
+                                 FontSize="11"
+                                 TextWrapping="Wrap" />
+                    </Border>
+                    <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
                       <TextBlock Grid.Row="0" Grid.Column="0" Text="Месторождение" VerticalAlignment="Center" FontSize="11.5" />
                       <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding Main.WellFieldName, Mode=TwoWay}" FontSize="11.5" />
 
@@ -930,20 +950,34 @@
                       <TextBlock Grid.Row="3" Grid.Column="0" Text="Заказчик" VerticalAlignment="Center" FontSize="11.5" />
                       <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding Main.WellOperatorName, Mode=TwoWay}" FontSize="11.5" />
 
-                      <TextBlock Grid.Row="4" Grid.Column="0" Text="H оп. (нТл) / Dip (°)" VerticalAlignment="Center" FontSize="11.5" />
-                      <Grid Grid.Row="4" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
+                      <TextBlock Grid.Row="4" Grid.Column="0" Text="Часовой пояс (UTC)" VerticalAlignment="Center" FontSize="11.5" />
+                      <StackPanel Grid.Row="4" Grid.Column="1" Spacing="2">
+                        <TextBox Text="{Binding Main.WellTimeZone, Mode=TwoWay}"
+                                 PlaceholderText="Z или ±HH:MM (например +05:00)"
+                                 FontFamily="Consolas, monospace"
+                                 FontSize="11.5" />
+                        <TextBlock Text="{Binding Main.WellTimeZoneError}"
+                                   IsVisible="{Binding Main.WellTimeZoneError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                   Foreground="{DynamicResource StatusAlarmBrush}"
+                                   FontSize="10.5"
+                                   FontStyle="Italic"
+                                   TextWrapping="Wrap" />
+                      </StackPanel>
+
+                      <TextBlock Grid.Row="5" Grid.Column="0" Text="H оп. (нТл) / Dip (°)" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="5" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
                         <TextBox Grid.Column="0" Text="{Binding Main.WellboreRefHopNt, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
                         <TextBox Grid.Column="1" Text="{Binding Main.WellboreRefDipDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
                       </Grid>
 
-                      <TextBlock Grid.Row="5" Grid.Column="0" Text="Склонение / Сближ. (°)" VerticalAlignment="Center" FontSize="11.5" />
-                      <Grid Grid.Row="5" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
+                      <TextBlock Grid.Row="6" Grid.Column="0" Text="Склонение / Сближ. (°)" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="6" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
                         <TextBox Grid.Column="0" Text="{Binding Main.WellboreRefDecDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
                         <TextBox Grid.Column="1" Text="{Binding Main.WellboreMeridianConvDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
                       </Grid>
 
-                      <TextBlock Grid.Row="6" Grid.Column="0" Text="Аз.проф (°) / Забой (м)" VerticalAlignment="Center" FontSize="11.5" />
-                      <Grid Grid.Row="6" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
+                      <TextBlock Grid.Row="7" Grid.Column="0" Text="Аз.проф (°) / Забой (м)" VerticalAlignment="Center" FontSize="11.5" />
+                      <Grid Grid.Row="7" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
                         <TextBox Grid.Column="0" Text="{Binding Main.WellboreRefAzOpDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
                         <TextBox Grid.Column="1" Text="{Binding Main.WellborePlannedMdM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
                       </Grid>
@@ -956,7 +990,7 @@
                   <Border Classes="kpi-card" Padding="10">
                     <StackPanel Spacing="6">
                       <TextBlock Text="КНБК И «МЕРТВЫЕ КОНЦЫ» (bharun.xml)" Classes="kpi-label" Foreground="{DynamicResource AccentCyanBrush}" />
-                      <Grid ColumnDefinitions="155,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
+                      <Grid ColumnDefinitions="155,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="Компоновка КНБК" VerticalAlignment="Center" FontSize="11.5" />
                         <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding Main.BhaDescription, Mode=TwoWay}" FontSize="11.5" />
 
@@ -971,6 +1005,8 @@
 
                         <TextBlock Grid.Row="4" Grid.Column="0" Text="mkonec_ndm (НДМ, м)" VerticalAlignment="Center" FontSize="11.5" />
                         <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding Main.OffsetMkonecNdmM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                        <TextBlock Grid.Row="5" Grid.Column="0" Text="Сдвиг метки отклонителя" VerticalAlignment="Center" FontSize="11.5" />
+                        <TextBlock Grid.Row="5" Grid.Column="1" IsVisible="{Binding Main.HasActiveRun}" Text="{Binding Main.ToolfaceOffsetDeg, StringFormat='{}{0:G}°'}" FontSize="11.5" />
                       </Grid>
                     </StackPanel>
                   </Border>

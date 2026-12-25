@@ -321,6 +321,76 @@ static void test_fixed_working_profile(void)
     printf("[PASS] fixed raw working profile, all carriers and supported clocks\n");
 }
 
+static double measure_sine_gain_db(uso_filter_t *f, double fs_hz, double tone_hz)
+{
+    const int total = (int)(fs_hz * 10.0);
+    const int skip  = (int)(fs_hz * 4.0);
+    const double amp = 10000000.0;
+    double max_out = 0.0;
+    for (int i = 0; i < total; ++i) {
+        int32_t x = (int32_t)llround(amp * sin(2.0 * 3.14159265358979323846 * tone_hz * (double)i / fs_hz));
+        int32_t y = uso_filter_step(f, x);
+        if (i >= skip && fabs((double)y) > max_out) max_out = fabs((double)y);
+    }
+    return 20.0 * log10((max_out > 1.0 ? max_out : 1.0) / amp);
+}
+
+static void test_legacy_butter10_400hz_and_250hz_frequency_response(void)
+{
+    uso_filter_t f;
+
+    /* Code 0x03 = 9.0 Hz cutoff at Fs=400 Hz: -3.01 dB at 9 Hz, > 50 dB attenuation at 18 Hz */
+    assert(uso_filter_init_for_rate(&f, 0x03u, false, 400.0));
+    double db_400_at_9  = measure_sine_gain_db(&f, 400.0, 9.0);
+    assert(uso_filter_init_for_rate(&f, 0x03u, false, 400.0));
+    double db_400_at_18 = measure_sine_gain_db(&f, 400.0, 18.0);
+    assert(fabs(db_400_at_9 - (-3.0103)) < 0.15);
+    assert(db_400_at_18 < -55.0);
+
+    /* Code 0x03 = 9.0 Hz cutoff at Fs=250 Hz (external 4.608 MHz clock): must ALSO be -3.01 dB at 9 Hz */
+    assert(uso_filter_init_for_rate(&f, 0x03u, false, 250.0));
+    double db_250_at_9  = measure_sine_gain_db(&f, 250.0, 9.0);
+    assert(uso_filter_init_for_rate(&f, 0x03u, false, 250.0));
+    double db_250_at_18 = measure_sine_gain_db(&f, 250.0, 18.0);
+    assert(fabs(db_250_at_9 - (-3.0103)) < 0.15);
+    assert(db_250_at_18 < -55.0);
+
+    /* V2 resolver + filter: manual LEGACY10 accepted at both 400 SPS (7.3728 MHz) and 250 SPS (4.608 MHz), rejected at other rates */
+    uso_v2_config_t leg_cfg;
+    uso_v2_start_rsp_t leg_rsp;
+    uso_v2_default_config(&leg_cfg);
+    leg_cfg.dr_code = USO_V2_DR_400;
+    leg_cfg.decimation = 1u;
+    leg_cfg.dsp_lpf_mode = USO_V2_LPF_LEGACY10;
+    leg_cfg.dsp_lpf_cutoff_dhz = 90u;
+    assert(uso_v2_resolve_config(&leg_cfg, 7372800u, &leg_rsp) && leg_rsp.hw_fs_dhz == 4000u && leg_rsp.effective_fs_dhz == 4000u);
+    assert(uso_v2_resolve_config(&leg_cfg, 4608000u, &leg_rsp) && leg_rsp.hw_fs_dhz == 2500u && leg_rsp.effective_fs_dhz == 2500u);
+    /* Unknown ADC clock (0 Hz) MUST NOT silently substitute 7.3728 MHz / 400 SPS */
+    assert(uso_v2_dr_nominal_dhz(USO_V2_DR_400, 0u, false) == 0u);
+    assert(!uso_v2_resolve_config(&leg_cfg, 0u, &leg_rsp));
+    {
+        uso_v2_config_t auto_cfg;
+        uso_v2_default_config(&auto_cfg);
+        assert(!uso_v2_resolve_config(&auto_cfg, 0u, &leg_rsp));
+        uint8_t u_dr = 99u, u_dec = 99u, u_batch = 99u;
+        uint16_t u_fs = 9999u;
+        uso_v2_select_adaptive_rate(5000u, 0u, false, &u_dr, &u_dec, &u_batch, &u_fs);
+        assert(u_dr == 0u && u_dec == 0u && u_batch == 0u && u_fs == 0u);
+    }
+    leg_cfg.dr_code = USO_V2_DR_100;
+    assert(!uso_v2_resolve_config(&leg_cfg, 7372800u, &leg_rsp));
+    assert(!uso_v2_resolve_config(&leg_cfg, 4608000u, &leg_rsp));
+
+    /* V2 LEGACY10 filter supports both 400 Hz and 250 Hz, and rejects unsupported rates */
+    assert(uso_filter_init_ex(&f, 250.0, USO_V2_LPF_LEGACY10, 9.0, 0.0, 1u));
+    assert(uso_filter_init_ex(&f, 400.0, USO_V2_LPF_LEGACY10, 9.0, 0.0, 1u));
+    assert(!uso_filter_init_for_rate(&f, 0x03u, false, 100.0));
+    assert(!uso_filter_init_ex(&f, 100.0, USO_V2_LPF_LEGACY10, 9.0, 0.0, 1u));
+
+    printf("[PASS] test_legacy_butter10_400hz_and_250hz_frequency_response (400Hz@9Hz=%.2fdB, 250Hz@9Hz=%.2fdB)\n",
+           db_400_at_9, db_250_at_9);
+}
+
 int main(void)
 {
     test_fixed_working_profile();
@@ -330,6 +400,7 @@ int main(void)
     test_adaptive_sample_rate_selection();
     test_ads_decode_pga_vs_fatal_alarm();
     test_dsp_bypass_butter4_hpf_decim();
+    test_legacy_butter10_400hz_and_250hz_frequency_response();
     printf("ALL USO32 V2 EMBEDDED TESTS PASSED!\n");
     return 0;
 }

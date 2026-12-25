@@ -4,6 +4,7 @@
 #endif
 #include "../src/dsp_internal.hpp"
 #include "../src/uso_proto_v2.hpp"
+#include "../src/uso_source.hpp"
 #include "../src/pc_frontend_filter.hpp"
 #include "../src/sp_timing_model.hpp"
 #include "../src/sp_accumulator.hpp"
@@ -1918,7 +1919,7 @@ void test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig() {
     CHECK(cap.max_abs_ig == 0); /* Assisted/accumulated frames stay strictly on SP-anchored grid */
 
     /* Known static RM(1,4) vector slots from the same bench transmitter (ads1282_500hz_f13_16hz.i32) */
-    const std::pair<int, uint8_t> static_ref[] = {
+    const std::pair<int, int> static_ref[] = {
         {2,7},{3,31},{4,31},{5,31},{6,16},{8,31},{9,31},{10,8},{13,31},{14,0},{15,2},
         {16,0},{18,31},{19,0},{20,0},{23,31},{24,0},{25,0},{26,15},{27,31},{28,0},
         {29,0},{31,23},{32,31},{33,0},{34,0},{35,15},{36,31}
@@ -2321,6 +2322,421 @@ void test_toolface_reports_min_pair_reliability() {
     std::printf("[PASS] test_toolface_reports_min_pair_reliability\n");
 }
 
+// ============================================================================
+// Test 25 (DSP-05): Full Format #2 (NDM+GK+Retr) & Format #12/#13 OBOR decode
+// ============================================================================
+void test_format2_and_format12_13_full_decode() {
+    /* Helper matching ZBT-AMK pars_16to5(src, beg_src, end_src, dst, beg_dst, end_dst) */
+    auto pack_bits = [](uint16_t src, int beg_src, int end_src, uint8_t& dst, int beg_dst, int end_dst) {
+        const int len = beg_src - end_src + 1;
+        CHECK(len == (beg_dst - end_dst + 1));
+        const uint16_t mask = static_cast<uint16_t>((1u << len) - 1u);
+        const uint8_t bits = static_cast<uint8_t>((src >> end_src) & mask);
+        dst = static_cast<uint8_t>((dst & ~(mask << end_dst)) | (bits << end_dst));
+    };
+
+    auto encode_format2 = [&](int32_t hx_in, int32_t hy_in, int32_t hz_in, int qual_stat,
+                              uint8_t srv_mode, uint16_t srv_val, uint8_t vibr,
+                              uint16_t zu_ndm_x10, uint16_t rpm_ndm, uint16_t tok_ndm,
+                              int16_t wob_x10, uint16_t peak_x100, int16_t torque_x10,
+                              uint16_t press_atm, uint8_t temp_ndm_c, uint16_t du_mv) {
+        std::array<uint8_t, 104> cod{};
+        cod[0] = static_cast<uint8_t>(0x10u | (srv_mode & 0x0Fu)); /* static=1 + service_mode */
+
+        /* ZU = 67.25 deg -> raw12 = round(6725 / (10240/4096)) = 2690 */
+        const uint16_t zu_raw = 2690u;
+        cod[12] = static_cast<uint8_t>((zu_raw >> 7) & 0x1Fu);
+        cod[13] = static_cast<uint8_t>((zu_raw >> 2) & 0x1Fu);
+        pack_bits(zu_raw, 1, 0, cod[100], 4, 3);
+
+        /* OTKu = 123.6 deg -> raw = 309 */
+        const uint16_t otku_raw = 309u;
+        cod[15] = static_cast<uint8_t>((otku_raw >> 5) & 0x1Fu);
+        cod[16] = static_cast<uint8_t>(otku_raw & 0x1Fu);
+
+        /* GMOD = 1.0 + 49/4096 */
+        const uint16_t gmod_raw = 49u;
+        cod[14] = static_cast<uint8_t>((gmod_raw >> 5) & 0x1Fu);
+        cod[28] = static_cast<uint8_t>(gmod_raw & 0x1Fu);
+
+        /* OBOR service word (grand_zap2.c set_OBOR for Format 2) */
+        pack_bits(srv_val, 9, 8, cod[2],  4, 3);
+        pack_bits(srv_val, 7, 6, cod[4],  4, 3);
+        pack_bits(srv_val, 5, 4, cod[6],  4, 3);
+        pack_bits(srv_val, 3, 2, cod[8],  4, 3);
+        pack_bits(srv_val, 1, 0, cod[10], 4, 3);
+
+        /* VIBR ZTS (grand_zap2.c set_mode2) */
+        pack_bits(vibr, 5, 4, cod[24], 4, 3);
+        pack_bits(vibr, 3, 2, cod[26], 4, 3);
+        pack_bits(vibr, 1, 0, cod[34], 4, 3);
+
+        /* Hx, Hy, Hz + doubling flags in ZUndm_H_R2 (cod[46] bits 4,3,2) */
+        int32_t hx = hx_in, hy = hy_in, hz = hz_in;
+        if (hx > 2047 || hx < -2048) { hx >>= 1; pack_bits(1, 0, 0, cod[46], 4, 4); }
+        pack_bits(static_cast<uint16_t>(hx), 11, 7, cod[29], 4, 0);
+        pack_bits(static_cast<uint16_t>(hx), 6,  2, cod[30], 4, 0);
+        pack_bits(static_cast<uint16_t>(hx), 1,  0, cod[31], 4, 3);
+
+        if (hy > 2047 || hy < -2048) { hy >>= 1; pack_bits(1, 0, 0, cod[46], 3, 3); }
+        pack_bits(static_cast<uint16_t>(hy), 11, 9, cod[31], 2, 0);
+        pack_bits(static_cast<uint16_t>(hy), 8,  4, cod[32], 4, 0);
+        pack_bits(static_cast<uint16_t>(hy), 3,  2, cod[36], 4, 3);
+        pack_bits(static_cast<uint16_t>(hy), 1,  0, cod[38], 4, 3);
+
+        if (hz > 2047 || hz < -2048) { hz >>= 1; pack_bits(1, 0, 0, cod[46], 2, 2); }
+        pack_bits(static_cast<uint16_t>(hz), 11, 10, cod[40], 4, 3);
+        pack_bits(static_cast<uint16_t>(hz), 9,  8,  cod[42], 4, 3);
+        pack_bits(static_cast<uint16_t>(hz), 7,  3,  cod[44], 4, 0);
+        pack_bits(static_cast<uint16_t>(hz), 2,  0,  cod[45], 4, 2);
+        pack_bits(static_cast<uint16_t>(qual_stat ? 1 : 0), 0, 0, cod[45], 1, 1);
+
+        /* NDM parameters (format2_handler.c set_ndm) */
+        pack_bits(zu_ndm_x10, 10, 9, cod[46], 1, 0);
+        pack_bits(zu_ndm_x10, 8,  4, cod[47], 4, 0);
+        pack_bits(zu_ndm_x10, 3,  2, cod[49], 4, 3);
+        pack_bits(zu_ndm_x10, 1,  0, cod[51], 4, 3);
+
+        pack_bits(rpm_ndm, 8, 7, cod[53], 4, 3);
+        pack_bits(rpm_ndm, 6, 5, cod[55], 4, 3);
+        pack_bits(rpm_ndm, 4, 3, cod[57], 4, 3);
+        pack_bits(rpm_ndm, 2, 0, cod[59], 4, 2);
+
+        pack_bits(peak_x100, 14, 10, cod[75], 4, 0);
+        pack_bits(peak_x100, 9,  5,  cod[76], 4, 0);
+        pack_bits(peak_x100, 4,  0,  cod[77], 4, 0);
+
+        /* Set IND[0] = 1 in TOK_H_R2 bit 4 to verify TOK_NDM does NOT leak IND bit! */
+        pack_bits(1, 0, 0, cod[61], 4, 4);
+        pack_bits(tok_ndm, 10, 7, cod[61], 3, 0);
+        pack_bits(tok_ndm, 6,  2, cod[62], 4, 0);
+        pack_bits(tok_ndm, 1,  0, cod[64], 4, 3);
+
+        const uint16_t wob_u = static_cast<uint16_t>(wob_x10) & 0x01FFu;
+        pack_bits(wob_u, 8, 7, cod[66], 4, 3);
+        pack_bits(wob_u, 6, 5, cod[68], 4, 3);
+        pack_bits(wob_u, 4, 3, cod[70], 4, 3);
+        pack_bits(wob_u, 2, 1, cod[72], 4, 3);
+        pack_bits(wob_u, 0, 0, cod[74], 4, 4);
+
+        const uint16_t torq_u = static_cast<uint16_t>(torque_x10) & 0x01FFu;
+        pack_bits(torq_u, 8, 5, cod[74], 3, 0);
+        pack_bits(torq_u, 4, 3, cod[79], 4, 3);
+        pack_bits(torq_u, 2, 1, cod[81], 4, 3);
+        pack_bits(torq_u, 0, 0, cod[83], 4, 4);
+
+        pack_bits(press_atm, 8, 8, cod[83], 3, 3);
+        pack_bits(press_atm, 7, 6, cod[85], 4, 3);
+        pack_bits(press_atm, 5, 4, cod[87], 4, 3);
+        pack_bits(press_atm, 3, 0, cod[89], 4, 1);
+
+        pack_bits(temp_ndm_c, 7, 7, cod[89], 0, 0);
+        pack_bits(temp_ndm_c, 6, 2, cod[90], 4, 0);
+        pack_bits(temp_ndm_c, 1, 0, cod[91], 4, 3);
+        /* Set QUAL_NDM = 1 in TEMPndm_L_R2 bit 2 to verify no bit leakage! */
+        pack_bits(1, 0, 0, cod[91], 2, 2);
+
+        pack_bits(du_mv, 12, 11, cod[91], 1, 0);
+        pack_bits(du_mv, 10, 6,  cod[92], 4, 0);
+        pack_bits(du_mv, 5,  4,  cod[94], 4, 3);
+        pack_bits(du_mv, 3,  2,  cod[96], 4, 3);
+        pack_bits(du_mv, 1,  0,  cod[98], 4, 3);
+        return cod;
+    };
+
+    dsp::FrameDecoder dec;
+    DspConfig cfg{};
+    dsp_config_default(&cfg);
+    cfg.format_id = DSP_FMT_NDM_GK_RETR;
+    dec.configure(cfg);
+
+    auto run_f2 = [&](const std::array<uint8_t, 104>& cod, int frame_no) {
+        dec.begin_frame(frame_no, 1, 95, 1.923, 0);
+        auto sink = [](const DspToolfaceEvent&) {};
+        for (int k = 0; k < 104; ++k) {
+            if (k == 1 || k == 17 || k == 33 || k == 48 || k == 63 || k == 78 || k == 93) continue;
+            dec.process_logical_vector(k, cod[static_cast<size_t>(k)], 95, 0.1, sink);
+        }
+        dec.finish_frame();
+        return dec.current_frame();
+    };
+
+    /* Frame 1: Hx=-2600 (doubled), Hy=+1450, Hz=+3100 (doubled), Volt=14.8V, NDM full set */
+    const auto cod1 = encode_format2(-2600, 1450, 3100, 1, 2, 148, 45,
+                                     900, 311, 1789, -101, 8432, -255, 250, 135, 4567);
+    const DspFrameData f1 = run_f2(cod1, 1);
+    CHECK(f1.hx == -2600 * 40);
+    CHECK(f1.hy ==  1450 * 40);
+    CHECK(f1.hz ==  3100 * 40);
+    CHECK(f1.h_total > 100000.0);
+    CHECK(f1.qual_stat == 1);
+    CHECK(std::fabs(f1.zu_deg - 67.25) < 0.05);
+    CHECK(std::fabs(f1.volt_zts - 14.8) < 1e-6);
+    CHECK(f1.vibr_zts == 45);
+    CHECK(std::fabs(f1.zu_ndm_deg - 90.0) < 1e-6);
+    CHECK(f1.rpm_ndm == 311);
+    CHECK(f1.tok_ndm == 1789);
+    CHECK(std::fabs(f1.wob_ndm - (-10.1)) < 1e-6);
+    CHECK(std::fabs(f1.peak_ndm - 84.32) < 1e-6);
+    CHECK(std::fabs(f1.torque_ndm - (-25.5)) < 1e-6);
+    CHECK(std::fabs(f1.press_ndm * 9.869232667160128 - 250.0) < 1e-6);
+    CHECK(std::fabs(f1.temp_ndm - 135.0) < 1e-6);
+    CHECK(std::fabs(f1.du_ndm - 4.567) < 1e-6);
+
+    /* Frame 2: different Hx/Hy/Hz without doubling + Battery=77% -> no bleed from Frame 1 */
+    const auto cod2 = encode_format2(300, -400, 900, 0, 9, 77, 12,
+                                     455, 120, 512, 84, 1205, 63, 180, 42, 3300);
+    const DspFrameData f2 = run_f2(cod2, 2);
+    CHECK(f2.hx == 300 * 40);
+    CHECK(f2.hy == -400 * 40);
+    CHECK(f2.hz == 900 * 40);
+    CHECK(f2.qual_stat == 0);
+    CHECK(f2.battery_pct == 77);
+    CHECK(f2.vibr_zts == 12);
+    CHECK(std::fabs(f2.zu_ndm_deg - 45.5) < 1e-6);
+    CHECK(f2.rpm_ndm == 120);
+    CHECK(f2.tok_ndm == 512);
+    CHECK(std::fabs(f2.wob_ndm - 8.4) < 1e-6);
+    CHECK(std::fabs(f2.torque_ndm - 6.3) < 1e-6);
+    CHECK(std::fabs(f2.temp_ndm - 42.0) < 1e-6);
+    CHECK(std::fabs(f2.du_ndm - 3.300) < 1e-6);
+
+    /* Formats 12 & 13: verify OBOR service word decoding (temp, volt, battery) */
+    for (int fmt : { static_cast<int>(DSP_FMT_STD), static_cast<int>(DSP_FMT_STD_RETR) }) {
+        cfg.format_id = fmt;
+        dec.configure(cfg);
+        const bool r12 = (fmt == DSP_FMT_STD);
+        const int idx[5] = { r12 ? 1 : 2, r12 ? 6 : 7, r12 ? 10 : 12, r12 ? 15 : 17, r12 ? 19 : 22 };
+        auto send_obor = [&](uint8_t mode, uint16_t val) {
+            std::array<uint8_t, 37> v{};
+            v[0] = mode & 0x0Fu;
+            pack_bits(val, 9, 8, v[static_cast<size_t>(idx[0])], 4, 3);
+            pack_bits(val, 7, 6, v[static_cast<size_t>(idx[1])], 4, 3);
+            pack_bits(val, 5, 4, v[static_cast<size_t>(idx[2])], 4, 3);
+            pack_bits(val, 3, 2, v[static_cast<size_t>(idx[3])], 4, 3);
+            pack_bits(val, 1, 0, v[static_cast<size_t>(idx[4])], 4, 3);
+            dec.begin_frame(1, 1, 95, 1.923, 0);
+            auto sink = [](const DspToolfaceEvent&) {};
+            const int total = r12 ? 33 : 37;
+            for (int k = 0; k < total; ++k) {
+                if (!r12 && (k == 1 || k == 11 || k == 21 || k == 30)) continue;
+                dec.process_logical_vector(k, v[static_cast<size_t>(k)], 95, 0.1, sink);
+            }
+            return dec.current_frame();
+        };
+        const DspFrameData ft = send_obor(1, 62);
+        CHECK(std::fabs(ft.temp_zts - 62.0) < 1e-6);
+        const DspFrameData fv = send_obor(2, 124);
+        CHECK(std::fabs(fv.volt_zts - 12.4) < 1e-6);
+        const DspFrameData fb = send_obor(9, 88);
+        CHECK(fb.battery_pct == 88);
+    }
+
+    ++g_tests_passed;
+    std::printf("[PASS] test_format2_and_format12_13_full_decode\n");
+}
+
+// ============================================================================
+// Test 26 (DSP-04): LegacyStreamFramer splits pre/post-gap blocks & carries discontinuity
+// ============================================================================
+void test_legacy_stream_framer_discontinuity_and_block_split() {
+    auto make_pkt32 = [](int32_t s, uint8_t trailer = 0xFFu) -> std::array<uint8_t, 6> {
+        const uint32_t u = static_cast<uint32_t>(s);
+        return {
+            0x00u,
+            static_cast<uint8_t>((u >> 24) & 0xFFu),
+            static_cast<uint8_t>((u >> 16) & 0xFFu),
+            static_cast<uint8_t>((u >> 8)  & 0xFFu),
+            static_cast<uint8_t>(u & 0xFFu),
+            trailer
+        };
+    };
+
+    dsp::LegacyStreamFramer framer;
+    framer.reset(32);
+
+    /* Case A: 2 clean packets + 3 garbage bytes + 2 valid post-gap packets in ONE feed */
+    std::vector<uint8_t> stream;
+    for (int32_t v : { 1000, -2000 }) {
+        auto p = make_pkt32(v);
+        stream.insert(stream.end(), p.begin(), p.end());
+    }
+    stream.push_back(0xAAu);
+    stream.push_back(0x55u);
+    stream.push_back(0xFFu); /* trailer preceding valid post-gap packet */
+    for (int32_t v : { 3000, 4000 }) {
+        auto p = make_pkt32(v);
+        stream.insert(stream.end(), p.begin(), p.end());
+    }
+    framer.feed(stream.data(), stream.size());
+
+    double out[16]{};
+    int32_t ovf = 0;
+    uint32_t pkts = 0;
+    /* Block 1 MUST return ONLY pre-gap samples with overflow == 0 */
+    int32_t n1 = framer.read(out, 16, &ovf, &pkts);
+    CHECK(n1 == 2);
+    CHECK(ovf == 0);
+    CHECK(out[0] == 1000.0 && out[1] == -2000.0);
+    CHECK(framer.discontinuity_pending());
+
+    /* Block 2 MUST return post-gap samples with Discontinuity (bit 1) set */
+    int32_t n2 = framer.read(out, 16, &ovf, &pkts);
+    CHECK(n2 == 2);
+    CHECK((ovf & dsp::usov2::Receiver::Discontinuity) != 0);
+    CHECK((ovf & dsp::usov2::Receiver::Overflow) == 0);
+    CHECK(out[0] == 3000.0 && out[1] == 4000.0);
+    CHECK(!framer.discontinuity_pending());
+
+    /* Case B: Corruption with 0 post-gap packets carries pending discontinuity to next valid feed */
+    const uint8_t garbage[] = { 0x11u, 0x22u, 0x33u, 0xFFu };
+    framer.feed(garbage, sizeof(garbage));
+    int32_t n3 = framer.read(out, 16, &ovf, &pkts);
+    CHECK(n3 == 0);
+    CHECK(framer.discontinuity_pending());
+
+    auto p5 = make_pkt32(5555);
+    framer.feed(p5.data(), p5.size());
+    int32_t n4 = framer.read(out, 16, &ovf, &pkts);
+    CHECK(n4 == 1);
+    CHECK(out[0] == 5555.0);
+    CHECK((ovf & dsp::usov2::Receiver::Discontinuity) != 0);
+
+    /* Case C: Normal packet followed by 0xFE overflow packet splits cleanly */
+    auto pn = make_pkt32(777, 0xFFu);
+    auto po = make_pkt32(0x7FFFFFFF, 0xFEu);
+    std::vector<uint8_t> mixed;
+    mixed.insert(mixed.end(), pn.begin(), pn.end());
+    mixed.insert(mixed.end(), po.begin(), po.end());
+    framer.feed(mixed.data(), mixed.size());
+    int32_t n5 = framer.read(out, 16, &ovf, &pkts);
+    CHECK(n5 == 1 && out[0] == 777.0 && ovf == 0);
+    int32_t n6 = framer.read(out, 16, &ovf, &pkts);
+    CHECK(n6 == 1 && (ovf & dsp::usov2::Receiver::Overflow) != 0);
+
+    ++g_tests_passed;
+    std::printf("[PASS] test_legacy_stream_framer_discontinuity_and_block_split\n");
+}
+
+// ============================================================================
+// Test 27 (DSP-06 & DSP-07): Overflow segment isolation & unified virtual locked_profile axis
+// ============================================================================
+void test_overflow_segment_isolation_and_profile_axis() {
+    /* 27a. Verify overflow block is isolated in its own segment between clean pre/post segments */
+    struct SegCapture {
+        std::vector<int64_t> segments;
+        std::vector<int32_t> flags;
+    } cap;
+    DspCallbacks cb{};
+    cb.user_data = &cap;
+    cb.on_signal = [](const DspSignalBlock* blk, void* u) {
+        auto* c = static_cast<SegCapture*>(u);
+        const DspHistoryBlock* hb = dsp_history_block_v1();
+        CHECK(hb != nullptr);
+        c->segments.push_back(hb->segment);
+        c->flags.push_back(blk->overflow_flag);
+    };
+    DspConfig cfg{};
+    dsp_config_default(&cfg);
+    DspEngine* eng = dsp_create(&cfg, &cb);
+    CHECK(eng != nullptr);
+    double block[16]{};
+    CHECK(dsp_push_samples(eng, block, 16, 0) == DSP_OK);
+    CHECK(dsp_push_samples(eng, block, 16, dsp::usov2::Receiver::Overflow) == DSP_OK);
+    CHECK(dsp_push_samples(eng, block, 16, 0) == DSP_OK);
+    CHECK(cap.segments.size() == 3);
+    CHECK(cap.segments[0] < cap.segments[1]);
+    CHECK(cap.segments[1] < cap.segments[2]);
+    CHECK(cap.flags[0] == 0 && (cap.flags[1] & 1) != 0 && cap.flags[2] == 0);
+    dsp_destroy(eng);
+
+    /* 27b. Verify locked_profile[53] uses unified virtual-sample axis across large step_h ratios */
+    auto measure_half_width = [](double fs, double carrier) -> int {
+        const double step_h = dsp::compute_nominal_step_h(fs, carrier, DSP_SRC_LEGACY_SERIAL);
+        std::vector<uint8_t> codes(37, 5u);
+        codes[1] = codes[11] = codes[21] = codes[30] = 255u;
+        const auto sig = synthesize_frames(0, +1, {codes}, step_h, 1000.0, 0.0, 200);
+        DspConfig c{};
+        dsp_config_default(&c);
+        c.format_id         = DSP_FMT_STD_RETR;
+        c.carrier_freq_hz   = carrier;
+        c.sample_rate_hz    = fs;
+        c.corrector_enabled = 0;
+        c.enable_step_track = 0;
+        DspEngine* e = dsp_create(&c, nullptr);
+        CHECK(e != nullptr);
+        CHECK(dsp_set_pc_filter_mode(e, -1) == DSP_OK);
+        for (size_t i = 0; i < sig.size(); i += 250) {
+            CHECK(dsp_push_samples(e, sig.data() + i, static_cast<int32_t>(std::min<size_t>(250, sig.size() - i)), 0) == DSP_OK);
+        }
+        int32_t prof[53]{};
+        CHECK(dsp_get_locked_profile(e, prof, 53) == 53);
+        CHECK(prof[26] >= 90);
+        int width = 0;
+        for (int i = 0; i < 53; ++i) {
+            if (prof[i] >= 50) ++width;
+        }
+        dsp_destroy(e);
+        return width;
+    };
+    const int w_fast = measure_half_width(400.0, 16.0); /* step_h ~ 0.945 */
+    const int w_slow = measure_half_width(250.0, 1.8);  /* step_h ~ 5.347 */
+    CHECK(w_fast >= 9 && w_fast <= 17);
+    CHECK(std::abs(w_fast - w_slow) <= 2);
+
+    /* 27c. Verify build_sp_reference_profile respects source_type and independent hpf_enabled */
+    const auto p_new = dsp::build_sp_reference_profile(256.0, 16.0, 0, false, true, 26, 4, DSP_SRC_NEW_ADC32);
+    CHECK(p_new.mean.size() == 53);
+    CHECK(p_new.mean[26] > 0.85);
+    CHECK(p_new.hpf_enabled && !p_new.pc_filter_enabled);
+
+    ++g_tests_passed;
+    std::printf("[PASS] test_overflow_segment_isolation_and_profile_axis (w_16Hz=%d, w_1.8Hz=%d)\n", w_fast, w_slow);
+}
+
+// ============================================================================
+// Test 28 (DSP-01 & DSP-02): Safe repeated start/stop on same handle & thread-safe step_h
+// ============================================================================
+void test_engine_lifecycle_restart_and_sync_op_guards() {
+    DspConfig cfg{};
+    dsp_config_default(&cfg);
+    std::snprintf(cfg.port_or_path, sizeof(cfg.port_or_path), "NONEXISTENT_COM_9999");
+
+    DspEngine* eng = dsp_create(&cfg, nullptr);
+    CHECK(eng != nullptr);
+
+    /* Repeated failed starts & stops on the same handle must never terminate or leave running==1 */
+    CHECK(dsp_start(eng) == DSP_ERR_PORT_OPEN);
+    CHECK(dsp_is_running(eng) == 0);
+    CHECK(dsp_start(eng) == DSP_ERR_PORT_OPEN);
+    CHECK(dsp_is_running(eng) == 0);
+    dsp_stop(eng);
+    CHECK(dsp_is_running(eng) == 0);
+
+    /* Sync V2 commands on a stopped engine cleanly return NOT_FOUND */
+    CHECK(dsp_uso_recalibrate(eng) == DSP_ERR_NOT_FOUND);
+    CHECK(dsp_uso_reset_adc(eng) == DSP_ERR_NOT_FOUND);
+
+    /* Concurrent dsp_get_step_h() + dsp_configure() stress test */
+    std::atomic<bool> done{false};
+    std::thread reader([&]() {
+        while (!done.load()) {
+            const double h = dsp_get_step_h(eng);
+            CHECK(std::isfinite(h) && h > 0.0);
+        }
+    });
+    for (int i = 0; i < 60; ++i) {
+        cfg.carrier_freq_hz = (i % 2 == 0) ? 16.0 : 5.0;
+        CHECK(dsp_configure(eng, &cfg) == DSP_OK);
+    }
+    done.store(true);
+    reader.join();
+
+    dsp_destroy(eng);
+    ++g_tests_passed;
+    std::printf("[PASS] test_engine_lifecycle_restart_and_sync_op_guards\n");
+}
+
 } // namespace
 
 int main() {
@@ -2352,6 +2768,10 @@ int main() {
     test_phase_jump_air_to_direct_recenter_without_reset();
     test_rm_quality_verifies_sp_hypothesis_and_rejects_sidelobe();
     test_toolface_reports_min_pair_reliability();
+    test_format2_and_format12_13_full_decode();
+    test_legacy_stream_framer_discontinuity_and_block_split();
+    test_overflow_segment_isolation_and_profile_axis();
+    test_engine_lifecycle_restart_and_sync_op_guards();
     std::printf("=== ALL %d TESTS PASSED ===\n", g_tests_passed);
     return 0;
 }

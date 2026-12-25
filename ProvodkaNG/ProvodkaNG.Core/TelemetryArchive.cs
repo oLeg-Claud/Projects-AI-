@@ -21,7 +21,7 @@ public sealed record RecoveredFrame(int Segment, double SpSample, double SpSecon
 
 // One writer per run session. Raw and filtered doubles are separate little-endian arrays.
 // The filtered stream is a checkpoint of the actual live front end, including warm-up.
-public sealed class TelemetryArchive : IDisposable
+public sealed class TelemetryArchive : IDisposable, IAsyncDisposable
 {
     private sealed record Plan(int Segment, long Origin, double Reference, DateTimeOffset Utc,
         double Delay, DspSettings Settings, byte[] Grid);
@@ -183,10 +183,37 @@ public sealed class TelemetryArchive : IDisposable
         });
     }
 
+    public bool LastCloseTimedOut { get; private set; }
+    public bool IsCompleted => _writer.IsCompleted;
+
     public void Dispose()
     {
         _queue.Writer.TryComplete();
-        _writer.GetAwaiter().GetResult();
+        try
+        {
+            if (!_writer.Wait(TimeSpan.FromSeconds(10)))
+            {
+                LastCloseTimedOut = true;
+                _status("Предупреждение: запись архива УСО32 не успела завершиться за 10 с");
+            }
+        }
+        catch
+        {
+            // Never crash shutdown if archive writer faulted
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _queue.Writer.TryComplete();
+        try
+        {
+            await _writer.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Never crash shutdown if archive writer faulted
+        }
     }
 
     public static IEnumerable<RecoveredFrame> Read(string runDirectory)
@@ -200,6 +227,11 @@ public sealed class TelemetryArchive : IDisposable
             while (reader.ReadLine() is { } row) yield return JsonSerializer.Deserialize<RecoveredFrame>(row, Json)!;
         }
     }
+
+    /// <summary>Read-only projection of raw recovered measurements for the selected run.
+    /// Storage remains in the instrument coordinate system, including after rebuild.</summary>
+    public static IEnumerable<RecoveredFrame> ReadForDisplay(string runDirectory, double offsetDeg)
+        => Read(runDirectory).Select(row => ArchivedToolfaceProjection.Project(row, offsetDeg));
 
     public void Rebuild() => Post(() =>
     {

@@ -94,7 +94,8 @@ uint16_t uso_v2_dr_nominal_dhz(uint8_t dr_code, uint32_t adc_clock_hz, bool chop
         default:             return 0u;
     }
 
-    if (adc_clock_hz == 0u) adc_clock_hz = 7372800u;
+    /* Unknown ADC clock (0 Hz) must NEVER be silently substituted with 7.3728 MHz / 400 SPS. */
+    if (adc_clock_hz == 0u) return 0u;
 
     /* Scale proportionally to actual ADC clock (e.g. 4.608 MHz -> 0.625x -> 400 SPS becomes 250.0 SPS) */
     uint64_t scaled = ((uint64_t)base_dhz * (uint64_t)adc_clock_hz + 3686400ull) / 7372800ull;
@@ -114,7 +115,13 @@ void uso_v2_select_adaptive_rate(
 )
 {
     if (carrier_freq_mhz < 500u) carrier_freq_mhz = 5000u;
-    if (adc_clock_hz == 0u) adc_clock_hz = 7372800u;
+    if (adc_clock_hz == 0u) {
+        if (out_dr_code)    *out_dr_code    = 0u;
+        if (out_decim)      *out_decim      = 0u;
+        if (out_batch)      *out_batch      = 0u;
+        if (out_eff_fs_dhz) *out_eff_fs_dhz = 0u;
+        return;
+    }
 
     /* Virtual grid rate in 0.1 Hz units = 26 * f_carrier (DLPOL_R = 13 per half-period).
      * Target Fs >= 1.15 * virtual_rate (or >= 0.95x for 16 Hz where 400 SPS gives 12.5 sps/bit). */
@@ -522,7 +529,7 @@ uso_v2_parse_res_t uso_v2_parser_feed(
 
 bool uso_v2_resolve_config(const uso_v2_config_t *cfg, uint32_t clk_hz, uso_v2_start_rsp_t *out)
 {
-    if (!cfg || !out) return false;
+    if (!cfg || !out || clk_hz == 0u) return false;
     if (cfg->pga_gain > 5u || cfg->adc_filter > USO_V2_FLT_FIR || cfg->dsp_lpf_mode > USO_V2_LPF_LEGACY10) {
         return false;
     }
@@ -552,8 +559,8 @@ bool uso_v2_resolve_config(const uso_v2_config_t *cfg, uint32_t clk_hz, uso_v2_s
 
     uint16_t hw_fs_dhz = uso_v2_dr_nominal_dhz(dr_code, clk_hz, chop);
     if (hw_fs_dhz == 0u) return false;
-    // Static legacy coefficients are designed only for 400 Hz.
-    if (cfg->dsp_lpf_mode == USO_V2_LPF_LEGACY10 && hw_fs_dhz != 4000u) return false;
+    // Static legacy Butterworth-10 coefficients are generated for both 400 Hz (internal) and 250 Hz (external).
+    if (cfg->dsp_lpf_mode == USO_V2_LPF_LEGACY10 && hw_fs_dhz != 4000u && hw_fs_dhz != 2500u) return false;
     eff_fs_dhz = (uint16_t)(hw_fs_dhz / decim);
     if (eff_fs_dhz == 0u) return false;
 

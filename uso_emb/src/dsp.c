@@ -69,18 +69,34 @@ void uso_filter_set_hp_cutoff(uso_filter_t *f, double hpf_cutoff_hz)
     compute_hp_coeffs(f, hpf_cutoff_hz);
 }
 
-bool uso_filter_init(uso_filter_t *f, uint8_t code, bool hp)
+bool uso_filter_init_for_rate(uso_filter_t *f, uint8_t code, bool hp, double fs_hz)
 {
     int index = uso_frequency_index(code);
     if (!f || index < 0) return false;
+    const double (*table)[5][5] = NULL;
+    double nominal_fs = 0.0;
+    if (fabs(fs_hz - 400.0) <= 0.5) {
+        table = filter_sos;
+        nominal_fs = 400.0;
+    } else if (fabs(fs_hz - 250.0) <= 0.5) {
+        table = filter_sos_250;
+        nominal_fs = 250.0;
+    } else {
+        return false;
+    }
     memset(f, 0, sizeof(*f));
-    f->fs_hz = (double)USO_SAMPLE_RATE_HZ;
-    f->sos = filter_sos[index];
+    f->fs_hz = nominal_fs;
+    f->sos = table[index];
     f->sos_count = 5u;
     f->decim_factor = 1u;
     compute_hp_coeffs(f, USO_HP_CUTOFF_HZ);
     uso_filter_hp(f, hp);
     return true;
+}
+
+bool uso_filter_init(uso_filter_t *f, uint8_t code, bool hp)
+{
+    return uso_filter_init_for_rate(f, code, hp, (double)USO_SAMPLE_RATE_HZ);
 }
 
 bool uso_filter_init_ex(
@@ -94,7 +110,9 @@ bool uso_filter_init_ex(
 {
     if (!f || fs_hz < 10.0 || fs_hz > 40000.0) return false;
     if (decim_factor < 1u || decim_factor > 16u) return false;
-    if (lpf_mode == USO_V2_LPF_LEGACY10 && fabs(fs_hz - USO_SAMPLE_RATE_HZ) > 0.01) return false;
+    const bool legacy_is_400 = fabs(fs_hz - 400.0) <= 0.5;
+    const bool legacy_is_250 = fabs(fs_hz - 250.0) <= 0.5;
+    if (lpf_mode == USO_V2_LPF_LEGACY10 && !legacy_is_400 && !legacy_is_250) return false;
 
     memset(f, 0, sizeof(*f));
     f->fs_hz = fs_hz;
@@ -120,7 +138,7 @@ bool uso_filter_init_ex(
         f->sos = f->dyn_sos;
         f->sos_count = 2u;
     } else if (lpf_mode == USO_V2_LPF_LEGACY10) {
-        /* Pick closest cutoff from committed 14-entry Fs=400 Hz table */
+        /* Pick closest cutoff from committed 14-entry Fs=400 Hz or Fs=250 Hz table */
         int best = 0;
         double best_diff = 1e9;
         double target = (lpf_cutoff_hz > 0.5) ? lpf_cutoff_hz : 20.0;
@@ -131,7 +149,7 @@ bool uso_filter_init_ex(
                 best = i;
             }
         }
-        f->sos = filter_sos[best];
+        f->sos = legacy_is_250 ? filter_sos_250[best] : filter_sos[best];
         f->sos_count = 5u;
     } else {
         return false;

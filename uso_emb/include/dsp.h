@@ -18,9 +18,10 @@ typedef struct {
     double  decim_accum;
 } uso_filter_t;
 
-/* Legacy API (100% preserved) */
+/* Legacy API (100% preserved; _for_rate supports both 400 Hz internal and 250 Hz external clock) */
 int uso_frequency_index(uint8_t code);
 bool uso_filter_init(uso_filter_t *f, uint8_t code, bool hp);
+bool uso_filter_init_for_rate(uso_filter_t *f, uint8_t code, bool hp, double fs_hz);
 void uso_filter_hp(uso_filter_t *f, bool enabled);
 int32_t uso_filter_step(uso_filter_t *f, int32_t input);
 unsigned uso_pack_sample(int32_t value, bool bits32, uint8_t out[6]);

@@ -106,6 +106,7 @@ public sealed partial class CreateVisitDialogViewModel : ObservableObject
     [ObservableProperty] private string _pad = string.Empty;
     [ObservableProperty] private string _wellName = string.Empty;
     [ObservableProperty] private string _country = "RU";
+    [ObservableProperty] private string _timeZone = string.Empty;
     [ObservableProperty] private string _operatorName = string.Empty;
     [ObservableProperty] private string _region = string.Empty;
     [ObservableProperty] private string _altitudeText = "0";
@@ -128,6 +129,7 @@ public sealed partial class CreateVisitDialogViewModel : ObservableObject
     [ObservableProperty] private string _padError = string.Empty;
     [ObservableProperty] private string _wellNameError = string.Empty;
     [ObservableProperty] private string _countryError = string.Empty;
+    [ObservableProperty] private string _timeZoneError = string.Empty;
     [ObservableProperty] private string _altitudeError = string.Empty;
     [ObservableProperty] private string _wellboreNameError = string.Empty;
     [ObservableProperty] private string _plannedMdError = string.Empty;
@@ -218,6 +220,7 @@ public sealed partial class CreateVisitDialogViewModel : ObservableObject
             Pad = Pad.Trim(),
             Name = WellName.Trim(),
             Country = Country.Trim(),
+            TimeZone = TimeZone.Trim(),
             OperatorName = OperatorName.Trim(),
             Region = Region.Trim(),
             AltitudeM = altitude
@@ -272,6 +275,11 @@ public sealed partial class CreateVisitDialogViewModel : ObservableObject
 
         CountryError = string.IsNullOrWhiteSpace(Country) ? "Обязательное поле well.xml (<country>)" : string.Empty;
         if (!string.IsNullOrEmpty(CountryError)) missing.Add("Страна");
+
+        TimeZoneError = WitsmlXmlSerializer.IsValidTimeZone(TimeZone)
+            ? string.Empty
+            : "Укажите стандартный часовой пояс скважины (Z или ±HH:MM, например +05:00)";
+        if (!string.IsNullOrEmpty(TimeZoneError)) missing.Add("Часовой пояс скважины");
 
         AltitudeError = string.IsNullOrWhiteSpace(AltitudeText) || TryParseDouble(AltitudeText, out _)
             ? string.Empty
@@ -425,6 +433,7 @@ public sealed partial class CreateVisitDialogViewModel : ObservableObject
     partial void OnPadChanged(string value) { UpdateAutoFolderName(); Revalidate(); }
     partial void OnWellNameChanged(string value) { UpdateAutoFolderName(); Revalidate(); }
     partial void OnCountryChanged(string value) => Revalidate();
+    partial void OnTimeZoneChanged(string value) => Revalidate();
     partial void OnAltitudeTextChanged(string value) => Revalidate();
     partial void OnWellboreNameChanged(string value) { UpdateAutoFolderName(); Revalidate(); }
     partial void OnWellboreStatusChanged(string value) => Revalidate();

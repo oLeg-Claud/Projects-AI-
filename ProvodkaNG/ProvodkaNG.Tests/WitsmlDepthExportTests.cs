@@ -46,6 +46,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
             Pad = "Куст 12",
             Name = "Скв 1205",
             OperatorName = "Газпромнефть",
+            TimeZone = "+05:00",
             AltitudeM = 74.5
         };
         var wb = new WellborePassport
@@ -77,7 +78,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
         Assert.True(File.Exists(Path.Combine(created.RootDirectory, "Рейс_01", "trajectory_run01.xml")));
         Assert.True(File.Exists(Path.Combine(created.RootDirectory, "Рейс_01", "log_depth_run01.xml")));
         Assert.True(File.Exists(Path.Combine(created.RootDirectory, "Рейс_01", "log_time_run01.xml")));
-        Assert.True(File.Exists(Path.Combine(created.RootDirectory, "Рейс_01", "message_run01.xml")));
+        Assert.False(File.Exists(Path.Combine(created.RootDirectory, "Рейс_01", "message_run01.xml"))); // created lazily after the first real message
         Assert.True(Directory.Exists(Path.Combine(created.RootDirectory, "Рейс_01", "raw")));
 
         // Verify strict WITSML 1.4.1.1 namespace & version
@@ -98,6 +99,66 @@ public sealed class WitsmlDepthExportTests : IDisposable
     }
 
     [Fact]
+    public async Task RunCreationCommand_RequiresMeasuredOffsetForEveryRun_AndRetainsItOnReopen()
+    {
+        using var vm = new MainWindowViewModel(
+            engineFactory: _ => new StubEngineClient(), uiDispatcher: a => a(),
+            usoScanner: () => new UsoProbeResult("COM1", false, 0, DspStatusCode.PortOpenError),
+            autoStart: false, stateFilePath: Path.Combine(_tempRoot, "dialog-state.json"));
+        var project = vm.CreateProjectInDirectory(_tempRoot, timeZone: "+05:00", createNamedSubfolder: true);
+
+        // No modal or user cancellation must never create a zero-offset run.
+        await vm.CreateNewRunCommand.ExecuteAsync(null);
+        Assert.Empty(project.Runs);
+        vm.ShowCreateRunDialogAsync = _ => Task.FromResult<CreateRunDialogResult?>(null);
+        await vm.CreateNewRunCommand.ExecuteAsync(null);
+        Assert.Empty(project.Runs);
+
+        int calls = 0;
+        vm.ShowCreateRunDialogAsync = dlg =>
+        {
+            calls++;
+            Assert.Equal(calls, dlg.NextRunNumber);
+            Assert.Empty(dlg.ToolfaceOffsetText);
+            Assert.False(dlg.CanCreate);
+            dlg.ToolfaceOffsetText = "NaN";
+            dlg.ToolfaceOffsetConfirmed = true;
+            Assert.False(dlg.TryBuildResult(out _));
+            dlg.ToolfaceOffsetText = calls == 1 ? "-3,123456789012345" : "0";
+            Assert.False(dlg.ToolfaceOffsetConfirmed); // editing the sign/value invalidates confirmation
+            Assert.False(dlg.TryBuildResult(out _));
+            dlg.ToolfaceOffsetConfirmed = true;
+            Assert.True(dlg.TryBuildResult(out var result));
+            return Task.FromResult(result);
+        };
+        await vm.CreateNewRunCommand.ExecuteAsync(null);
+        await vm.CreateNewRunCommand.ExecuteAsync(null);
+        Assert.Equal(2, calls);
+        var reopened = vm.ProjectStore.OpenProject(project.RootDirectory);
+        Assert.Collection(reopened.Runs,
+            r => Assert.Equal(-3.123456789012345, r.BhaRun.ToolfaceOffsetDeg),
+            r => Assert.Equal(0.0, r.BhaRun.ToolfaceOffsetDeg));
+    }
+
+    [Fact]
+    public void BhaRunOffset_LegacyAbsentIsZero_ButMalformedValueDoesNotSilentlyBecomeZero()
+    {
+        var doc = WitsmlXmlSerializer.SerializeBhaRun(new BhaRunPassport { ToolfaceOffsetDeg = -23.5 }, "W", "B");
+        var field = doc.Descendants().Single(e => e.Name.LocalName == "toolfaceOffsetDeg");
+        Assert.Equal("dega", (string?)field.Attribute("uom"));
+        foreach (var invalid in new[] { "", "bad", "NaN", "Infinity" })
+        {
+            field.Value = invalid;
+            Assert.Throws<InvalidDataException>(() => WitsmlXmlSerializer.DeserializeBhaRun(doc));
+        }
+        field.Value = "25";
+        field.SetAttributeValue("uom", "rad");
+        Assert.Throws<InvalidDataException>(() => WitsmlXmlSerializer.DeserializeBhaRun(doc));
+        field.Remove();
+        Assert.Equal(0.0, WitsmlXmlSerializer.DeserializeBhaRun(doc).ToolfaceOffsetDeg);
+    }
+
+    [Fact]
     public void WitsmlXmlSerializer_ConformsToWitsml1411XsdRules_AndBlocksEmptyLogOutbox()
     {
         var ns = WitsmlXmlSerializer.Ns;
@@ -109,6 +170,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
             Name = "Скв 1205",
             OperatorName = "", // empty str32 -> MUST be omitted
             Region = "   ",    // whitespace str32 -> MUST be omitted
+            TimeZone = "+05:00",
             AltitudeM = 74.5
         };
         var wb = new WellborePassport { Name = "Ствол 1" };
@@ -116,17 +178,26 @@ public sealed class WitsmlDepthExportTests : IDisposable
         Assert.Empty(ws.Runs);
         store.CreateNextRun(ws);
 
-        // 1. well.xml: no empty <operator>/<region>, <wellheadElevation> AFTER <wellLocation>, uid on <extensionNameValue>
+        // 1. well.xml: no empty <operator>/<region>, mandatory <timeZone>, <wellheadElevation> BEFORE <wellLocation>, pad in <extensionAny>
         var wellDoc = XDocument.Load(Path.Combine(ws.RootDirectory, "well.xml"));
         var wellEl = wellDoc.Root!.Element(ns + "well")!;
         Assert.Null(wellEl.Element(ns + "operator"));
         Assert.Null(wellEl.Element(ns + "region"));
+        Assert.Equal("+05:00", wellEl.Element(ns + "timeZone")?.Value);
         var wellChildNames = wellEl.Elements().Select(e => e.Name.LocalName).ToList();
-        int locIdx = wellChildNames.IndexOf("wellLocation");
+        int tzIdx = wellChildNames.IndexOf("timeZone");
         int elevIdx = wellChildNames.IndexOf("wellheadElevation");
-        Assert.True(locIdx >= 0 && elevIdx > locIdx, "<wellheadElevation> must appear after <wellLocation>");
+        int locIdx = wellChildNames.IndexOf("wellLocation");
+        Assert.True(tzIdx >= 0 && elevIdx > tzIdx && locIdx > elevIdx, "<timeZone> -> <wellheadElevation> -> <wellLocation> required by grp_well.xsd");
         foreach (var ext in wellDoc.Descendants(ns + "extensionNameValue"))
             Assert.False(string.IsNullOrWhiteSpace((string?)ext.Attribute("uid")));
+
+        // 1b. bharun.xml: <numBitRun> BEFORE <reasonTrip> per grp_bhaRun.xsd
+        var bhaDoc = XDocument.Load(Path.Combine(ws.RootDirectory, "Рейс_01", "bharun.xml"));
+        var bhaChildNames = bhaDoc.Root!.Element(ns + "bhaRun")!.Elements().Select(e => e.Name.LocalName).ToList();
+        int numBitIdx = bhaChildNames.IndexOf("numBitRun");
+        int reasonIdx = bhaChildNames.IndexOf("reasonTrip");
+        Assert.True(numBitIdx >= 0 && reasonIdx > numBitIdx, "<numBitRun> must precede <reasonTrip> per grp_bhaRun.xsd");
 
         // 2. wellbore.xml: mandatory uid on every <extensionNameValue>
         var wbDoc = XDocument.Load(Path.Combine(ws.RootDirectory, "wellbore.xml"));
@@ -172,19 +243,23 @@ public sealed class WitsmlDepthExportTests : IDisposable
         Assert.False(dlg.CanCreate);
         Assert.False(dlg.TryBuildResult(out _));
 
-        // Fill well.xml required fields, leave wellbore.xml name empty -> still invalid
+        // Fill well.xml required fields except TimeZone, leave wellbore.xml name empty -> still invalid
         dlg.Field = "Приобское";
         dlg.Pad = "Куст 24";
         dlg.WellName = "Скв 2401";
+        Assert.Equal(string.Empty, dlg.TimeZone);
         Assert.False(dlg.AreRequiredFieldsValid);
 
-        // Fill wellbore name, enter invalid geomagnetic H_op -> still invalid
+        // Fill wellbore name, enter invalid geomagnetic H_op and invalid TimeZone -> still invalid
         dlg.WellboreName = "Ствол 1";
+        dlg.TimeZone = "UTC+5";
+        Assert.False(string.IsNullOrEmpty(dlg.TimeZoneError));
         dlg.RefHopNtText = "100";
         Assert.False(dlg.AreRequiredFieldsValid);
         Assert.False(string.IsNullOrEmpty(dlg.RefHopNtError));
 
-        // Fix H_op -> all required well.xml + wellbore.xml fields valid
+        // Fix TimeZone and H_op -> all required well.xml + wellbore.xml fields valid
+        dlg.TimeZone = "+05:00";
         dlg.RefHopNtText = "53400";
         dlg.RefDipDegText = "73.5";
         dlg.RefDecDegText = "11.2";
@@ -228,6 +303,10 @@ public sealed class WitsmlDepthExportTests : IDisposable
         // Create Run 1 via CreateRunDialogViewModel -> validates bharun.xml required fields & persists XML
         var runDlg = vm.BuildCreateRunDialogViewModel();
         Assert.Equal(1, runDlg.NextRunNumber);
+        Assert.False(runDlg.CanCreate);
+        runDlg.ToolfaceOffsetText = "−12,3456789012345";
+        Assert.False(runDlg.CanCreate);
+        runDlg.ToolfaceOffsetConfirmed = true;
         Assert.True(runDlg.CanCreate);
 
         runDlg.BhaDescription = "";
@@ -280,6 +359,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
         var reopenedWithRun = vm.ProjectStore.OpenProject(ws.RootDirectory);
         Assert.Single(reopenedWithRun.Runs);
         Assert.Equal("Смена долота", reopenedWithRun.Runs[0].BhaRun.ReasonTrip);
+        Assert.Equal(-12.3456789012345, reopenedWithRun.Runs[0].BhaRun.ToolfaceOffsetDeg);
         Assert.Equal(155.6, reopenedWithRun.Runs[0].BhaRun.BitDiameterMm, 2);
         Assert.Equal(1450.5, reopenedWithRun.Runs[0].BhaRun.StartMdM, 2);
         Assert.Equal(11.8, reopenedWithRun.Runs[0].BhaRun.Offsets.MkonecZtsM, 3);
@@ -317,7 +397,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
     public void WitsmlProjectStore_MultiRunStitching_ExcludesRejectedAndResolvesOverlap()
     {
         var store = new WitsmlProjectStore();
-        var ws = store.CreateProject(_tempRoot, new WellPassport { Name = "W1" }, new WellborePassport { Name = "WB1" });
+        var ws = store.CreateProject(_tempRoot, new WellPassport { Name = "W1", TimeZone = "+05:00" }, new WellborePassport { Name = "WB1" });
         var run1 = store.CreateNextRun(ws);
 
         store.AddOrUpdateStation(ws, run1, new TrajectoryStationRecord { Uid = "st1", MdM = 100.0, BitMdM = 112.5, InclinationDeg = 2.0, AzimuthTrueDeg = 90.0, IsApproved = true });
@@ -349,7 +429,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
     public async Task WitsmlOutbox_DeletesOnlyOnResultOne_AndRetainsOnError()
     {
         var store = new WitsmlProjectStore();
-        var ws = store.CreateProject(_tempRoot, new WellPassport { Name = "W_OB" }, new WellborePassport { Name = "WB1" });
+        var ws = store.CreateProject(_tempRoot, new WellPassport { Name = "W_OB", TimeZone = "+05:00" }, new WellborePassport { Name = "WB1" });
         var run1 = store.CreateNextRun(ws);
         store.AddOrUpdateStation(ws, run1, new TrajectoryStationRecord { MdM = 300.0, BitMdM = 312.5, InclinationDeg = 12.0, AzimuthTrueDeg = 180.0 });
         Assert.Single(ws.Outbox);
@@ -468,7 +548,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
         var store = new WitsmlProjectStore();
         var ws = store.CreateProject(
             _tempRoot,
-            new WellPassport { Field = "Приобское", Pad = "К1", Name = "Скв1", OperatorName = "Оператор" },
+            new WellPassport { Field = "Приобское", Pad = "К1", Name = "Скв1", OperatorName = "Оператор", TimeZone = "+05:00" },
             new WellborePassport { Name = "Ст1", RefHopNt = 51000, RefDipDeg = 72, RefDecDeg = 8.5, RefAzOpDeg = 90.0 });
 
         var run = store.CreateNextRun(ws);
@@ -565,7 +645,7 @@ public sealed class WitsmlDepthExportTests : IDisposable
         vm.WellboreRefHopNt = 53100.0;
         vm.WellboreRefDecDeg = 11.5;
 
-        var ws = vm.CreateProjectInDirectory(_tempRoot, createNamedSubfolder: true);
+        var ws = vm.CreateProjectInDirectory(_tempRoot, timeZone: "+05:00", createNamedSubfolder: true);
         Assert.True(vm.HasActiveProject);
         Assert.False(vm.HasActiveRun);
         Assert.Empty(ws.Runs);
@@ -573,6 +653,8 @@ public sealed class WitsmlDepthExportTests : IDisposable
 
         // Create Run 1 via dialog ViewModel before capturing static surveys
         var runDlg = vm.BuildCreateRunDialogViewModel();
+        runDlg.ToolfaceOffsetText = "0";
+        runDlg.ToolfaceOffsetConfirmed = true;
         Assert.True(runDlg.TryBuildResult(out var runRes));
         vm.CreateRunFromDialogResult(runRes!);
         Assert.True(vm.HasActiveRun);

@@ -1,5 +1,6 @@
 using ProvodkaNG.Core.Models;
 using System.Globalization;
+using System.Text.Json.Serialization;
 
 namespace ProvodkaNG.Core.Witsml;
 
@@ -15,6 +16,18 @@ public sealed class WellPassport
     public string OperatorName { get; set; } = string.Empty;
     public string Country { get; set; } = "RU";
     public string Region { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Standard (non-DST) well time zone per WITSML 1.4.1.1 grp_well/timeZone ("Z" or "±HH:MM").
+    /// Empty for legacy pre-fix well.xml files until explicitly confirmed by the operator.
+    /// </summary>
+    public string TimeZone { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public bool IsTimeZoneConfirmed => WitsmlXmlSerializer.IsValidTimeZone(TimeZone);
+
+    public WellPassport Clone() => (WellPassport)MemberwiseClone();
+
     public double AltitudeM { get; set; } = 0.0;
     public double LatitudeDeg { get; set; } = 0.0;
     public double LongitudeDeg { get; set; } = 0.0;
@@ -54,6 +67,8 @@ public sealed class WellborePassport
     public double RefAzOpDeg { get; set; } = 0.0;
 
     public DateTimeOffset LastModifiedUtc { get; set; } = DateTimeOffset.UtcNow;
+
+    public WellborePassport Clone() => (WellborePassport)MemberwiseClone();
 }
 
 /// <summary>
@@ -96,6 +111,17 @@ public sealed class BhaRunPassport
     public double EndMdM { get; set; } = 0.0;
     public DateTimeOffset StartTimeUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? EndTimeUtc { get; set; }
+    // Signed mark-to-bent-sub-up angle from the run's setup record, never a workstation preference.
+    // The default preserves old run documents that did not have this parameter.
+    private readonly double _toolfaceOffsetDeg;
+    public double ToolfaceOffsetDeg
+    {
+        get => _toolfaceOffsetDeg;
+        init => _toolfaceOffsetDeg = double.IsFinite(value)
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(value), "Toolface offset must be finite.");
+    }
+
     public SensorOffsets Offsets { get; set; } = new();
 }
 
@@ -272,6 +298,7 @@ public enum OutboxStatus
 public sealed class WitsmlOutboxItem
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public long Version { get; set; } = 1;
     public string DeduplicationKey { get; set; } = string.Empty;
     public string WmlTypeIn { get; set; } = "trajectory";
     public string SoapMethod { get; set; } = "WMLS_UpdateInStore";
@@ -281,6 +308,21 @@ public sealed class WitsmlOutboxItem
     public int AttemptCount { get; set; }
     public OutboxStatus Status { get; set; } = OutboxStatus.Pending;
     public string LastError { get; set; } = string.Empty;
+
+    public WitsmlOutboxItem Clone() => new()
+    {
+        Id = Id,
+        Version = Math.Max(1, Version),
+        DeduplicationKey = DeduplicationKey,
+        WmlTypeIn = WmlTypeIn,
+        SoapMethod = SoapMethod,
+        XmlIn = XmlIn,
+        CreatedUtc = CreatedUtc,
+        LastAttemptUtc = LastAttemptUtc,
+        AttemptCount = AttemptCount,
+        Status = Status,
+        LastError = LastError
+    };
 }
 
 /// <summary>
@@ -312,6 +354,37 @@ public sealed class WellProjectWorkspace
     public List<DepthLogRecord> SummaryDepthLogs { get; set; } = new();
     public List<WitsmlOutboxItem> Outbox { get; set; } = new();
     public int ActiveRunNumber { get; set; }
+
+    private volatile bool _isOutboxDetached;
+    private volatile bool _hasPassportSaveFailure;
+    private volatile bool _isProjectSaveIncomplete;
+
+    // These flags fence new run creation and outbound traffic during a save and
+    // after a failed save. Local telemetry/archive persistence is not disabled.
+    [JsonIgnore]
+    public bool HasPassportSaveFailure
+    {
+        get => _hasPassportSaveFailure;
+        internal set => _hasPassportSaveFailure = value;
+    }
+
+    [JsonIgnore]
+    public bool IsProjectSaveIncomplete
+    {
+        get => _isProjectSaveIncomplete;
+        set => _isProjectSaveIncomplete = value;
+    }
+
+    /// <summary>
+    /// Set to true when a workspace instance is detached by the UI upon switching/reopening
+    /// a project, preventing any stale in-flight Outbox sweep from overwriting the new outbox.json.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsOutboxDetached
+    {
+        get => _isOutboxDetached;
+        set => _isOutboxDetached = value;
+    }
 
     public RunWorkspace? GetActiveRun() =>
         Runs.FirstOrDefault(r => r.BhaRun.RunNumber == ActiveRunNumber) ?? Runs.LastOrDefault();

@@ -173,7 +173,11 @@ uso_emb_old/**/__pycache__/
 uso_emb_old/**/*.pyc
 uso_emb_old/.vs/
 uso_emb_old/build/
-uso_emb_old/openocd/
+uso_emb_old/openocd/*
+!uso_emb_old/openocd/sim3u166_stlink.cfg
 
 # Visual Studio caches at any project depth
 .vs/
+
+# Official WITSML schema package: locally obtained, not redistributed with source.
+/witsml_v1.4.1.1_Schema/

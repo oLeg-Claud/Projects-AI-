@@ -216,6 +216,15 @@ static void test_v2_protocol_and_uart_budget(void)
     cfg.inpmux = USO_V2_MUX_SHORT;
     assert(uso_v2_resolve_config(&cfg, 4096000u, &rsp));
 
+    /* Manual SINC1 (Sinc-only >= 8000 SPS) MUST be rejected; AUTO normalizes SINC1 -> SINC4 */
+    uso_v2_default_config(&cfg);
+    cfg.dr_code = USO_V2_DR_400;
+    cfg.adc_filter = USO_V2_FLT_SINC1;
+    assert(!uso_v2_resolve_config(&cfg, 4096000u, &rsp));
+    cfg.dr_code = USO_V2_DR_AUTO;
+    assert(uso_v2_resolve_config(&cfg, 4096000u, &rsp));
+    assert(rsp.adc_filter == USO_V2_FLT_SINC4 && rsp.effective_fs_dhz == 5000u);
+
     /* LEGACY10 LPF allowed at 250 Hz, rejected at 500 Hz */
     uso_v2_default_config(&cfg);
     cfg.dr_code = USO_V2_DR_400; /* 250 Hz */

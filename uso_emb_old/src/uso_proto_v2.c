@@ -567,6 +567,14 @@ bool uso_v2_resolve_config(const uso_v2_config_t *cfg, uint32_t clk_hz, uso_v2_s
     uso_v2_apply_working_profile(&effective);
     cfg = &effective;
 
+    /* ADS1282 Sinc-only mode (FILTR=01, USO_V2_FLT_SINC1) bypasses the 32x FIR stage and
+     * outputs >= 8000 SPS @ 4.096 MHz, which overflows uint16_t hw_fs_dhz (80000 > 65535)
+     * and exceeds the 57600 baud CP2102 UART ceiling. Reject explicitly in manual mode
+     * (AUTO already normalized adc_filter to USO_V2_FLT_SINC4 above). */
+    if (cfg->adc_filter == USO_V2_FLT_SINC1) {
+        return false;
+    }
+
     bool chop = (cfg->adc_flags & USO_V2_ADC_FLAG_CHOP) != 0u;
     uint8_t dr_code = cfg->dr_code;
     uint8_t decim = cfg->decimation;

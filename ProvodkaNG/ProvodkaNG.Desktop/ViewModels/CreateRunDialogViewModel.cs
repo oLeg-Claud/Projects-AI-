@@ -66,6 +66,11 @@ public sealed partial class CreateRunDialogViewModel : ObservableObject
     [ObservableProperty] private string _mkonecGkZtsText = "14.0";
     [ObservableProperty] private string _mkonecNdmText = "2.0";
 
+    // Do not suggest a previous run's value. Even zero must be deliberately entered.
+    [ObservableProperty] private string _toolfaceOffsetText = string.Empty;
+    [ObservableProperty] private bool _toolfaceOffsetConfirmed;
+    [ObservableProperty] private string _toolfaceOffsetError = string.Empty;
+
     // Validation messages
     [ObservableProperty] private string _runNameError = string.Empty;
     [ObservableProperty] private string _reasonTripError = string.Empty;
@@ -90,6 +95,7 @@ public sealed partial class CreateRunDialogViewModel : ObservableObject
 
         TryParseDouble(BitDiameterMmText, out double bitDiam);
         TryParseDouble(StartMdText, out double startMd);
+        TryParseDouble(ToolfaceOffsetText, out double toolfaceOffset);
         TryParseDouble(MkonecZtsText, out double mkZts);
         TryParseDouble(MkonecGkZtsText, out double mkGk);
         TryParseDouble(MkonecNdmText, out double mkNdm);
@@ -101,6 +107,7 @@ public sealed partial class CreateRunDialogViewModel : ObservableObject
             ReasonTrip = ReasonTrip.Trim(),
             BhaDescription = BhaDescription.Trim(),
             BitDiameterMm = bitDiam,
+            ToolfaceOffsetDeg = toolfaceOffset,
             StartMdM = startMd,
             EndMdM = startMd,
             StartTimeUtc = DateTimeOffset.UtcNow,
@@ -154,6 +161,12 @@ public sealed partial class CreateRunDialogViewModel : ObservableObject
             : string.Empty;
         if (!string.IsNullOrEmpty(MkonecNdmError)) missing.Add("mkonec_ndm");
 
+        ToolfaceOffsetError = !TryParseDouble(ToolfaceOffsetText, out _)
+            ? "Введите фактический сдвиг со знаком в градусах (в том числе 0)."
+            : string.Empty;
+        if (!string.IsNullOrEmpty(ToolfaceOffsetError)) missing.Add("Сдвиг метки отклонителя");
+        else if (!ToolfaceOffsetConfirmed) missing.Add("Подтверждение сдвига метки");
+
         CanCreate = missing.Count == 0;
         ValidationSummary = CanCreate
             ? "Все обязательные поля bharun.xml заполнены корректно."
@@ -164,7 +177,7 @@ public sealed partial class CreateRunDialogViewModel : ObservableObject
     {
         value = 0.0;
         if (string.IsNullOrWhiteSpace(text)) return false;
-        string norm = text.Trim().Replace(',', '.');
+        string norm = text.Trim().Replace('−', '-').Replace(',', '.');
         return double.TryParse(norm, NumberStyles.Float, Inv, out value) && double.IsFinite(value);
     }
 
@@ -174,6 +187,13 @@ public sealed partial class CreateRunDialogViewModel : ObservableObject
             ReasonTrip = value;
     }
 
+    partial void OnToolfaceOffsetTextChanged(string value)
+    {
+        ToolfaceOffsetConfirmed = false;
+        Revalidate();
+    }
+
+    partial void OnToolfaceOffsetConfirmedChanged(bool value) => Revalidate();
     partial void OnRunNameChanged(string value) => Revalidate();
     partial void OnReasonTripChanged(string value) => Revalidate();
     partial void OnBhaDescriptionChanged(string value) => Revalidate();

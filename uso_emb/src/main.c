@@ -42,7 +42,9 @@ static bool               v2_gap_pending;
 static bool               v2_decim_overflow;
 static uint32_t           v2_batch_start_ms;
 
-static const uint8_t info[] = "\xa1" __DATE__ " " __TIME__ " USO32_App_v3.2.1_ManualGainV2";
+static const uint8_t info_400[] = "\xa1" __DATE__ " " __TIME__ " USO32_App_v3.2.1_ManualGainV2_400Hz";
+static const uint8_t info_250[] = "\xa1" __DATE__ " " __TIME__ " USO32_App_v3.2.1_ManualGainV2_250Hz";
+static const uint8_t info_unk[] = "\xa1" __DATE__ " " __TIME__ " USO32_App_v3.2.1_ManualGainV2";
 
 void app_receive(const uint8_t *b, uint32_t n)
 {
@@ -264,6 +266,10 @@ static void handle_v2(const uso_v2_frame_t *f)
             send_v2_ack(f->seq, f->msg_type, USO_V2_ERR_BAD_LEN);
             break;
         }
+        if (!ready || ads_get_clock_hz() == 0u) {
+            send_v2_ack(f->seq, f->msg_type, USO_V2_ERR_ADC_FAULT);
+            break;
+        }
         uso_v2_start_rsp_t check;
         if (!resolve_v2_stream(&next_cfg, &check)) {
             send_v2_ack(f->seq, f->msg_type, USO_V2_ERR_BAD_PARAM);
@@ -288,8 +294,8 @@ static void handle_v2(const uso_v2_frame_t *f)
             status = USO_V2_ERR_BAD_LEN;
         else if (f->payload_len && !uso_v2_unpack_config(f->payload, f->payload_len, &next_cfg))
             status = USO_V2_ERR_BAD_LEN;
+        else if (!ready || ads_get_clock_hz() == 0u) status = USO_V2_ERR_ADC_FAULT;
         else if (!resolve_v2_stream(&next_cfg, &check)) status = USO_V2_ERR_BAD_PARAM;
-        else if (!ready) status = USO_V2_ERR_ADC_FAULT;
         if (status != USO_V2_OK) {
             uso_v2_start_rsp_t err = {0};
             err.status = status;
@@ -377,7 +383,8 @@ static void handle_v2(const uso_v2_frame_t *f)
         diag.tx_overflows     = uso_stats.tx_overflows;
         diag.rx_overflows     = uso_stats.rx_overflows;
         diag.v2_crc_errors    = v2_parser.crc_errors;
-        diag.effective_fs_dhz = running ? (v2_mode ? v2_active.effective_fs_dhz : (uint16_t)(USO_SAMPLE_RATE_HZ * 10u)) : 0u;
+        uint16_t legacy_fs_dhz = uso_v2_dr_nominal_dhz(USO_V2_DR_400, ads_get_clock_hz(), false);
+        diag.effective_fs_dhz = running ? (v2_mode ? v2_active.effective_fs_dhz : legacy_fs_dhz) : 0u;
         diag.adc_status       = uso_stats.adc_status;
         diag.state_flags      = (uint8_t)((ready ? 1u : 0u) |
                                           (running ? 2u : 0u) |
@@ -451,7 +458,12 @@ static void handle_legacy(uso_event_t e)
         break;
     }
     case USO_INFO:
-        if (!running) (void)enqueue_ex(info, sizeof(info), false);
+        if (!running) {
+            uint16_t fs_dhz = uso_v2_dr_nominal_dhz(USO_V2_DR_400, ads_get_clock_hz(), false);
+            if (fs_dhz == 4000u) (void)enqueue_ex(info_400, sizeof(info_400), false);
+            else if (fs_dhz == 2500u) (void)enqueue_ex(info_250, sizeof(info_250), false);
+            else (void)enqueue_ex(info_unk, sizeof(info_unk), false);
+        }
         break;
     case USO_BOOT:
         if (!running) {
@@ -473,13 +485,17 @@ static void handle_legacy(uso_event_t e)
         hp_enabled = (e.kind == USO_HP_ON);
         uso_filter_hp(&filter, hp_enabled);
         break;
-    case USO_START:
+    case USO_START: {
         if (!ready) break;
         stop_acquisition();
         v2_mode = false;
         uso_stats.v2_mode = 0;
         adc_timeout_ms = USO_ADC_TIMEOUT_MS;
-        if (!ready || !uso_filter_init(&filter, e.freq, hp_enabled) || !ads_start(e.gain)) {
+        uint16_t legacy_fs_dhz = uso_v2_dr_nominal_dhz(USO_V2_DR_400, ads_get_clock_hz(), false);
+        double legacy_fs_hz = (double)legacy_fs_dhz * 0.1;
+        if (!ready || legacy_fs_dhz == 0u ||
+            !uso_filter_init_for_rate(&filter, e.freq, hp_enabled, legacy_fs_hz) ||
+            !ads_start(e.gain)) {
             fault();
             break;
         }
@@ -490,6 +506,7 @@ static void handle_legacy(uso_event_t e)
         drdy_count = 0;
         board_adc_irq(true);
         break;
+    }
     case USO_INVALID:
         ++uso_stats.invalid_commands;
         break;

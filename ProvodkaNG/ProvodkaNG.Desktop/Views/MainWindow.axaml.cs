@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
@@ -35,6 +36,7 @@ public partial class MainWindow : Window
         if (_attachedVm is not null)
         {
             _attachedVm.FloatingWindowsPresentationRequested -= OnFloatingWindowsPresentationRequested;
+            _attachedVm.CopyUpdateReleaseAddressAsync = null;
             _attachedVm = null;
         }
 
@@ -48,6 +50,7 @@ public partial class MainWindow : Window
             vm.SaveExportFileAsync = SaveExportFileAsync;
             vm.CaptureWindowPlacement = CaptureWindowPlacement;
             vm.RequestExit = Close;
+            vm.CopyUpdateReleaseAddressAsync = CopyUpdateReleaseAddressAsync;
             ApplySavedPlacementPreOpen(vm.SavedWindowPlacement);
 
             if (!_oscMenuAttached)
@@ -91,11 +94,18 @@ public partial class MainWindow : Window
                 {
                     vm.PresentRestoredFloatingWindows(ClampFloatingWindowToVisibleScreens);
                     _ = vm.HandleStartupProjectPromptAsync();
+                    _ = vm.StartStartupUpdateCheckAsync();
                 }
             }, DispatcherPriority.Loaded);
         }
 
         UpdateClientChromeLayout();
+    }
+
+    private async Task CopyUpdateReleaseAddressAsync(string address)
+    {
+        var clipboard = Clipboard ?? throw new InvalidOperationException("Буфер обмена недоступен.");
+        await clipboard.SetTextAsync(address);
     }
 
     private void OnWindowPositionChanged(object? sender, PixelPointEventArgs e)

@@ -1,0 +1,4 @@
+#pragma once
+// An implementation/build-mode change forces a new guard object and link in each variant.
+#define DSPCORE_NATIVE_SOURCE_SHA "@DSPCORE_SOURCE_SHA@"
+#define DSPCORE_NATIVE_PAIR_MODE "@DSPCORE_PAIR_MODE@"

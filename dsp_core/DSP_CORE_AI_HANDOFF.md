@@ -2,13 +2,13 @@
 
 ## 1. Назначение, стек и жёсткие инварианты
 - **Библиотека**: нативная C++17 shared-библиотека `DspCore.dll` / `libDspCore.so` (см. `dsp_core/CMakeLists.txt`), экспортирует только плоский C ABI (`dsp_core/include/dsp_core_api.h`, `DSPCORE_API` / `__stdcall` на Windows, `WINDOWS_EXPORT_ALL_SYMBOLS OFF`, `-fvisibility=hidden` на GCC/Clang).
-- **Интеграция**: подключается через P/Invoke из десктопного приложения `ProvodkaNG` (.NET 8 / Avalonia UI 12.2.0). Веб/JS/HTML-код запрещён.
+- **Интеграция**: подключается через P/Invoke из десктопного приложения `ProvodkaNG` (.NET 8 / Avalonia UI 12.2.1). Веб/JS/HTML-код запрещён.
 - **Критичные C ABI размеры (не нарушать без синхронизации P/Invoke)**:
   - `sizeof(DspUsoV2Options) == 56` (align 8)
   - `sizeof(DspUsoRuntimeInfo) == 96` (align 8)
   - `sizeof(DspSpSearchStatus) == 104` (align 8, последние два поля: `int32_t last_reject_reason`, `int32_t channel_phase_deg_x10` в 0.1°, диапазон `(-1800..+1800]`).
 - **Сборка и линковка тестов**: `test_dsp_core` линкуется против `DspCore` (shared), поэтому внутренние C++ единицы трансляции, вызываемые напрямую в тестах (`src/fir_resampler.cpp`, `src/correlator.cpp`, `src/sp_accumulator.cpp`), **обязательно** перечислены в `add_executable(test_dsp_core ...)` в `dsp_core/CMakeLists.txt`. Без этого на MSVC возникают unresolved external symbol.
-- **Переносимость**: чистый C++17 (MSVC `/W4` + GCC `-Wall -Wextra -Wpedantic`, 0 предупреждений, без `M_PI` и GCC-расширений; SIMD AVX2/FMA/SSE2 с fallback на scalar).
+- **Переносимость**: чистый C++17 (MSVC `/W4` + GCC `-Wall -Wextra -Wpedantic`, без `M_PI` и GCC-расширений). Windows x64: обязательный baseline `DspCore.dll`; опциональный `DspCore.Avx2.dll` с той же реализацией и ABI. Managed resolver выбирает AVX2 только после проверки AVX2, FMA, BMI1/2, LZCNT, иначе baseline. CTest по умолчанию исполняет только baseline; упаковка проверяет PE/ABI и SHA-256 без загрузки DLL (см. [Install/README.md](../Install/README.md)).
 
 ---
 
@@ -22,7 +22,7 @@
 | `src/sp_timing_model.hpp` | Номинальные периоды `T0`, унаследованные границы `DELTA` (`|T − T0| < delta_t_max_sec`), расчёт эталонного профиля СП (`ref_sub_`, `epsilon95`). |
 | `src/pc_frontend_filter.hpp` | Встроенный ПК-фильтр: DC-blocking HPF (0.1 Гц, без переходного скачка) + линейно-фазовый FIR LPF под `Fs ∈ {250, 400, 500}` и все 7 несущих (`1.8..16` Гц), подавление 50 Гц > 70 дБ. |
 | `src/fir_resampler.hpp/.cpp` | `VirtualGridResampler` (пересчёт в виртуальную сетку 13 отсч./полупериод с динамическим `step_h` и осторожной подстройкой `apply_cautious_step_h`) + загрузчик legacy `KIH*.dat`. |
-| `src/frame_decoder.hpp/.cpp` | Декодер форматов `1, 2, 11, 12, 13, 30, 31` (включая одиночные паузы ретранслятора в формате #13: физические слоты 1, 11, 21, 30), инклинометрия, CRC32 (Геомаш), zero-latency выдача отклонителя `OnToolfaceCallback`. |
+| `src/frame_decoder.hpp/.cpp` | Декодер форматов `1, 2, 11, 12, 13, 28, 29, 30, 31` (включая разбор формата #2 НДМ по `ZBT-AMK`, сервисное слово `OBOR` в #12/#13, одиночные паузы ретранслятора в #13: физические слоты 1, 11, 21, 30, и извлечение 64-битных субкадров Геомаш 28–31 без внутренней CRC32 — CRC32 относится к наземному RDP), инклинометрия, zero-latency выдача отклонителя `OnToolfaceCallback`. |
 | `src/uso_source.hpp/.cpp`, `src/uso_proto_v2.hpp`, `src/uso_v2_receiver.hpp` | Драйверы legacy COM УСО32, нового протокола V2 (ADS1262/ADS1282, CRC16, батчи, реконнект, только ручное усиление); для архива УСО32 отсчёты подаются вручную через `dsp_push_samples` без запуска фонового источника. Старый `.smp` не поддерживается. |
 
 ---
@@ -76,7 +76,7 @@
 - `format13_16hz.i32` — 400 Гц, 16 Гц, сильный дрейф `+1759 ppm`.
 
 Все 3 нативных тестовых бинарника собираются с `-O2 -std=c++17 -Wall -Wextra -Wpedantic` (0 предупреждений) и проходят 100%:
-1. `test_dsp_core` — **23/23 теста PASS**, включая новые:
+1. `test_dsp_core` — **31/31 тест PASS** (включая 4 регрессионных теста по аудиту: полный разбор формата №2 и №12/13, потоковый `LegacyStreamFramer`, изоляция сегментов `Overflow` и ось `locked_profile`, перезапуск жизненного цикла `DspEngine` и seq-защита sync-op), в том числе I/Q и RM-тесты:
    - №19: `test_iq_correlator_arbitrary_phase_and_decoding` (произвольные фазы `±90°, +45°, −135°`, 33/33 RM точно).
    - №20: `test_recorded_ads1282_500hz_lowpwr_iq_lock`.
    - №21: `test_recorded_ads1282_500hz_badph_iq_lock_and_gated_sdvig` (22/28 совпадений, `max|ig|=0`, `ЗУ=101.10/102.30°`).

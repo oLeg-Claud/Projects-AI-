@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using ProvodkaNG.Core;
 using ProvodkaNG.Core.Models;
 using ProvodkaNG.Core.Recording;
 
@@ -100,7 +101,10 @@ public partial class UsoArchiveReplayWindow : Window
         RawTitle.Text = "Сигнал АЦП";
         RawPlot.SetSamples(null);
         FilteredPlot.SetSamples(null);
-        SessionPath.Text = directory;
+        double? runOffset = ArchivedToolfaceProjection.ReadSessionOffset(directory);
+        SessionPath.Text = directory + (runOffset.HasValue
+            ? $" · Сдвиг метки отклонителя: {runOffset.Value:G}°"
+            : " · Паспорт рейса отсутствует: углы отклонителя не отображаются");
         ReplayStatus.Text = "Воспроизведение архива…";
 
         using var playback = new CancellationTokenSource();
@@ -112,8 +116,8 @@ public partial class UsoArchiveReplayWindow : Window
         _refreshTimer.Start();
         try
         {
-            await new UsoArchiveReplayService().ReplayAsync(
-                directory, ReceiveSignal, ReceiveFrame, speed, token);
+            await new UsoArchiveReplayService().ReplayForDisplayAsync(
+                directory, ReceiveSignal, ReceiveFrame, runOffset, speed, token);
 
             if (!_closed)
                 ReplayStatus.Text = token.IsCancellationRequested ? "Воспроизведение остановлено." : "Архив воспроизведён.";
@@ -196,6 +200,8 @@ public partial class UsoArchiveReplayWindow : Window
             : "—";
         return $"№{frame.FrameNumber}  {frame.FormatId}  СП {frame.SyncCorrPct}%  " +
             $"ЗУ {Angle(frame.ZuDeg)}  Аз. сырой {Angle(frame.AzRawDeg)}  " +
-            $"Аз. истинный {Angle(frame.AzTrueDeg)}";
+            $"Аз. истинный {Angle(frame.AzTrueDeg)}  " +
+            $"Отк. грав. {Angle(frame.OtkGravDeg)}  Отк. магн. {Angle(frame.OtkMagDeg)}  " +
+            $"Отк. стат. {Angle(frame.OtkStatDeg)}";
     }
 }

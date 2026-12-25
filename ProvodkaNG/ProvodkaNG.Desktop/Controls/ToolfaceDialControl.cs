@@ -12,7 +12,7 @@ namespace ProvodkaNG.Desktop.Controls;
 /// <summary>
 /// High-DPI Zero-Latency 360° Toolface (OTK) dial rendered directly via Avalonia DrawingContext.
 /// Supports GTF/MTF/OTKu channel coloring, per-dot channel history trail, 0..360° or ±180° (Л/П) scale,
-/// configurable toolface offset, target steering sector with tolerance, crosshair toggle, and pause state.
+/// read-only run-mark annotation, target steering sector with tolerance, crosshair toggle, and pause state.
 /// </summary>
 public sealed class ToolfaceDialControl : Control
 {
@@ -44,8 +44,8 @@ public sealed class ToolfaceDialControl : Control
         AvaloniaProperty.Register<ToolfaceDialControl, ToolfaceAngleFormat>(
             nameof(AngleFormat), ToolfaceAngleFormat.Range0To360);
 
-    public static readonly StyledProperty<double> OffsetDegProperty =
-        AvaloniaProperty.Register<ToolfaceDialControl, double>(nameof(OffsetDeg), 0.0);
+    public static readonly StyledProperty<double> RunMarkOffsetDegProperty =
+        AvaloniaProperty.Register<ToolfaceDialControl, double>(nameof(RunMarkOffsetDeg), 0.0);
 
     public static readonly StyledProperty<bool> TargetEnabledProperty =
         AvaloniaProperty.Register<ToolfaceDialControl, bool>(nameof(TargetEnabled), false);
@@ -84,7 +84,7 @@ public sealed class ToolfaceDialControl : Control
             IsLowReliabilityProperty,
             IsAngleValidProperty,
             AngleFormatProperty,
-            OffsetDegProperty,
+            RunMarkOffsetDegProperty,
             TargetEnabledProperty,
             TargetAngleDegProperty,
             ToleranceDegProperty,
@@ -154,10 +154,10 @@ public sealed class ToolfaceDialControl : Control
         set => SetValue(AngleFormatProperty, value);
     }
 
-    public double OffsetDeg
+    public double RunMarkOffsetDeg
     {
-        get => GetValue(OffsetDegProperty);
-        set => SetValue(OffsetDegProperty, value);
+        get => GetValue(RunMarkOffsetDegProperty);
+        set => SetValue(RunMarkOffsetDegProperty, value);
     }
 
     public bool TargetEnabled
@@ -272,8 +272,8 @@ public sealed class ToolfaceDialControl : Control
         context.DrawEllipse(faceBg, ringPen, center, outerRadius, outerRadius);
 
         bool hasValidAngle = IsAngleValid;
-        double offset = double.IsFinite(OffsetDeg) ? OffsetDeg : 0.0;
-        double displayedAngle = ToolfaceSettingsHelper.NormalizeAngle360(AngleDeg + offset);
+        double offset = double.IsFinite(RunMarkOffsetDeg) ? RunMarkOffsetDeg : 0.0;
+        double displayedAngle = ToolfaceSettingsHelper.NormalizeAngle360(AngleDeg);
 
         // Optional Target Steering Sector (annular wedge + outer rim marker)
         if (TargetEnabled)
@@ -309,7 +309,7 @@ public sealed class ToolfaceDialControl : Control
             {
                 string cardinal = deg switch
                 {
-                    0 => Channel == DspToolfaceChannel.Magnetic ? "N" : "0°",
+                    0 => "0°",
                     90 => signedScale ? "90°П" : "90°",
                     180 => "180°",
                     270 => signedScale ? "90°Л" : "270°",
@@ -364,7 +364,7 @@ public sealed class ToolfaceDialControl : Control
                     if (matchOnly && pt.Channel != Channel)
                         continue;
 
-                    double ptAngle = ToolfaceSettingsHelper.NormalizeAngle360(pt.AngleDeg + offset);
+                    double ptAngle = ToolfaceSettingsHelper.NormalizeAngle360(pt.AngleDeg);
                     double rad = (ptAngle - 90.0) * Math.PI / 180.0;
                     double t = useFreshness
                         ? Math.Clamp(freshness![i], 0.0, 1.0)
@@ -415,7 +415,7 @@ public sealed class ToolfaceDialControl : Control
         context.DrawText(modeText, new Point(center.X - modeText.Width * 0.5, center.Y - 34.0));
 
         string angleStr = hasValidAngle
-            ? ToolfaceSettingsHelper.FormatAngle(displayedAngle, AngleFormat)
+            ? ToolfaceSettingsHelper.FormatAngle(ToolfaceCorrection.Rounded(displayedAngle, 1), ToolfaceAngleFormat.Range0To360)
             : "Н/Д";
         double angleFontSize = signedScale
             ? Math.Clamp(size * 0.095, 16.0, 28.0)

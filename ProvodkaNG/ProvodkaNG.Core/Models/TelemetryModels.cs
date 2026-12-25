@@ -187,6 +187,11 @@ public sealed record FrameSnapshot(
     byte[] Vectors5Bit,
     byte[] Reliabilities)
 {
+    // A native completed frame holds the last physical angle in slots not measured this
+    // frame. The live router uses this frame's priority observations rather than publishing
+    // a held value (or the initial zero) as a fresh angle.
+    public bool ContainsHeldToolfaces { get; init; }
+
     public static unsafe FrameSnapshot FromNative(in DspFrameDataNative native)
     {
         var copy = native;

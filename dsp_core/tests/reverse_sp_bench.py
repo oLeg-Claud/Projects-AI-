@@ -28,7 +28,9 @@ class Grid(C.Structure):
 
 class Block(C.Structure):
     _fields_ = [('cfg',Config),('segment',C.c_int64),('first',C.c_int64),
-                ('delay',D),('count',I),('grids',C.POINTER(Grid))]
+                ('delay',D),('count',I),('grids',C.POINTER(Grid)),
+                ('has_clock',C.c_uint32),('batch_index',C.c_uint32),
+                ('batch_ms',C.c_uint32),('batch_offset',C.c_uint32)]
 
 class Signal(C.Structure):
     _fields_ = [('raw',P),('filtered',C.POINTER(D)),('n',I),('flags',I)]

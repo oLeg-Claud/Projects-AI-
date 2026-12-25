@@ -20,6 +20,7 @@ public static class WitsCodec
         SensorDepths? depths,
         WitsMappingProfile profile)
     {
+        if (!ToolfaceCorrection.IsMeasured(reading.AngleDeg)) return string.Empty;
         var items = new List<(string Code, string Value)>(3);
 
         if (depths is not null && depths.ZtsMdM > 0)
@@ -56,8 +57,8 @@ public static class WitsCodec
         AddNumeric(items, profile, "ZuZts", frame.ZuDeg);
         if (frame.AzTrueDeg > -9000.0) AddNumeric(items, profile, "AzTrueZts", frame.AzTrueDeg);
         if (frame.AzKorrDeg > -9000.0) AddNumeric(items, profile, "AzMagZts", frame.AzKorrDeg);
-        if (frame.OtkGravDeg > -9000.0) AddNumeric(items, profile, "OtkGrav", frame.OtkGravDeg);
-        if (frame.OtkMagDeg > -9000.0) AddNumeric(items, profile, "OtkMag", frame.OtkMagDeg);
+        if (ToolfaceCorrection.IsMeasured(frame.OtkGravDeg)) AddNumeric(items, profile, "OtkGrav", frame.OtkGravDeg);
+        if (ToolfaceCorrection.IsMeasured(frame.OtkMagDeg)) AddNumeric(items, profile, "OtkMag", frame.OtkMagDeg);
         AddNumeric(items, profile, "GTotal", frame.GTotal);
         AddNumeric(items, profile, "HTotal", frame.HTotal);
         AddNumeric(items, profile, "DipCalc", frame.DipCalcDeg);
@@ -201,6 +202,8 @@ public static class WitsCodec
 
         double converted = profile.ConvertOutgoing(internalValue, map);
         int dec = Math.Clamp(map.Decimals, 0, 4);
+        if (internalKey is "OtkGrav" or "OtkMag" && map.UnitKind == WitsUnitKind.None && converted == internalValue)
+            converted = ToolfaceCorrection.Rounded(internalValue, dec);
         items.Add((map.WitsCode, converted.ToString($"F{dec}", Inv)));
     }
 

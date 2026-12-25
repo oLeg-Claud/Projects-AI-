@@ -207,6 +207,7 @@ private:
     double  ref_key_fs_{-1.0};
     double  ref_key_carrier_{-1.0};
     int32_t ref_key_ncod_{-1};
+    int32_t ref_key_source_type_{-1};
     bool    ref_key_lpf_{false};
     bool    ref_key_hpf_{false};
 

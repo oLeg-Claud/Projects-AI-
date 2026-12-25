@@ -598,26 +598,8 @@ public static class OscilloscopeContextMenuHelper
             v => vm.ToolfaceHistoryMatchChannel = v));
         list.Add(historyMenu);
 
-        // 4. Смещение угла (поправка КНБК)
-        var offsetMenu = new MenuItem { Header = "Смещение угла (поправка)", Tag = PanelMenuTag };
-        offsetMenu.Items.Add(CreateRadioItem(
-            "0° (без смещения)",
-            "TfOffsetNc",
-            Math.Abs(vm.ToolfaceOffsetDeg) < 0.05,
-            () => vm.SetToolfaceOffsetDeg(0.0)));
-        offsetMenu.Items.Add(new Separator());
-        double[] offsets = [5.0, 15.0, 45.0, 90.0, 180.0, -90.0, -45.0, -15.0, -5.0];
-        foreach (double off in offsets)
-        {
-            double val = off;
-            string lbl = val == 180.0 ? "180°" : (val > 0 ? $"+{val:0}°" : $"{val:0}°");
-            offsetMenu.Items.Add(CreateRadioItem(
-                lbl,
-                "TfOffsetNc",
-                Math.Abs(vm.ToolfaceOffsetDeg - val) < 0.05,
-                () => vm.SetToolfaceOffsetDeg(val)));
-        }
-        list.Add(offsetMenu);
+        // A signed-off BHA mark belongs to the run passport, not display preferences.
+        list.Add(new MenuItem { Header = vm.RunToolfaceCaption, IsEnabled = false });
 
         // 5. Целевой сектор
         var targetMenu = new MenuItem { Header = "Целевой сектор", Tag = PanelMenuTag };

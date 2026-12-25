@@ -1,5 +1,5 @@
 <Project>
-  <!-- Ensure Visual Studio always checks for newly rebuilt native C++ DspCore.dll / libDspCore.so -->
+  <!-- Always check the rebuilt native artifacts, even with Visual Studio fast-up-to-date builds. -->
   <PropertyGroup>
     <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
@@ -7,41 +7,103 @@
   <Target Name="CopyNativeDspCore" AfterTargets="Build">
     <PropertyGroup>
       <_DspRoot>$(MSBuildThisFileDirectory)..\dsp_core</_DspRoot>
+      <!-- Only Windows DLLs with current-build provenance are candidates. Never silently
+           copy a pre-dual-build DLL that could have AVX2 instructions under the baseline name. -->
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\x64-$(Configuration)\DspCore.dll') and Exists('$(_DspRoot)\out\build\x64-$(Configuration)\DspCore.dll.buildinfo')">$(_DspRoot)\out\build\x64-$(Configuration)\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\x64-$(Configuration)\$(Configuration)\DspCore.dll') and Exists('$(_DspRoot)\out\build\x64-$(Configuration)\$(Configuration)\DspCore.dll.buildinfo')">$(_DspRoot)\out\build\x64-$(Configuration)\$(Configuration)\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\$(Configuration)\DspCore.dll') and Exists('$(_DspRoot)\out\build\$(Configuration)\DspCore.dll.buildinfo')">$(_DspRoot)\out\build\$(Configuration)\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\build\$(Configuration)\DspCore.dll') and Exists('$(_DspRoot)\build\$(Configuration)\DspCore.dll.buildinfo')">$(_DspRoot)\build\$(Configuration)\DspCore.dll</_NativeDll>
+      <_NativeDllExact Condition="'$(_NativeDll)' != ''">true</_NativeDllExact>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\x64-Debug\DspCore.dll') and Exists('$(_DspRoot)\out\build\x64-Debug\DspCore.dll.buildinfo')">$(_DspRoot)\out\build\x64-Debug\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\x64-Debug\Debug\DspCore.dll') and Exists('$(_DspRoot)\out\build\x64-Debug\Debug\DspCore.dll.buildinfo')">$(_DspRoot)\out\build\x64-Debug\Debug\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\x64-Release\DspCore.dll') and Exists('$(_DspRoot)\out\build\x64-Release\DspCore.dll.buildinfo')">$(_DspRoot)\out\build\x64-Release\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\x64-Release\Release\DspCore.dll') and Exists('$(_DspRoot)\out\build\x64-Release\Release\DspCore.dll.buildinfo')">$(_DspRoot)\out\build\x64-Release\Release\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\Debug\DspCore.dll') and Exists('$(_DspRoot)\out\build\Debug\DspCore.dll.buildinfo')">$(_DspRoot)\out\build\Debug\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\Release\DspCore.dll') and Exists('$(_DspRoot)\out\build\Release\DspCore.dll.buildinfo')">$(_DspRoot)\out\build\Release\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\DspCore.dll') and Exists('$(_DspRoot)\out\build\DspCore.dll.buildinfo')">$(_DspRoot)\out\build\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\build\Debug\DspCore.dll') and Exists('$(_DspRoot)\build\Debug\DspCore.dll.buildinfo')">$(_DspRoot)\build\Debug\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\build\Release\DspCore.dll') and Exists('$(_DspRoot)\build\Release\DspCore.dll.buildinfo')">$(_DspRoot)\build\Release\DspCore.dll</_NativeDll>
+      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\build\DspCore.dll') and Exists('$(_DspRoot)\build\DspCore.dll.buildinfo')">$(_DspRoot)\build\DspCore.dll</_NativeDll>
 
-      <!-- Windows DspCore.dll: prefer matching Configuration first, then fallback across all CMake/VS dirs -->
-      <_NativeDll Condition="Exists('$(_DspRoot)\out\build\x64-$(Configuration)\DspCore.dll')">$(_DspRoot)\out\build\x64-$(Configuration)\DspCore.dll</_NativeDll>
-      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\$(Configuration)\DspCore.dll')">$(_DspRoot)\out\build\$(Configuration)\DspCore.dll</_NativeDll>
-      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\build\$(Configuration)\DspCore.dll')">$(_DspRoot)\build\$(Configuration)\DspCore.dll</_NativeDll>
-      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\x64-Debug\DspCore.dll')">$(_DspRoot)\out\build\x64-Debug\DspCore.dll</_NativeDll>
-      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\x64-Release\DspCore.dll')">$(_DspRoot)\out\build\x64-Release\DspCore.dll</_NativeDll>
-      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\Debug\DspCore.dll')">$(_DspRoot)\out\build\Debug\DspCore.dll</_NativeDll>
-      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\Release\DspCore.dll')">$(_DspRoot)\out\build\Release\DspCore.dll</_NativeDll>
-      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\out\build\DspCore.dll')">$(_DspRoot)\out\build\DspCore.dll</_NativeDll>
-      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\build\Debug\DspCore.dll')">$(_DspRoot)\build\Debug\DspCore.dll</_NativeDll>
-      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\build\Release\DspCore.dll')">$(_DspRoot)\build\Release\DspCore.dll</_NativeDll>
-      <_NativeDll Condition="'$(_NativeDll)' == '' and Exists('$(_DspRoot)\build\DspCore.dll')">$(_DspRoot)\build\DspCore.dll</_NativeDll>
-
-      <!-- Linux / macOS native shared library -->
       <_NativeSo Condition="Exists('$(_DspRoot)\build\libDspCore.so')">$(_DspRoot)\build\libDspCore.so</_NativeSo>
       <_NativeDylib Condition="Exists('$(_DspRoot)\build\libDspCore.dylib')">$(_DspRoot)\build\libDspCore.dylib</_NativeDylib>
     </PropertyGroup>
 
-    <Copy SourceFiles="$(_NativeDll)"
-          DestinationFolder="$(OutDir)"
-          SkipUnchangedFiles="true"
-          Condition="'$(_NativeDll)' != ''" />
-    <Message Text="Copied native DspCore.dll from $(_NativeDll) to $(OutDir)"
-             Importance="High"
-             Condition="'$(_NativeDll)' != ''" />
+    <!-- Build info records variant, dual/standalone, source fingerprint and actual binary hash. -->
+    <ReadLinesFromFile File="$(_NativeDll).buildinfo" Condition="'$(_NativeDll)' != ''">
+      <Output TaskParameter="Lines" PropertyName="_NativeDllInfo" />
+    </ReadLinesFromFile>
+    <PropertyGroup Condition="'$(_NativeDll)' != ''">
+      <_BaselineInfoValid>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_NativeDllInfo)', '^baseline\|(dual|standalone)\|[0-9a-f]{64}\|[0-9a-f]{64}$'))</_BaselineInfoValid>
+      <_BaselineExpectedHash Condition="'$(_BaselineInfoValid)' == 'true'">$([System.Text.RegularExpressions.Regex]::Replace('$(_NativeDllInfo)', '^.*\|([0-9a-f]{64})$', '$1'))</_BaselineExpectedHash>
+      <_BaselineDual>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_NativeDllInfo)', '^baseline\|dual\|[0-9a-f]{64}\|[0-9a-f]{64}$'))</_BaselineDual>
+      <_BaselineSourceSha Condition="'$(_BaselineDual)' == 'true'">$([System.Text.RegularExpressions.Regex]::Replace('$(_NativeDllInfo)', '^baseline\|dual\|([0-9a-f]{64})\|[0-9a-f]{64}$', '$1'))</_BaselineSourceSha>
+    </PropertyGroup>
+    <GetFileHash Files="$(_NativeDll)" Algorithm="SHA256" Condition="'$(_BaselineInfoValid)' == 'true'">
+      <Output TaskParameter="Hash" PropertyName="_BaselineActualHash" />
+    </GetFileHash>
+    <PropertyGroup>
+      <_BaselineVerified Condition="'$(_BaselineInfoValid)' == 'true' and '$(_BaselineExpectedHash)' == '$(_BaselineActualHash)'">true</_BaselineVerified>
+      <_Avx2Dll Condition="'$(_BaselineVerified)' == 'true' and '$(_BaselineDual)' == 'true'">$([System.IO.Path]::GetDirectoryName('$(_NativeDll)'))\DspCore.Avx2.dll</_Avx2Dll>
+    </PropertyGroup>
+    <ReadLinesFromFile File="$(_Avx2Dll).buildinfo" Condition="'$(_Avx2Dll)' != '' and Exists('$(_Avx2Dll)') and Exists('$(_Avx2Dll).buildinfo')">
+      <Output TaskParameter="Lines" PropertyName="_Avx2Info" />
+    </ReadLinesFromFile>
+    <PropertyGroup Condition="'$(_Avx2Info)' != ''">
+      <_Avx2InfoValid>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_Avx2Info)', '^avx2\|dual\|[0-9a-f]{64}\|[0-9a-f]{64}$'))</_Avx2InfoValid>
+      <_Avx2ExpectedHash Condition="'$(_Avx2InfoValid)' == 'true'">$([System.Text.RegularExpressions.Regex]::Replace('$(_Avx2Info)', '^.*\|([0-9a-f]{64})$', '$1'))</_Avx2ExpectedHash>
+      <_Avx2SourceSha Condition="'$(_Avx2InfoValid)' == 'true'">$([System.Text.RegularExpressions.Regex]::Replace('$(_Avx2Info)', '^avx2\|dual\|([0-9a-f]{64})\|[0-9a-f]{64}$', '$1'))</_Avx2SourceSha>
+    </PropertyGroup>
+    <GetFileHash Files="$(_Avx2Dll)" Algorithm="SHA256"
+                 Condition="'$(_Avx2InfoValid)' == 'true' and '$(_Avx2SourceSha)' == '$(_BaselineSourceSha)'">
+      <Output TaskParameter="Hash" PropertyName="_Avx2ActualHash" />
+    </GetFileHash>
+    <PropertyGroup>
+      <_Avx2Verified Condition="'$(_Avx2InfoValid)' == 'true' and '$(_Avx2SourceSha)' == '$(_BaselineSourceSha)' and '$(_Avx2ExpectedHash)' == '$(_Avx2ActualHash)' and '$(_Avx2ActualHash)' != '$(_BaselineActualHash)'">true</_Avx2Verified>
+    </PropertyGroup>
 
-    <Copy SourceFiles="$(_NativeSo)"
-          DestinationFolder="$(OutDir)"
-          SkipUnchangedFiles="true"
-          Condition="'$(_NativeSo)' != ''" />
+    <Warning Code="DSP001"
+             Text="No verified Windows x64 baseline DspCore.dll found under $(_DspRoot). Build native code first."
+             Condition="$([MSBuild]::IsOSPlatform('Windows')) and '$(_BaselineVerified)' != 'true'" />
+    <Warning Code="DSP002"
+             Text="Using fallback baseline DspCore.dll from $(_NativeDll) for $(Configuration) (matching-config artifact not found)."
+             Condition="'$(_BaselineVerified)' == 'true' and '$(_NativeDllExact)' != 'true'" />
+    <Warning Code="DSP003"
+             Text="AVX2 variant is missing or does not match the baseline provenance. Copying baseline only."
+             Condition="'$(_BaselineVerified)' == 'true' and '$(_BaselineDual)' == 'true' and '$(_Avx2Verified)' != 'true'" />
+    <Warning Code="DSP001"
+             Text="Native libDspCore.so was not found under $(_DspRoot)\build. Build dsp_core first."
+             Condition="$([MSBuild]::IsOSPlatform('Linux')) and '$(_NativeSo)' == ''" />
+    <Warning Code="DSP001"
+             Text="Native libDspCore.dylib was not found under $(_DspRoot)\build. Build dsp_core first."
+             Condition="$([MSBuild]::IsOSPlatform('OSX')) and '$(_NativeDylib)' == ''" />
 
-    <Copy SourceFiles="$(_NativeDylib)"
-          DestinationFolder="$(OutDir)"
-          SkipUnchangedFiles="true"
-          Condition="'$(_NativeDylib)' != ''" />
+    <Copy SourceFiles="$(_NativeDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true"
+          Condition="'$(_BaselineVerified)' == 'true'" />
+    <Copy SourceFiles="$(_Avx2Dll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true"
+          Condition="'$(_Avx2Verified)' == 'true'" />
+    <!-- Remove only our generated DLL names from the build output; never retain an old
+         optimized DLL after a baseline-only, stale, or mismatched native build. -->
+    <Delete Files="$(OutDir)DspCore.Avx2.dll"
+            Condition="$([MSBuild]::IsOSPlatform('Windows')) and '$(_Avx2Verified)' != 'true' and Exists('$(OutDir)DspCore.Avx2.dll')" />
+    <Delete Files="$(OutDir)DspCore.dll"
+            Condition="$([MSBuild]::IsOSPlatform('Windows')) and '$(_BaselineVerified)' != 'true' and Exists('$(OutDir)DspCore.dll')" />
+    <Message Text="Copied native baseline DspCore.dll from $(_NativeDll) to $(OutDir)"
+             Importance="High" Condition="'$(_BaselineVerified)' == 'true'" />
+    <Message Text="Copied matching DspCore.Avx2.dll from $(_Avx2Dll) to $(OutDir)"
+             Importance="High" Condition="'$(_Avx2Verified)' == 'true'" />
+
+    <Copy SourceFiles="$(_NativeSo)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" Condition="'$(_NativeSo)' != ''" />
+    <Copy SourceFiles="$(_NativeDylib)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" Condition="'$(_NativeDylib)' != ''" />
+  </Target>
+
+  <Target Name="CopyNativeDspCoreToPublish" AfterTargets="Publish" DependsOnTargets="CopyNativeDspCore"
+          Condition="$([MSBuild]::IsOSPlatform('Windows')) and '$(PublishDir)' != ''">
+    <Copy SourceFiles="$(_NativeDll)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true"
+          Condition="'$(_BaselineVerified)' == 'true'" />
+    <Copy SourceFiles="$(_Avx2Dll)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true"
+          Condition="'$(_Avx2Verified)' == 'true'" />
+    <Delete Files="$(PublishDir)DspCore.Avx2.dll" Condition="'$(_Avx2Verified)' != 'true' and Exists('$(PublishDir)DspCore.Avx2.dll')" />
+    <Delete Files="$(PublishDir)DspCore.dll" Condition="'$(_BaselineVerified)' != 'true' and Exists('$(PublishDir)DspCore.dll')" />
   </Target>
 </Project>

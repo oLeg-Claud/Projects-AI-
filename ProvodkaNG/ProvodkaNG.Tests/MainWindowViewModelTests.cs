@@ -15,7 +15,7 @@ namespace ProvodkaNG.Tests;
 /// Headless unit tests for autonomous USO32 MainWindowViewModel, Dock layout,
 /// oscilloscope/FFT updates, SP + 16-code correlation, workspace persistence, and Zero-Latency toolface updates.
 /// </summary>
-public sealed class MainWindowViewModelTests
+public sealed partial class MainWindowViewModelTests
 {
     private sealed class FakeDspEngine : IDspEngineClient
     {
@@ -1675,7 +1675,6 @@ public sealed class MainWindowViewModelTests
                 vm1.SetToolfaceAngleFormat(ToolfaceAngleFormat.SignedLeftRight);
                 vm1.SetToolfaceHistoryLength(12);
                 vm1.ToolfaceHistoryMatchChannel = true;
-                vm1.SetToolfaceOffsetDeg(-15.0);
                 vm1.SetToolfaceTargetDeg(135.0, enableTarget: true);
                 vm1.SetToolfaceToleranceDeg(10.0);
                 vm1.ToolfaceShowCrosshairs = false;
@@ -1694,7 +1693,7 @@ public sealed class MainWindowViewModelTests
             Assert.Equal(ToolfaceAngleFormat.SignedLeftRight, vm2.ToolfaceAngleFormat);
             Assert.Equal(12, vm2.ToolfaceHistoryLength);
             Assert.True(vm2.ToolfaceHistoryMatchChannel);
-            Assert.Equal(-15.0, vm2.ToolfaceOffsetDeg, precision: 3);
+            Assert.Equal(0.0, vm2.ToolfaceOffsetDeg, precision: 3);
             Assert.True(vm2.ToolfaceTargetEnabled);
             Assert.Equal(135.0, vm2.ToolfaceTargetDeg, precision: 3);
             Assert.Equal(10.0, vm2.ToolfaceToleranceDeg, precision: 3);
@@ -1740,11 +1739,10 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(100.0, vm.ToolfaceAngleDeg, precision: 3);
         Assert.Single(vm.ToolfaceHistory);
 
-        // Offset + snap current angle as target (100 + 15 = 115°)
-        vm.SetToolfaceOffsetDeg(15.0);
+        // Snap already corrected direction: there is no mutable visual offset anymore.
         vm.SetCurrentToolfaceAsTargetCommand.Execute(null);
         Assert.True(vm.ToolfaceTargetEnabled);
-        Assert.Equal(115.0, vm.ToolfaceTargetDeg, precision: 1);
+        Assert.Equal(100.0, vm.ToolfaceTargetDeg, precision: 1);
 
         // Switching channel filter to MagneticOnly immediately displays cached MTF reading (210°)
         vm.SetToolfaceChannelFilter(ToolfaceChannelFilter.MagneticOnly);

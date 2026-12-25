@@ -1,3 +1,4 @@
+using ProvodkaNG.Core.Models;
 using ProvodkaNG.Core.Native;
 
 namespace ProvodkaNG.Core.Devices.DrillerPanel;
@@ -52,7 +53,7 @@ public static class Nash4ByteProtocol
     public static byte[] BuildToolfaceBurst(DrillerPanelDispatchItem item)
     {
         byte otkAddr = item.ToolfaceChannel == DspToolfaceChannel.Magnetic ? AddrOtkMag : AddrOtkGrav;
-        ushort otkRaw = ScaleAngleTenths(item.ToolfaceDeg);
+        ushort otkRaw = (ushort)Math.Round(ToolfaceCorrection.Rounded(item.ToolfaceDeg, 1) * 10);
         ushort statusRaw = PackStatus(item.ReliabilityPct, item.IsStaticMode);
 
         byte[] burst = new byte[9];
@@ -68,19 +69,20 @@ public static class Nash4ByteProtocol
     public static byte[] BuildFullFrameBurst(DrillerPanelDispatchItem item)
     {
         byte otkAddr = item.ToolfaceChannel == DspToolfaceChannel.Magnetic ? AddrOtkMag : AddrOtkGrav;
-        ushort otkRaw = ScaleAngleTenths(item.ToolfaceDeg);
+        ushort otkRaw = (ushort)Math.Round(ToolfaceCorrection.Rounded(item.ToolfaceDeg, 1) * 10);
         ushort zuRaw = (ushort)Math.Clamp((int)Math.Round(item.ZuDeg * 100.0), 0, 18000);
         ushort azRaw = ScaleAngleTenths(item.AzimuthDeg);
         ushort gkRaw = (ushort)Math.Clamp((int)Math.Round(Math.Max(0.0, item.GkZts) * 10.0), 0, 65000);
         ushort statusRaw = PackStatus(item.ReliabilityPct, item.IsStaticMode);
 
-        byte[] burst = new byte[21];
-        Write4ByteInto(burst, 0, otkAddr, otkRaw);
-        Write4ByteInto(burst, 4, AddrZu, zuRaw);
-        Write4ByteInto(burst, 8, AddrAzimuth, azRaw);
-        Write4ByteInto(burst, 12, AddrGk, gkRaw);
-        Write4ByteInto(burst, 16, AddrStatus, statusRaw);
-        burst[20] = EndOfBurstMarker;
+        int start = ToolfaceCorrection.IsMeasured(item.ToolfaceDeg) ? 4 : 0;
+        byte[] burst = new byte[start + 17];
+        if (start != 0) Write4ByteInto(burst, 0, otkAddr, otkRaw);
+        Write4ByteInto(burst, start, AddrZu, zuRaw);
+        Write4ByteInto(burst, start + 4, AddrAzimuth, azRaw);
+        Write4ByteInto(burst, start + 8, AddrGk, gkRaw);
+        Write4ByteInto(burst, start + 12, AddrStatus, statusRaw);
+        burst[^1] = EndOfBurstMarker;
         return burst;
     }
 
@@ -134,8 +136,7 @@ public static class ThirdParty6ByteProtocol
     public static byte[] BuildToolfaceFrame(DrillerPanelDispatchItem item)
     {
         byte cmd = item.ToolfaceChannel == DspToolfaceChannel.Magnetic ? CmdToolfaceMag : CmdToolfaceGrav;
-        double norm = double.IsFinite(item.ToolfaceDeg) ? ((item.ToolfaceDeg % 360.0) + 360.0) % 360.0 : 0.0;
-        ushort angleTenths = (ushort)Math.Clamp((int)Math.Round(norm * 10.0), 0, 3600);
+        ushort angleTenths = (ushort)Math.Round(ToolfaceCorrection.Rounded(item.ToolfaceDeg, 1) * 10);
         byte rel = (byte)Math.Clamp(item.ReliabilityPct, 0, 100);
         return Encode6ByteFrame(TxSync, cmd, angleTenths, rel);
     }

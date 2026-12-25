@@ -68,6 +68,43 @@ public sealed partial class MainWindowViewModel
     private string? _pendingMissingProjectNotice;
     private readonly List<string> _recentProjectDirs = new();
 
+    // Coalescing background persistence queue keyed by (workspace, run) for growing WITSML XML logs/messages (PNG-01).
+    private sealed class PendingRunFlushState
+    {
+        public required WellProjectWorkspace Workspace { get; init; }
+        public required RunWorkspace Run { get; init; }
+        public bool DirtyTime;
+        public bool DirtyDepth;
+        public bool DirtyMessages;
+        public bool FailedTime;
+        public bool FailedDepth;
+        public bool FailedMessages;
+        public bool HasAnyDirty => DirtyTime || DirtyDepth || DirtyMessages;
+        public bool HasAnyFailed => FailedTime || FailedDepth || FailedMessages;
+    }
+
+    private readonly object _persistLock = new();
+    private readonly object _persistExecLock = new();
+    private readonly SemaphoreSlim _persistSignal = new(0, 1);
+    private CancellationTokenSource? _persistCts;
+    private Task? _persistWorker;
+    private readonly List<PendingRunFlushState> _pendingFlushes = new();
+    private bool? _deferProjectDiskFlushesOverride;
+    private readonly object _outboxSyncLock = new();
+    private CancellationTokenSource? _outboxSyncCts;
+
+    /// <summary>
+    /// When true (default in live UI mode), growing WITSML logs and messages are coalesced
+    /// and flushed asynchronously on a background worker instead of blocking the caller thread.
+    /// </summary>
+    internal bool DeferProjectDiskFlushes
+    {
+        get => _deferProjectDiskFlushesOverride ?? (_uiPlotTimer is not null);
+        set => _deferProjectDiskFlushesOverride = value;
+    }
+
+    internal string? LastProjectDiskError { get; private set; }
+
     /// <summary>True when startup detected a deleted or unreadable previously active visit folder.</summary>
     public bool HasPendingMissingProjectPrompt => !string.IsNullOrWhiteSpace(_pendingMissingProjectNotice);
 
@@ -113,7 +150,17 @@ public sealed partial class MainWindowViewModel
     [NotifyCanExecuteChangedFor(nameof(SaveProjectDocumentsCommand))]
     private bool _hasUnsavedProjectChanges;
 
-    public bool CanSaveProjectDocuments => HasActiveProject && HasUnsavedProjectChanges;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSaveProjectDocuments))]
+    [NotifyCanExecuteChangedFor(nameof(SaveProjectDocumentsCommand))]
+    private bool _wellTimeZoneMissing;
+
+    [ObservableProperty] private string _wellTimeZoneError = string.Empty;
+
+    public bool CanSaveProjectDocuments =>
+        HasActiveProject &&
+        (HasUnsavedProjectChanges || WellTimeZoneMissing) &&
+        WitsmlXmlSerializer.IsValidTimeZone(WellTimeZone);
 
     [ObservableProperty] private string _projectRootPath = string.Empty;
     [ObservableProperty] private string _projectHeaderBadge = "Заезд не открыт";
@@ -126,6 +173,10 @@ public sealed partial class MainWindowViewModel
     [ObservableProperty] private string _wellName = "Скв_1011";
     [ObservableProperty] private string _wellboreName = "Ствол_1";
     [ObservableProperty] private string _wellOperatorName = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSaveProjectDocuments))]
+    [NotifyCanExecuteChangedFor(nameof(SaveProjectDocumentsCommand))]
+    private string _wellTimeZone = string.Empty;
     [ObservableProperty] private double _wellboreRefHopNt = 46500.0;
     [ObservableProperty] private double _wellboreRefDipDeg = 71.0;
     [ObservableProperty] private double _wellboreRefDecDeg = 0.0;
@@ -210,6 +261,7 @@ public sealed partial class MainWindowViewModel
     {
         CloseArchive();
         _activeProject = null;
+        BindToolfaceRun(null, 0.0);
         _savedLastProjectPath = null;
         _savedActiveRunNumber = 0;
 
@@ -345,6 +397,13 @@ public sealed partial class MainWindowViewModel
     partial void OnWellNameChanged(string value) => UpdateUnsavedProjectChangesState();
     partial void OnWellboreNameChanged(string value) => UpdateUnsavedProjectChangesState();
     partial void OnWellOperatorNameChanged(string value) => UpdateUnsavedProjectChangesState();
+    partial void OnWellTimeZoneChanged(string value)
+    {
+        WellTimeZoneError = WitsmlXmlSerializer.IsValidTimeZone(value)
+            ? string.Empty
+            : "Не задан или некорректен стандартный часовой пояс скважины (Z или ±HH:MM, например +05:00)";
+        UpdateUnsavedProjectChangesState();
+    }
     partial void OnWellboreRefHopNtChanged(double value) => UpdateUnsavedProjectChangesState();
     partial void OnWellboreRefDipDegChanged(double value) => UpdateUnsavedProjectChangesState();
     partial void OnWellboreRefDecDegChanged(double value) => UpdateUnsavedProjectChangesState();
@@ -376,6 +435,7 @@ public sealed partial class MainWindowViewModel
             StrDiff(WellPadName, _activeProject.Well.Pad) ||
             StrDiff(WellName, _activeProject.Well.Name) ||
             StrDiff(WellOperatorName, _activeProject.Well.OperatorName) ||
+            StrDiff(WellTimeZone.Trim(), _activeProject.Well.TimeZone) ||
             StrDiff(WellboreName, _activeProject.Wellbore.Name) ||
             DblDiff(WellboreRefHopNt, _activeProject.Wellbore.RefHopNt) ||
             DblDiff(WellboreRefDipDeg, _activeProject.Wellbore.RefDipDeg) ||
@@ -395,7 +455,8 @@ public sealed partial class MainWindowViewModel
                 DblDiff(OffsetMkonecNdmM, run.BhaRun.Offsets.MkonecNdmM);
         }
 
-        HasUnsavedProjectChanges = dirty;
+        HasUnsavedProjectChanges = dirty || _activeProject.IsProjectSaveIncomplete ||
+            _activeProject.HasPassportSaveFailure;
     }
 
     private async Task SwitchDepthSourceInternalAsync(DepthSourceKind kind, bool autoConnectTcp)
@@ -436,14 +497,19 @@ public sealed partial class MainWindowViewModel
 
     // ==================== PROJECT LIFECYCLE API & COMMANDS ====================
 
-    public WellProjectWorkspace CreateProjectInDirectory(string parentDirectory, bool createNamedSubfolder = true)
+    public WellProjectWorkspace CreateProjectInDirectory(string parentDirectory, string timeZone, bool createNamedSubfolder = true)
     {
+        if (!WitsmlXmlSerializer.IsValidTimeZone(timeZone))
+            throw new InvalidOperationException("Укажите стандартный часовой пояс скважины (<timeZone>, Z или ±HH:MM).");
+
+        EnsureCurrentProjectFlushedBeforeSwitch();
         var well = new WellPassport
         {
             Field = WellFieldName,
             Pad = WellPadName,
             Name = WellName,
-            OperatorName = WellOperatorName
+            OperatorName = WellOperatorName,
+            TimeZone = timeZone.Trim()
         };
         var wb = new WellborePassport
         {
@@ -496,6 +562,7 @@ public sealed partial class MainWindowViewModel
             }
         }
 
+        EnsureCurrentProjectFlushedBeforeSwitch();
         var ws = _projectStore.CreateProject(
             result.FullProjectDirectory,
             result.Well,
@@ -512,21 +579,66 @@ public sealed partial class MainWindowViewModel
 
     public WellProjectWorkspace LoadProjectFromDirectory(string projectDirectory, int? selectRunNumber = null)
     {
+        // Flush ALL unflushed data (including frames 1..9 and failed writes) BEFORE reopening.
+        // If disk persistence fails, refuse to silently drop unsaved data and keep old workspace intact.
+        EnsureCurrentProjectFlushedBeforeSwitch();
         var ws = _projectStore.OpenProject(projectDirectory);
         if (selectRunNumber.HasValue && ws.Runs.Any(r => r.BhaRun.RunNumber == selectRunNumber.Value))
             ws.ActiveRunNumber = selectRunNumber.Value;
 
         AttachWorkspace(ws);
         AppendEventLog("ПРОЕКТ", $"Открыт заезд WITSML: {Path.GetFileName(ws.RootDirectory)} (рейсов: {ws.Runs.Count})");
-        StatusBanner = ws.Runs.Count > 0
-            ? $"Открыт заезд: {ws.Well.Name} / {ws.Wellbore.Name} (Рейс {ws.ActiveRunNumber:D2})"
-            : $"Открыт заезд: {ws.Well.Name} / {ws.Wellbore.Name} (рейсов нет)";
+        if (!ws.Well.IsTimeZoneConfirmed)
+        {
+            StatusBanner = $"Открыт заезд {ws.Well.Name}: не задан часовой пояс скважины (<timeZone>) — укажите и сохраните паспорт";
+            AppendEventLog("WITSML", "В старом well.xml отсутствует обязательный <timeZone>; требуется подтверждение часового пояса скважины перед сохранением или отправкой в ЦСБ.");
+        }
+        else
+        {
+            StatusBanner = ws.Runs.Count > 0
+                ? $"Открыт заезд: {ws.Well.Name} / {ws.Wellbore.Name} (Рейс {ws.ActiveRunNumber:D2})"
+                : $"Открыт заезд: {ws.Well.Name} / {ws.Wellbore.Name} (рейсов нет)";
+        }
         SaveSettingsIfReady();
         return ws;
     }
 
+    private CancellationToken GetOutboxSyncToken()
+    {
+        lock (_outboxSyncLock)
+        {
+            _outboxSyncCts ??= new CancellationTokenSource();
+            return _outboxSyncCts.Token;
+        }
+    }
+
+    private void ResetOutboxSyncCts(bool createNew)
+    {
+        CancellationTokenSource? oldCts;
+        lock (_outboxSyncLock)
+        {
+            oldCts = _outboxSyncCts;
+            _outboxSyncCts = createNew ? new CancellationTokenSource() : null;
+        }
+        if (oldCts is not null)
+        {
+            try { oldCts.Cancel(); } catch { }
+            oldCts.Dispose();
+        }
+    }
+
     private void AttachWorkspace(WellProjectWorkspace ws)
     {
+        var previous = _activeProject;
+        if (previous is not null && !ReferenceEquals(previous, ws))
+        {
+            // For a same-directory reopen the latest persisted queue must be loaded
+            // before detaching the old instance. Failure leaves the previous workspace
+            // attached and its token untouched, not a stale or empty replacement queue.
+            _projectStore.TransferWorkspaceOutbox(previous, ws);
+            ResetOutboxSyncCts(createNew: true);
+        }
+
         _activeProject = ws;
         _pendingMissingProjectNotice = null;
         HasActiveProject = true;
@@ -539,6 +651,11 @@ public sealed partial class MainWindowViewModel
         WellName = ws.Well.Name;
         WellboreName = ws.Wellbore.Name;
         WellOperatorName = ws.Well.OperatorName;
+        WellTimeZone = ws.Well.TimeZone;
+        WellTimeZoneMissing = !ws.Well.IsTimeZoneConfirmed;
+        WellTimeZoneError = ws.Well.IsTimeZoneConfirmed
+            ? string.Empty
+            : "Не задан стандартный часовой пояс скважины (<timeZone>, формат Z или ±HH:MM) — подтвердите перед сохранением или отправкой";
         WellboreRefHopNt = ws.Wellbore.RefHopNt;
         WellboreRefDipDeg = ws.Wellbore.RefDipDeg;
         WellboreRefDecDeg = ws.Wellbore.RefDecDeg;
@@ -558,17 +675,68 @@ public sealed partial class MainWindowViewModel
 
     private TelemetryArchive? _archive;
     private string? _archiveRun;
+    private readonly object _archiveCloseLock = new();
+    private Task _archiveCloseChain = Task.CompletedTask;
+    internal bool LastArchiveCloseTimedOut { get; private set; }
     [ObservableProperty] private string _archiveStatus = "Для записи УСО32 выберите рейс";
     [ObservableProperty] private bool _showArchive;
     [ObservableProperty] private string[] _archiveRows = [];
 
-    private void CloseArchive()
+    private void CloseArchive(bool waitSynchronously = false)
     {
         _archiveRun = null;
-        Interlocked.Exchange(ref _archive, null)?.Dispose();
+        var prev = Interlocked.Exchange(ref _archive, null);
         ArchiveRows = [];
         ShowArchive = false;
         ArchiveStatus = "Для записи УСО32 выберите рейс";
+
+        if (prev is not null)
+        {
+            if (waitSynchronously)
+            {
+                prev.Dispose();
+                if (prev.LastCloseTimedOut)
+                {
+                    LastArchiveCloseTimedOut = true;
+                    _dispatchToUi(() => StatusBanner = "Предупреждение: запись архива УСО32 не успела завершиться за 10 с");
+                }
+            }
+            else
+            {
+                lock (_archiveCloseLock)
+                {
+                    var prior = _archiveCloseChain;
+                    _archiveCloseChain = Task.Run(async () =>
+                    {
+                        try { await prior.ConfigureAwait(false); } catch { }
+                        try { await prev.DisposeAsync().ConfigureAwait(false); }
+                        catch (Exception ex)
+                        {
+                            _dispatchToUi(() => StatusBanner = $"Ошибка закрытия архива УСО32: {ex.Message}");
+                        }
+                    });
+                }
+            }
+        }
+
+        if (waitSynchronously)
+        {
+            Task pendingClose;
+            lock (_archiveCloseLock)
+                pendingClose = _archiveCloseChain;
+            try
+            {
+                if (!pendingClose.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    LastArchiveCloseTimedOut = true;
+                    _dispatchToUi(() => StatusBanner = "Предупреждение: фоновое закрытие архива УСО32 превысило 10 с");
+                }
+            }
+            catch (Exception ex)
+            {
+                _dispatchToUi(() => StatusBanner = $"Ошибка закрытия архива УСО32: {ex.Message}");
+            }
+        }
     }
 
     private void OpenArchive(string? path)
@@ -599,20 +767,27 @@ public sealed partial class MainWindowViewModel
     private async Task LoadArchiveAsync()
     {
         var path = _archiveRun;
-        if (path == null) return;
+        var binding = Volatile.Read(ref _toolfaceRun);
+        if (path is null || binding.Run is not RunWorkspace run ||
+            !string.Equals(run.RunDirectory, path, StringComparison.OrdinalIgnoreCase)) return;
         try
         {
-            var rows = await Task.Run(() => TelemetryArchive.Read(path).OrderBy(f => f.SpUtc)
+            var rows = await Task.Run(() => TelemetryArchive.ReadForDisplay(path, binding.Offset).OrderBy(f => f.SpUtc)
                 .SelectMany(f => f.Measurements.Select(m =>
                 {
                     var stamp = m.MeasurementUtc?.ToString("HH:mm:ss.fff") ?? "—";
                     var depth = m.Depth?.Sensor?.ToString("F2") ?? "—";
                     string source = f.PredictedSp ? "прогноз СП" : f.Historical ? "архив" : "поток";
-                    return $"{f.SpUtc:dd.MM HH:mm:ss.fff}   {source}   {m.Channel,-12} {m.Vector,4}   {m.Value,10:G6}   {stamp,12}   {depth,9}   {m.Reliability,3}%   {m.Quality} {m.Depth?.Status}";
+                    string value = double.IsFinite(m.Value) ? m.Value.ToString("G6") : "—";
+                    return $"{f.SpUtc:dd.MM HH:mm:ss.fff}   {source}   {m.Channel,-12} {m.Vector,4}   {value,10}   {stamp,12}   {depth,9}   {m.Reliability,3}%   {m.Quality} {m.Depth?.Status}";
                 })).ToArray());
-            if (_archiveRun == path) ArchiveRows = rows;
+            if (_archiveRun == path && ReferenceEquals(binding, Volatile.Read(ref _toolfaceRun))) ArchiveRows = rows;
         }
-        catch (Exception ex) { ArchiveStatus = "Ошибка чтения архива УСО32 — " + ex.Message; }
+        catch (Exception ex)
+        {
+            if (_archiveRun == path && ReferenceEquals(binding, Volatile.Read(ref _toolfaceRun)))
+                ArchiveStatus = "Ошибка чтения архива УСО32 — " + ex.Message;
+        }
     }
 
     private void SelectRunInternal(int runNumber)
@@ -622,6 +797,7 @@ public sealed partial class MainWindowViewModel
 
         var run = _activeProject.Runs.FirstOrDefault(r => r.BhaRun.RunNumber == runNumber)
                   ?? _activeProject.Runs.LastOrDefault();
+        BindToolfaceRun(run, run?.BhaRun.ToolfaceOffsetDeg ?? 0.0);
         OpenArchive(run?.RunDirectory);
         if (run is null)
         {
@@ -677,19 +853,9 @@ public sealed partial class MainWindowViewModel
             return;
         }
 
-        if (PickProjectFolderAsync is null) return;
-        string? parentDir = await PickProjectFolderAsync("Выберите родительскую папку для нового заезда WITSML");
-        if (string.IsNullOrWhiteSpace(parentDir)) return;
-
-        try
-        {
-            CreateProjectInDirectory(parentDir, createNamedSubfolder: true);
-        }
-        catch (Exception ex)
-        {
-            StatusBanner = $"Ошибка создания заезда: {ex.Message}";
-            AppendEventLog("ПРОЕКТ", StatusBanner);
-        }
+        // Without the create-visit dialog there is no explicit timezone confirmation
+        // for the NEW well. Do not copy the previously active well's passport/zone.
+        StatusBanner = "Заезд не создан: требуется диалог ввода паспорта и подтверждения часового пояса скважины.";
     }
 
     [RelayCommand]
@@ -740,7 +906,17 @@ public sealed partial class MainWindowViewModel
         if (_activeProject is null)
             throw new InvalidOperationException("Нет активного заезда для создания рейса.");
 
-        SaveProjectDocuments();
+        if (!_projectStore.HasPersistedWellTimeZone(_activeProject) ||
+            !string.Equals(WellTimeZone.Trim(), _activeProject.Well.TimeZone, StringComparison.Ordinal))
+        {
+            string msg = "Перед созданием рейса и сохранением паспорта укажите и подтвердите стандартный часовой пояс скважины (<timeZone>, Z или ±HH:MM).";
+            StatusBanner = msg;
+            throw new InvalidOperationException(msg);
+        }
+
+        if (!TrySaveProjectDocuments(out string saveError))
+            throw new InvalidOperationException(saveError);
+
         var nextRun = _projectStore.CreateNextRun(_activeProject, result.BhaRun);
         _projectStore.SaveRunDocuments(_activeProject, nextRun, enqueueOutbox: false);
         _projectStore.RebuildAndSaveSummaries(_activeProject);
@@ -763,6 +939,13 @@ public sealed partial class MainWindowViewModel
             return;
         }
 
+        if (!_projectStore.HasPersistedWellTimeZone(_activeProject) ||
+            !string.Equals(WellTimeZone.Trim(), _activeProject.Well.TimeZone, StringComparison.Ordinal))
+        {
+            StatusBanner = "Перед созданием рейса подтвердите и успешно сохраните паспорт скважины (<timeZone>).";
+            return;
+        }
+
         if (ShowCreateRunDialogAsync is not null)
         {
             var dialogVm = BuildCreateRunDialogViewModel();
@@ -781,20 +964,8 @@ public sealed partial class MainWindowViewModel
             return;
         }
 
-        SaveProjectDocuments();
-        var nextRun = _projectStore.CreateNextRun(_activeProject, new BhaRunPassport
-        {
-            BhaDescription = BhaDescription,
-            BitDiameterMm = BhaBitDiameterMm,
-            Offsets = BuildCurrentOffsets()
-        });
-
-        ProjectRuns.Add(nextRun);
-        SelectRunInternal(nextRun.BhaRun.RunNumber);
-        RefreshProjectViews();
-        AppendEventLog("ПРОЕКТ", $"Открыт новый рейс {nextRun.RunCode} ({nextRun.BhaRun.UidBhaRun}).");
-        StatusBanner = $"Создан новый рейс: {nextRun.RunCode}";
-        SaveSettingsIfReady();
+        // A missing/unwired dialog must not quietly create a run with an unconfirmed zero.
+        StatusBanner = "Рейс не создан: нужен диалог ввода и подтверждения сдвига метки отклонителя.";
     }
 
     [RelayCommand]
@@ -808,41 +979,75 @@ public sealed partial class MainWindowViewModel
     }
 
     [RelayCommand(CanExecute = nameof(CanSaveProjectDocuments))]
-    private void SaveProjectDocuments()
+    private void SaveProjectDocuments() => TrySaveProjectDocuments(out _);
+
+    private bool TrySaveProjectDocuments(out string error)
     {
-        if (_activeProject is null)
+        var project = _activeProject;
+        if (project is null)
         {
-            StatusBanner = "Нет открытого заезда для сохранения.";
-            return;
+            StatusBanner = error = "Нет открытого заезда для сохранения.";
+            return false;
         }
 
-        _activeProject.Well.Field = WellFieldName;
-        _activeProject.Well.Pad = WellPadName;
-        _activeProject.Well.Name = WellName;
-        _activeProject.Well.OperatorName = WellOperatorName;
-
-        _activeProject.Wellbore.Name = WellboreName;
-        _activeProject.Wellbore.RefHopNt = WellboreRefHopNt;
-        _activeProject.Wellbore.RefDipDeg = WellboreRefDipDeg;
-        _activeProject.Wellbore.RefDecDeg = WellboreRefDecDeg;
-        _activeProject.Wellbore.MeridianConvergenceDeg = WellboreMeridianConvDeg;
-        _activeProject.Wellbore.RefAzOpDeg = WellboreRefAzOpDeg;
-        _activeProject.Wellbore.PlannedMdM = WellborePlannedMdM;
-
-        _projectStore.SavePassports(_activeProject);
-
-        var run = _activeProject.GetActiveRun();
-        if (run is not null)
+        if (!WitsmlXmlSerializer.IsValidTimeZone(WellTimeZone))
         {
-            run.BhaRun.BhaDescription = BhaDescription;
-            run.BhaRun.BitDiameterMm = BhaBitDiameterMm;
-            run.BhaRun.Offsets = BuildCurrentOffsets();
-            _depthDispatcher.UpdateOffsets(run.BhaRun.Offsets);
-            _projectStore.SaveRunDocuments(_activeProject, run, enqueueOutbox: false);
+            WellTimeZoneMissing = !_projectStore.HasPersistedWellTimeZone(project);
+            WellTimeZoneError = "Не задан или некорректен стандартный часовой пояс скважины (Z или ±HH:MM, например +05:00)";
+            StatusBanner = error = "Невозможно сохранить well.xml: укажите стандартный часовой пояс скважины (<timeZone>).";
+            return false;
         }
 
-        _projectStore.RebuildAndSaveSummaries(_activeProject);
-        ProjectHeaderBadge = $"{_activeProject.Well.Field} / {_activeProject.Well.Name} ({_activeProject.Wellbore.Name})";
+        // Keep drafts distinct from the committed passports until the store writes them.
+        var well = project.Well.Clone();
+        well.Field = WellFieldName;
+        well.Pad = WellPadName;
+        well.Name = WellName;
+        well.OperatorName = WellOperatorName;
+        well.TimeZone = WellTimeZone.Trim();
+
+        var wellbore = project.Wellbore.Clone();
+        wellbore.Name = WellboreName;
+        wellbore.RefHopNt = WellboreRefHopNt;
+        wellbore.RefDipDeg = WellboreRefDipDeg;
+        wellbore.RefDecDeg = WellboreRefDecDeg;
+        wellbore.MeridianConvergenceDeg = WellboreMeridianConvDeg;
+        wellbore.RefAzOpDeg = WellboreRefAzOpDeg;
+        wellbore.PlannedMdM = WellborePlannedMdM;
+
+        project.IsProjectSaveIncomplete = true;
+        var run = project.GetActiveRun();
+        try
+        {
+            _projectStore.SavePassports(project, well, wellbore);
+            if (run is not null)
+            {
+                run.BhaRun.BhaDescription = BhaDescription;
+                run.BhaRun.BitDiameterMm = BhaBitDiameterMm;
+                run.BhaRun.Offsets = BuildCurrentOffsets();
+                _projectStore.SaveRunDocuments(project, run, enqueueOutbox: false);
+                _depthDispatcher.UpdateOffsets(run.BhaRun.Offsets);
+            }
+
+            _projectStore.RebuildAndSaveSummaries(project);
+            project.IsProjectSaveIncomplete = false;
+        }
+        catch (Exception ex)
+        {
+            // Leave retry enabled, keep the old committed passport when its write failed,
+            // and block outgoing traffic/run creation until the complete save succeeds.
+            StatusBanner = error = $"Не удалось сохранить документы WITSML: {ex.Message}. Повторите сохранение паспорта.";
+            WellTimeZoneMissing = !project.Well.IsTimeZoneConfirmed || project.HasPassportSaveFailure ||
+                                  project.IsProjectSaveIncomplete;
+            WellTimeZoneError = error;
+            UpdateUnsavedProjectChangesState();
+            return false;
+        }
+
+        WellTimeZone = project.Well.TimeZone;
+        WellTimeZoneMissing = false;
+        WellTimeZoneError = string.Empty;
+        ProjectHeaderBadge = $"{project.Well.Field} / {project.Well.Name} ({project.Wellbore.Name})";
         UpdateUnsavedProjectChangesState();
         RefreshProjectViews();
         ApplyLiveConfigIfRunning();
@@ -850,6 +1055,8 @@ public sealed partial class MainWindowViewModel
             ? "Документы заезда и КНБК (bharun.xml / well.xml / wellbore.xml) сохранены."
             : "Документы заезда (well.xml / wellbore.xml) сохранены (рейсы отсутствуют).");
         StatusBanner = "Документы WITSML сохранены.";
+        error = string.Empty;
+        return true;
     }
 
     // ==================== STATIC SURVEY CAPTURE & MANAGEMENT ====================
@@ -884,7 +1091,7 @@ public sealed partial class MainWindowViewModel
             AzimuthTrueDeg = f is not null && f.AzTrueDeg > -9000 ? f.AzTrueDeg : AzimuthDeg,
             AzimuthMagDeg = f is not null && f.AzKorrDeg > -9000 ? f.AzKorrDeg : AzimuthDeg,
             AzimuthRawDeg = f is not null && f.AzRawDeg > -9000 ? f.AzRawDeg : AzimuthDeg,
-            OtkStaticDeg = f is not null && f.OtkStatDeg > -9000 ? f.OtkStatDeg : ToolfaceAngleDeg,
+            OtkStaticDeg = f?.OtkStatDeg ?? double.NaN,
             ZuNdmDeg = f is not null && IsNdmVisible ? f.ZuNdmDeg : double.NaN,
             Gx = f?.Gx ?? 0.0,
             Gy = f?.Gy ?? 0.0,
@@ -977,17 +1184,36 @@ public sealed partial class MainWindowViewModel
     [RelayCommand]
     private async Task SyncOutboxNowAsync()
     {
-        if (_activeProject is null)
+        var project = _activeProject;
+        if (project is null)
         {
             OutboxStatusText = "Нет активного заезда.";
             return;
         }
 
-        var summary = await _outboxClient.FlushOutboxAsync(_activeProject, _projectStore, WitsmlServerUrl);
-        OutboxPendingCount = summary.RemainingCount;
-        OutboxStatusText = summary.LastStatusMessage;
-        AppendEventLog("WITSML SYNC", $"{summary.LastStatusMessage} (отправлено: {summary.SentCount}, осталось: {summary.RemainingCount})");
-        SaveSettingsIfReady();
+        if (!_projectStore.HasPersistedWellTimeZone(project) ||
+            !string.Equals(WellTimeZone.Trim(), project.Well.TimeZone, StringComparison.Ordinal))
+        {
+            OutboxStatusText = "Отправка заблокирована: не подтверждён или не сохранён паспорт (<timeZone>) скважины.";
+            StatusBanner = "Подтвердите стандартный часовой пояс скважины (<timeZone>) и сохраните паспорт перед отправкой в ЦСБ.";
+            return;
+        }
+
+        var ct = GetOutboxSyncToken();
+        try
+        {
+            var summary = await _outboxClient.FlushOutboxAsync(project, _projectStore, WitsmlServerUrl, ct: ct);
+            if (!ReferenceEquals(_activeProject, project)) return;
+            OutboxPendingCount = summary.RemainingCount;
+            OutboxStatusText = summary.LastStatusMessage;
+            AppendEventLog("WITSML SYNC", $"{summary.LastStatusMessage} (отправлено: {summary.SentCount}, осталось: {summary.RemainingCount})");
+            SaveSettingsIfReady();
+        }
+        catch (OperationCanceledException)
+        {
+            if (ReferenceEquals(_activeProject, project))
+                OutboxStatusText = "Синхронизация Outbox отменена.";
+        }
     }
 
     [RelayCommand]
@@ -1003,9 +1229,7 @@ public sealed partial class MainWindowViewModel
         if (exporter is null) return;
 
         string baseName = $"{_activeProject.Well.Name}_{_activeProject.Wellbore.Name}";
-        string suggestedFileName = exporter.DefaultExtension.StartsWith('_')
-            ? baseName + exporter.DefaultExtension
-            : baseName + exporter.DefaultExtension;
+        string suggestedFileName = baseName + exporter.DefaultExtension;
 
         string? outputPath = null;
         if (SaveExportFileAsync is not null)
@@ -1033,7 +1257,14 @@ public sealed partial class MainWindowViewModel
 
     // ==================== LIVE FRAME & MESSAGE HOOKS ====================
 
-    private void RecordFrameToProject(FrameSnapshot frame)
+    internal void RecordFrameToProject(FrameSnapshot raw) =>
+        RecordProjectedFrameToProject(ToolfaceCorrection.Apply(raw, ToolfaceOffsetDeg));
+
+    private static double RepresentativeOtk(FrameSnapshot frame) =>
+        frame.IsStaticMode && double.IsFinite(frame.OtkStatDeg) ? frame.OtkStatDeg :
+        double.IsFinite(frame.OtkGravDeg) ? frame.OtkGravDeg : frame.OtkMagDeg;
+
+    private void RecordProjectedFrameToProject(FrameSnapshot frame)
     {
         _lastCompletedFrame = frame;
         if (_activeProject is null) return;
@@ -1060,7 +1291,7 @@ public sealed partial class MainWindowViewModel
             BottomHoleMdM = depths.BottomHoleMdM,
             ZuZtsDeg = geomash ? double.NaN : (frame.ZuDeg),
             AzTrueZtsDeg = geomash ? double.NaN : (azTrue),
-            OtkDeg = geomash ? double.NaN : (frame.OtkGravDeg > -9000.0 ? frame.OtkGravDeg : ToolfaceAngleDeg),
+            OtkDeg = geomash ? double.NaN : RepresentativeOtk(frame),
             GkZts = geomash ? double.NaN : (frame.GkZts),
             TempZtsC = geomash ? double.NaN : (frame.TempZts),
             VoltZts = frame.VoltZts,
@@ -1073,10 +1304,14 @@ public sealed partial class MainWindowViewModel
             GkDnNdm = frame.FormatId == DspFrameFormat.NdmGkRetr ? frame.GkDnNdm : double.NaN
         };
 
-        bool flushTime = (++_timeLogFlushCounter % 10 == 0) || run.TimeLogs.Count == 0;
-        _projectStore.AppendTimeLog(_activeProject, run, timeRow, flushImmediately: flushTime);
+        bool flushTimeNow = (++_timeLogFlushCounter % 10 == 0) || run.TimeLogs.Count == 0;
+        _projectStore.AppendTimeLog(_activeProject, run, timeRow, flushImmediately: false);
+        // Always mark TimeLog dirty on every frame (including frames 2..9) so reopen/shutdown
+        // never drops unflushed in-memory frames even when periodic disk flush has not fired yet.
+        MarkProjectDirty(_activeProject, run, dirtyTime: true, dirtyDepth: false, dirtyMessages: false);
 
         // 2. Append depth log ONLY in drilling mode when bit advances forward within tolerance
+        bool flushDepth = false;
         if (_depthDispatcher.TryConsumeDrillingAdvance(frame.IsStaticMode, out var adv))
         {
             var depthRow = new DepthLogRecord
@@ -1091,7 +1326,7 @@ public sealed partial class MainWindowViewModel
                 ZuZtsDeg = geomash ? double.NaN : (frame.ZuDeg),
                 AzMagZtsDeg = geomash ? double.NaN : (frame.AzKorrDeg > -9000.0 ? frame.AzKorrDeg : azTrue),
                 AzTrueZtsDeg = geomash ? double.NaN : (azTrue),
-                OtkZtsDeg = geomash ? double.NaN : (frame.OtkGravDeg > -9000.0 ? frame.OtkGravDeg : ToolfaceAngleDeg),
+                OtkZtsDeg = geomash ? double.NaN : RepresentativeOtk(frame),
                 GkZts = geomash ? double.NaN : (frame.GkZts),
                 TempZtsC = geomash ? double.NaN : (frame.TempZts),
                 RpmZts = geomash ? double.NaN : (frame.RpmZts),
@@ -1104,8 +1339,16 @@ public sealed partial class MainWindowViewModel
                 PressNdm = frame.FormatId == DspFrameFormat.NdmGkRetr ? frame.PressNdm : double.NaN
             };
 
-            _projectStore.AppendDepthLog(_activeProject, run, depthRow, flushImmediately: true);
-            OutboxPendingCount = _activeProject.Outbox.Count;
+            _projectStore.AppendDepthLog(_activeProject, run, depthRow, flushImmediately: false);
+            MarkProjectDirty(_activeProject, run, dirtyTime: false, dirtyDepth: true, dirtyMessages: false);
+            flushDepth = true;
+        }
+
+        if (flushTimeNow || flushDepth)
+        {
+            TriggerProjectFlush(_activeProject, run, flushTimeNow, flushDepth, flushMessages: false);
+            if (flushDepth && !DeferProjectDiskFlushes)
+                OutboxPendingCount = _projectStore.GetOutboxCount(_activeProject);
         }
 
         RefreshLogViews();
@@ -1113,8 +1356,9 @@ public sealed partial class MainWindowViewModel
 
     private void MirrorEventToProjectMessages(string category, string message)
     {
-        if (_activeProject is null) return;
-        var run = _activeProject.GetActiveRun();
+        var project = _activeProject;
+        if (project is null) return;
+        var run = project.GetActiveRun();
         if (run is null) return;
 
         string severity = message.Contains("Ошибка", StringComparison.OrdinalIgnoreCase) ||
@@ -1122,18 +1366,312 @@ public sealed partial class MainWindowViewModel
             ? "alarm"
             : "informational";
 
-        _projectStore.AppendMessage(_activeProject, run, new RunMessageRecord
+        _projectStore.AppendMessage(project, run, new RunMessageRecord
         {
             TimestampUtc = DateTimeOffset.UtcNow,
             MdM = BitMdM > 0 ? BitMdM : null,
             Category = category,
             Severity = severity,
             MessageText = message
-        }, flushImmediately: true);
+        }, flushImmediately: false);
+
+        MarkProjectDirty(project, run, dirtyTime: false, dirtyDepth: false, dirtyMessages: true);
+        TriggerProjectFlush(project, run, flushTime: false, flushDepth: false, flushMessages: true);
+    }
+
+    private PendingRunFlushState GetOrCreatePendingStateLocked(WellProjectWorkspace workspace, RunWorkspace run)
+    {
+        foreach (var entry in _pendingFlushes)
+        {
+            if (ReferenceEquals(entry.Workspace, workspace) && ReferenceEquals(entry.Run, run))
+                return entry;
+        }
+        var created = new PendingRunFlushState { Workspace = workspace, Run = run };
+        _pendingFlushes.Add(created);
+        return created;
+    }
+
+    private void MarkProjectDirty(
+        WellProjectWorkspace workspace,
+        RunWorkspace run,
+        bool dirtyTime,
+        bool dirtyDepth,
+        bool dirtyMessages)
+    {
+        lock (_persistLock)
+        {
+            var entry = GetOrCreatePendingStateLocked(workspace, run);
+            entry.DirtyTime |= dirtyTime;
+            entry.DirtyDepth |= dirtyDepth;
+            entry.DirtyMessages |= dirtyMessages;
+        }
+    }
+
+    private void TriggerProjectFlush(
+        WellProjectWorkspace workspace,
+        RunWorkspace run,
+        bool flushTime,
+        bool flushDepth,
+        bool flushMessages)
+    {
+        if (!DeferProjectDiskFlushes)
+        {
+            FlushSingleTargetSynchronously(workspace, run, flushTime, flushDepth, flushMessages);
+            return;
+        }
+
+        lock (_persistLock)
+        {
+            if (_persistWorker is null || _persistWorker.IsCompleted)
+            {
+                _persistCts ??= new CancellationTokenSource();
+                var ct = _persistCts.Token;
+                _persistWorker = Task.Run(() => RunProjectPersistenceLoopAsync(ct), ct);
+            }
+        }
+
+        try { _persistSignal.Release(); } catch (SemaphoreFullException) { }
+    }
+
+    private async Task RunProjectPersistenceLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            bool retryNeeded;
+            lock (_persistLock)
+                retryNeeded = _pendingFlushes.Any(e => e.HasAnyFailed);
+
+            try
+            {
+                if (retryNeeded)
+                {
+                    await _persistSignal.WaitAsync(TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _persistSignal.WaitAsync(ct).ConfigureAwait(false);
+                    await Task.Delay(250, ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            _ = TryDrainPendingProjectWrites(out _);
+        }
+
+        _ = TryDrainPendingProjectWrites(out _);
+    }
+
+    internal void DrainPendingProjectWrites() => _ = TryDrainPendingProjectWrites(out _);
+
+    internal bool TryDrainPendingProjectWrites(out string? error)
+    {
+        lock (_persistExecLock)
+        {
+            for (int pass = 0; pass < 16; pass++)
+            {
+                List<(WellProjectWorkspace Ws, RunWorkspace Run, bool Time, bool Depth, bool Messages)> work;
+                lock (_persistLock)
+                {
+                    work = new List<(WellProjectWorkspace, RunWorkspace, bool, bool, bool)>(_pendingFlushes.Count);
+                    foreach (var entry in _pendingFlushes)
+                    {
+                        bool t = entry.DirtyTime || entry.FailedTime;
+                        bool d = entry.DirtyDepth || entry.FailedDepth;
+                        bool m = entry.DirtyMessages || entry.FailedMessages;
+                        if (!t && !d && !m) continue;
+                        entry.DirtyTime = entry.FailedTime = false;
+                        entry.DirtyDepth = entry.FailedDepth = false;
+                        entry.DirtyMessages = entry.FailedMessages = false;
+                        work.Add((entry.Workspace, entry.Run, t, d, m));
+                    }
+                }
+
+                if (work.Count == 0)
+                {
+                    LastProjectDiskError = null;
+                    error = null;
+                    return true;
+                }
+
+                foreach (var item in work)
+                {
+                    ExecuteFlushItemLocked(item.Ws, item.Run, item.Time, item.Depth, item.Messages);
+                }
+
+                bool anyFailed;
+                bool anyDirty;
+                lock (_persistLock)
+                {
+                    _pendingFlushes.RemoveAll(e => !e.HasAnyDirty && !e.HasAnyFailed);
+                    anyFailed = _pendingFlushes.Any(e => e.HasAnyFailed);
+                    anyDirty = _pendingFlushes.Any(e => e.HasAnyDirty);
+                }
+
+                if (anyFailed)
+                {
+                    error = LastProjectDiskError ?? "Ошибка записи XML проекта на диск.";
+                    return false;
+                }
+
+                if (!anyDirty)
+                {
+                    LastProjectDiskError = null;
+                    error = null;
+                    return true;
+                }
+            }
+
+            error = LastProjectDiskError ?? "Не удалось завершить синхронизацию грязных документов проекта на диск.";
+            return false;
+        }
+    }
+
+    private void FlushSingleTargetSynchronously(
+        WellProjectWorkspace workspace,
+        RunWorkspace run,
+        bool flushTime,
+        bool flushDepth,
+        bool flushMessages)
+    {
+        lock (_persistExecLock)
+        {
+            lock (_persistLock)
+            {
+                var entry = GetOrCreatePendingStateLocked(workspace, run);
+                if (flushTime) { entry.DirtyTime = false; entry.FailedTime = false; }
+                if (flushDepth) { entry.DirtyDepth = false; entry.FailedDepth = false; }
+                if (flushMessages) { entry.DirtyMessages = false; entry.FailedMessages = false; }
+            }
+
+            ExecuteFlushItemLocked(workspace, run, flushTime, flushDepth, flushMessages);
+
+            bool anyFailed;
+            lock (_persistLock)
+            {
+                _pendingFlushes.RemoveAll(e => !e.HasAnyDirty && !e.HasAnyFailed);
+                anyFailed = _pendingFlushes.Any(e => e.HasAnyFailed);
+            }
+            if (!anyFailed)
+                LastProjectDiskError = null;
+        }
+    }
+
+    private void EnsureCurrentProjectFlushedBeforeSwitch()
+    {
+        // Only flush dirty project XMLs here. Do NOT detach the active Outbox or cancel
+        // _outboxSyncCts until OpenProject/CreateProject succeeds and AttachWorkspace swaps it,
+        // otherwise a failed open/create would permanently detach the still-active workspace!
+        if (!TryDrainPendingProjectWrites(out string? err))
+        {
+            string msg = $"Невозможно переключить заезд — не удалось сохранить текущие данные на диск: {err}";
+            _dispatchToUi(() => StatusBanner = msg);
+            throw new IOException(msg);
+        }
+    }
+
+    private void ExecuteFlushItemLocked(
+        WellProjectWorkspace workspace,
+        RunWorkspace run,
+        bool flushTime,
+        bool flushDepth,
+        bool flushMessages)
+    {
+        bool failedTime = false;
+        bool failedDepth = false;
+        bool failedMessages = false;
+        string? firstError = null;
+
+        if (flushTime)
+        {
+            try
+            {
+                _projectStore.FlushTimeLog(workspace, run);
+            }
+            catch (Exception ex)
+            {
+                failedTime = true;
+                firstError ??= ex.Message;
+            }
+        }
+
+        if (flushDepth)
+        {
+            try
+            {
+                _projectStore.FlushDepthLog(workspace, run);
+                int outboxCount = _projectStore.GetOutboxCount(workspace);
+                _dispatchToUi(() => OutboxPendingCount = outboxCount);
+            }
+            catch (Exception ex)
+            {
+                failedDepth = true;
+                firstError ??= ex.Message;
+            }
+        }
+
+        if (flushMessages)
+        {
+            try
+            {
+                _projectStore.FlushMessages(workspace, run);
+            }
+            catch (Exception ex)
+            {
+                failedMessages = true;
+                firstError ??= ex.Message;
+            }
+        }
+
+        if (failedTime || failedDepth || failedMessages)
+        {
+            lock (_persistLock)
+            {
+                var entry = GetOrCreatePendingStateLocked(workspace, run);
+                entry.DirtyTime |= failedTime;
+                entry.FailedTime |= failedTime;
+                entry.DirtyDepth |= failedDepth;
+                entry.FailedDepth |= failedDepth;
+                entry.DirtyMessages |= failedMessages;
+                entry.FailedMessages |= failedMessages;
+            }
+
+            LastProjectDiskError = firstError;
+            string bannerMsg = $"Ошибка записи проекта на диск: {firstError}";
+            _dispatchToUi(() => StatusBanner = bannerMsg);
+        }
+    }
+
+    private void StopProjectPersistenceWorker()
+    {
+        CancellationTokenSource? cts;
+        Task? worker;
+        lock (_persistLock)
+        {
+            cts = _persistCts;
+            worker = _persistWorker;
+            _persistCts = null;
+            _persistWorker = null;
+        }
+
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            try { _persistSignal.Release(); } catch (SemaphoreFullException) { }
+        }
+        if (worker is not null)
+        {
+            try { worker.Wait(TimeSpan.FromSeconds(5)); } catch { }
+        }
+        cts?.Dispose();
+        DrainPendingProjectWrites();
     }
 
     private void FlushActiveProjectDocuments()
     {
+        DrainPendingProjectWrites();
         if (_activeProject is null) return;
         try
         {
@@ -1143,15 +1681,20 @@ public sealed partial class MainWindowViewModel
             _projectStore.RebuildAndSaveSummaries(_activeProject);
             _projectStore.SaveOutbox(_activeProject);
         }
-        catch
+        catch (Exception ex)
         {
-            // Never crash shutdown on disk I/O errors
+            LastProjectDiskError = ex.Message;
         }
     }
 
     private void DisposeProjectAndDepthSubsystem()
     {
-        CloseArchive();
+        StopProjectPersistenceWorker();
+        ResetOutboxSyncCts(createNew: false);
+        if (_activeProject is not null)
+            _projectStore.DetachWorkspaceOutbox(_activeProject);
+        _persistSignal.Dispose();
+        CloseArchive(waitSynchronously: true);
         _depthDispatcher.SensorDepthsUpdated -= OnSensorDepthsUpdated;
         _depthDispatcher.StatusChanged -= OnDepthStatusChanged;
         _depthDispatcher.Dispose();

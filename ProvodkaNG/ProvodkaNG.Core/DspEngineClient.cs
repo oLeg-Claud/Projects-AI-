@@ -35,6 +35,7 @@ public interface IDspEngineClient : IDisposable
     SyncCorrTraceSnapshot? GetSyncCorrTrace(int maxCount = 1024) => null;
     SpSearchStatusSnapshot? GetSpSearchStatus() => null;
     double[]? GetAccumProfile() => null;
+    DspStatusCode SetPcFilterMode(int mode) => DspStatusCode.Ok;
     DspStatusCode SetFrameMaxMode(bool enabled);
     DspStatusCode CancelSync() => DspStatusCode.Ok;
     DspStatusCode ResetSpHistory() => DspStatusCode.Ok;
@@ -63,9 +64,26 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
     {
         get
         {
-            if (!_isRunning || _disposed || _handle == nint.Zero)
+            if (!_isRunning || _disposed)
                 return false;
-            return DspNativeMethods.IsRunning(_handle) != 0;
+            try
+            {
+                _handleLock.EnterReadLock();
+                try
+                {
+                    if (_disposed || _handle == nint.Zero)
+                        return false;
+                    return DspNativeMethods.IsRunning(_handle) != 0;
+                }
+                finally
+                {
+                    _handleLock.ExitReadLock();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
         }
     }
     public string SimdIsa => DspNativeMethods.GetSimdIsa();
@@ -441,9 +459,9 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
 
     public DspStatusCode SetPcFilterMode(int mode)
     {
-        _handleLock.EnterWriteLock();
+        _handleLock.EnterReadLock();
         try { ThrowIfDisposed(); return DspNativeMethods.SetPcFilterMode(_handle, mode); }
-        finally { _handleLock.ExitWriteLock(); }
+        finally { _handleLock.ExitReadLock(); }
     }
 
     public DspStatusCode SetFrameMaxMode(bool enabled)
@@ -550,7 +568,7 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
 
         try
         {
-            handler.Invoke(this, FrameSnapshot.FromNative(in *frame));
+            handler.Invoke(this, FrameSnapshot.FromNative(in *frame) with { ContainsHeldToolfaces = true });
         }
         catch
         {

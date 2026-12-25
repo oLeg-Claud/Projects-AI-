@@ -34,6 +34,7 @@ public sealed class WindowPlacementDto
 public sealed class AppSettingsDto
 {
     public bool IsDarkTheme { get; set; } = true;
+    public bool AutoCheckUpdates { get; set; } = true;
     public string? ThemeMode { get; set; }
     public string? DockTheme { get; set; }
     public int FormatId { get; set; } = 1;
@@ -76,7 +77,6 @@ public sealed class AppSettingsDto
     public string? ToolfaceAngleFormat { get; set; }
     public int ToolfaceHistoryLength { get; set; } = 6;
     public bool ToolfaceHistoryMatchChannel { get; set; } = false;
-    public double ToolfaceOffsetDeg { get; set; } = 0.0;
     public bool ToolfaceTargetEnabled { get; set; } = false;
     public double ToolfaceTargetDeg { get; set; } = 0.0;
     public double ToolfaceToleranceDeg { get; set; } = 15.0;

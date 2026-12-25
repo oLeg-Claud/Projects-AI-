@@ -376,7 +376,47 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private ToolfaceAngleFormat _toolfaceAngleFormat = ToolfaceAngleFormat.Range0To360;
     [ObservableProperty] private int _toolfaceHistoryLength = ToolfaceSettingsHelper.DefaultHistoryLength;
     [ObservableProperty] private bool _toolfaceHistoryMatchChannel;
-    [ObservableProperty] private double _toolfaceOffsetDeg;
+    // A distinct binding also acts as a generation token across run changes/reopen.
+    private sealed record ToolfaceRunContext(object? Run, double Offset);
+    private ToolfaceRunContext _toolfaceRun = new(null, 0.0);
+    public double ToolfaceOffsetDeg => Volatile.Read(ref _toolfaceRun).Offset;
+    public string RunToolfaceCaption => Volatile.Read(ref _toolfaceRun).Run is null
+        ? "Без рейса · показания без сдвига метки"
+        : $"Сдвиг метки по рейсу: {ToolfaceOffsetDeg:G}°";
+    public string ActiveToolfaceText => IsToolfaceAngleValid ? ToolfaceText(ToolfaceAngleDeg) : "—";
+    partial void OnToolfaceAngleDegChanged(double value) => OnPropertyChanged(nameof(ActiveToolfaceText));
+    partial void OnIsToolfaceAngleValidChanged(bool value) => OnPropertyChanged(nameof(ActiveToolfaceText));
+    private double _frameRawGravity = double.NaN, _frameRawMagnetic = double.NaN, _frameRawStatic = double.NaN;
+    [ObservableProperty] private string _gravityToolfaceText = "—";
+    [ObservableProperty] private string _magneticToolfaceText = "—";
+    [ObservableProperty] private string _staticToolfaceText = "—";
+
+    private void BindToolfaceRun(object? run, double offset)
+    {
+        if (run is not null && ReferenceEquals(Volatile.Read(ref _toolfaceRun).Run, run)) return;
+        Volatile.Write(ref _toolfaceRun, new ToolfaceRunContext(run, offset));
+        _lastCompletedFrame = null;
+        ClearTelemetryReliabilityState();
+        OnPropertyChanged(nameof(ToolfaceOffsetDeg));
+        OnPropertyChanged(nameof(RunToolfaceCaption));
+    }
+
+    private static string ToolfaceText(double corrected) =>
+        double.IsFinite(corrected) ? $"{ToolfaceCorrection.Rounded(corrected, 1):F1}°" : "—";
+
+    private void ObserveToolface(DspToolfaceChannel channel, double raw, double corrected)
+    {
+        switch (channel)
+        {
+            case DspToolfaceChannel.Gravity:
+                _frameRawGravity = raw; GravityToolfaceText = ToolfaceText(corrected); break;
+            case DspToolfaceChannel.Magnetic:
+                _frameRawMagnetic = raw; MagneticToolfaceText = ToolfaceText(corrected); break;
+            case DspToolfaceChannel.Static:
+                _frameRawStatic = raw; StaticToolfaceText = ToolfaceText(corrected); break;
+        }
+    }
+
     [ObservableProperty] private bool _toolfaceTargetEnabled;
     [ObservableProperty] private double _toolfaceTargetDeg;
     [ObservableProperty] private double _toolfaceToleranceDeg = ToolfaceSettingsHelper.DefaultToleranceDeg;
@@ -778,8 +818,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         bool autoStart = true,
         string? stateFilePath = null,
         bool initialSystemIsDark = true,
-        Func<double>? clockSeconds = null)
+        Func<double>? clockSeconds = null,
+        IReleaseUpdateChecker? updateChecker = null,
+        Action<Uri>? openUpdateRelease = null,
+        Version? installedVersionForUpdate = null,
+        bool? supportsWindowsX64Update = null)
     {
+        _updateChecker = updateChecker ?? new GitHubUpdateChecker();
+        _openUpdateRelease = openUpdateRelease ?? OpenReleasePage;
+        _installedVersion = GitHubUpdateChecker.Normalize(installedVersionForUpdate ?? ResolveInstalledVersion());
+        _supportsWindowsX64Update = supportsWindowsX64Update ??
+            (OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.OSArchitecture ==
+                System.Runtime.InteropServices.Architecture.X64);
         _engineFactory = engineFactory ?? (cfg => new DspEngineClient(cfg));
         _dispatchToUi = uiDispatcher ?? (action => Dispatcher.UIThread.Post(action, DispatcherPriority.Render));
         _usoScanner = usoScanner ?? DspEngineClient.ScanLegacyUso;
@@ -1397,16 +1447,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         SaveSettingsIfReady();
     }
 
-    public void SetToolfaceOffsetDeg(double offsetDeg)
-    {
-        double normalized = ToolfaceSettingsHelper.NormalizeOffsetDeg(offsetDeg);
-        if (Math.Abs(ToolfaceOffsetDeg - normalized) < 1e-6)
-            return;
-
-        ToolfaceOffsetDeg = normalized;
-        SaveSettingsIfReady();
-    }
-
     public void SetToolfaceTargetDeg(double targetDeg, bool enableTarget = true)
     {
         double normalized = ToolfaceSettingsHelper.NormalizeAngle360(targetDeg);
@@ -1432,8 +1472,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (!IsToolfaceAngleValid)
             return;
 
-        double displayedAngle = ToolfaceSettingsHelper.NormalizeAngle360(ToolfaceAngleDeg + ToolfaceOffsetDeg);
-        ToolfaceTargetDeg = Math.Round(displayedAngle, 1);
+        double displayedAngle = ToolfaceAngleDeg; // already projected against this run’s mark
+        ToolfaceTargetDeg = ToolfaceCorrection.Rounded(displayedAngle, 1);
         ToolfaceTargetEnabled = true;
         SaveSettingsIfReady();
     }
@@ -1834,6 +1874,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Settings = new AppSettingsDto
             {
                 IsDarkTheme = IsDarkTheme,
+                AutoCheckUpdates = AutoCheckUpdates,
                 ThemeMode = AppThemeResolver.ToStoredString(ThemeMode),
                 DockTheme = AppThemeResolver.ToStoredString(DockTheme),
                 FormatId = (int)(SelectedFormat?.Format ?? DspFrameFormat.StdGk),
@@ -1870,7 +1911,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 ToolfaceAngleFormat = ToolfaceSettingsHelper.ToStoredString(ToolfaceAngleFormat),
                 ToolfaceHistoryLength = ToolfaceHistoryLength,
                 ToolfaceHistoryMatchChannel = ToolfaceHistoryMatchChannel,
-                ToolfaceOffsetDeg = ToolfaceOffsetDeg,
                 ToolfaceTargetEnabled = ToolfaceTargetEnabled,
                 ToolfaceTargetDeg = ToolfaceTargetDeg,
                 ToolfaceToleranceDeg = ToolfaceToleranceDeg,
@@ -1902,6 +1942,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (s is null)
             return;
 
+        AutoCheckUpdates = s.AutoCheckUpdates;
         ThemeMode = AppThemeResolver.ParseStored(s.ThemeMode, s.IsDarkTheme);
         DockTheme = AppThemeResolver.ParseDockTheme(s.DockTheme);
         ApplyEffectiveThemePresentation();
@@ -1988,7 +2029,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ToolfaceAngleFormat = ToolfaceSettingsHelper.ParseAngleFormat(s.ToolfaceAngleFormat);
         ToolfaceHistoryLength = ToolfaceSettingsHelper.NormalizeHistoryLength(s.ToolfaceHistoryLength);
         ToolfaceHistoryMatchChannel = s.ToolfaceHistoryMatchChannel;
-        ToolfaceOffsetDeg = ToolfaceSettingsHelper.NormalizeOffsetDeg(s.ToolfaceOffsetDeg);
         ToolfaceTargetEnabled = s.ToolfaceTargetEnabled;
         ToolfaceTargetDeg = ToolfaceSettingsHelper.NormalizeAngle360(s.ToolfaceTargetDeg);
         ToolfaceToleranceDeg = ToolfaceSettingsHelper.NormalizeToleranceDeg(s.ToolfaceToleranceDeg);
@@ -2981,7 +3021,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _dispatchToUi(() => SimdIsa = isa);
 
         status = _engine.SetUsoV2Options(BuildUsoV2Options());
-        if (status != DspStatusCode.Ok) return false;
+        if (status != DspStatusCode.Ok)
+        {
+            DisposeEngine();
+            return false;
+        }
 
         lock (_spModeLock)
         {
@@ -3230,10 +3274,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void OnToolfaceReceived(object? sender, ToolfaceReading reading)
     {
         // Zero-Latency (< 1 ms) dispatch directly from C++ DspCore callback thread, bypassing UI thread
-        PublishToolfaceZeroLatency(reading);
+        var binding = Volatile.Read(ref _toolfaceRun);
+        var rawAngle = reading.AngleDeg;
+        reading = reading with { AngleDeg = ToolfaceCorrection.Apply(rawAngle, binding.Offset) };
+        if (double.IsFinite(reading.AngleDeg))
+            PublishToolfaceZeroLatency(reading);
 
         _dispatchToUi(() =>
         {
+            if (!ReferenceEquals(binding, Volatile.Read(ref _toolfaceRun))) return;
+            ObserveToolface(reading.Channel, rawAngle, reading.AngleDeg);
             ToolfaceLatencyMs = reading.LatencyMs;
             ToolfaceUpdatesCount++;
 
@@ -3317,8 +3367,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void OnVectorDecoded(object? sender, VectorReading reading)
     {
+        var binding = Volatile.Read(ref _toolfaceRun);
         _dispatchToUi(() =>
         {
+            if (!ReferenceEquals(binding, Volatile.Read(ref _toolfaceRun))) return;
+            if (reading.VectorIndex == 0)
+                _frameRawGravity = _frameRawMagnetic = _frameRawStatic = double.NaN;
             _wasSpTracking = true;
             _hadSpSyncInSession = true;
             IsSpSynchronized = true;
@@ -3342,8 +3396,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void OnFrameCompleted(object? sender, FrameSnapshot frame)
     {
+        var binding = Volatile.Read(ref _toolfaceRun);
         _dispatchToUi(() =>
         {
+            if (!ReferenceEquals(binding, Volatile.Read(ref _toolfaceRun))) return;
+            if (frame.ContainsHeldToolfaces)
+                frame = frame with { OtkGravDeg = _frameRawGravity, OtkMagDeg = _frameRawMagnetic, OtkStatDeg = _frameRawStatic };
+            frame = ToolfaceCorrection.Apply(frame, binding.Offset);
+            _frameRawGravity = _frameRawMagnetic = _frameRawStatic = double.NaN;
+            GravityToolfaceText = ToolfaceText(frame.OtkGravDeg);
+            MagneticToolfaceText = ToolfaceText(frame.OtkMagDeg);
+            StaticToolfaceText = ToolfaceText(frame.OtkStatDeg);
             FrameNumber = frame.FrameNumber;
             ModeBadge = frame.IsStaticMode ? "СТАТИКА" : "БУРЕНИЕ";
             SyncCorrPct = frame.SyncCorrPct;
@@ -3402,7 +3465,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 AddFidPacket(packet);
                 AppendEventLog("ГЕОМАШ", $"FID {packet.Fid} · {packet.Data.Length} байт · {packet.Hex} · повторы {packet.RepeatedBlocks} · качество {(packet.SourceError ? "ошибка источника" : "OK")} · достоверность {packet.MinReliability}% · {packet.CrcStatus} · каналы raw: {string.Join(",", packet.ChannelsRaw)} · поле5: {packet.StatusRaw}");
             }
-            RecordFrameToProject(frame);
+            RecordProjectedFrameToProject(frame);
             PublishFrameToRigGateway(frame);
         });
     }
@@ -3482,6 +3545,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             case DspFrameFormat.StdRetr:
             {
                 bool r12 = frame.FormatId == DspFrameFormat.Std;
+                int otk1H = r12 ? 1 : 2, az1H = r12 ? 6 : 7;
+                int otk2H = r12 ? 10 : 12, az2H = r12 ? 15 : 17, otk3H = r12 ? 19 : 22;
                 int zuH = r12 ? 3 : 4, zuL = r12 ? 4 : 5;
                 int gmodH = r12 ? 5 : 6, gmodL = r12 ? 12 : 14;
                 int otkUH = r12 ? 8 : 9, otkUL = r12 ? 9 : 10;
@@ -3498,10 +3563,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 _dipMinRel = inclMinRel;
                 _vibrMinRel = ComputeMinRel(r, vibrH, vibrL);
                 _gkMinRel = null;
-                _rpmMinRel = null;
-                _tempMinRel = null;
-                _voltMinRel = null;
-                _batteryMinRel = null;
+                UpdateServiceParamMinRel(frame.ServiceMode, ComputeMinRel(r, 0, otk1H, az1H, otk2H, az2H, otk3H));
                 _zuNdmMinRel = null;
                 _gkUpNdmMinRel = null;
                 _gkDnNdmMinRel = null;
@@ -3514,22 +3576,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             {
                 _zuMinRel = ComputeMinRel(r, 12, 13, 100);
                 _gTotalMinRel = ComputeMinRel(r, 14, 28);
-                int? inclMinRel = ComputeMinRel(r, 12, 13, 100, 15, 16);
+                _hTotalMinRel = ComputeMinRel(r, 29, 30, 31, 32, 36, 38, 40, 42, 44, 45, 46);
+                int? inclMinRel = ComputeMinRel(r, 12, 13, 15, 16, 29, 30, 31, 32, 36, 38, 40, 42, 44, 45, 46, 100);
                 _azimuthMinRel = inclMinRel;
                 _dipMinRel = inclMinRel;
-                _hTotalMinRel = null;
                 _gkMinRel = ComputeMinRel(r, 96, 97);
-                _vibrMinRel = null;
-                _rpmMinRel = null;
-                _tempMinRel = null;
-                _voltMinRel = null;
-                _batteryMinRel = null;
-                _zuNdmMinRel = ComputeMinRel(r, 46, 47);
+                _vibrMinRel = ComputeMinRel(r, 24, 26, 34);
+                UpdateServiceParamMinRel(frame.ServiceMode, ComputeMinRel(r, 0, 2, 4, 6, 8, 10));
+                _zuNdmMinRel = ComputeMinRel(r, 46, 47, 49, 51);
                 _gkUpNdmMinRel = ComputeMinRel(r, 98, 99);
                 _gkDnNdmMinRel = ComputeMinRel(r, 102, 103);
-                _wobNdmMinRel = null;
-                _torqueNdmMinRel = null;
-                _pressNdmMinRel = null;
+                _wobNdmMinRel = ComputeMinRel(r, 66, 68, 70, 72, 74);
+                _torqueNdmMinRel = ComputeMinRel(r, 74, 79, 81, 83);
+                _pressNdmMinRel = ComputeMinRel(r, 83, 85, 87, 89);
                 break;
             }
             case DspFrameFormat.Geomash256:
@@ -3561,6 +3620,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void ClearTelemetryReliabilityState()
     {
+        _frameRawGravity = _frameRawMagnetic = _frameRawStatic = double.NaN;
+        GravityToolfaceText = MagneticToolfaceText = StaticToolfaceText = "—";
         _hadValidToolfaceInCurrentFrame = false;
         _lastValidToolfaceByChannel.Clear();
         _lastValidToolfaceAny = null;
@@ -3679,6 +3740,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        CancelUpdateChecks();
 
         if (!_suppressSaveDuringShutdown)
         {

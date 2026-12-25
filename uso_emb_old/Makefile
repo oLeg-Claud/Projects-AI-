@@ -32,6 +32,7 @@ INCLUDES       = -Iinclude \
 CPU_FLAGS      = -mcpu=cortex-m3 -mthumb -mfloat-abi=soft
 COMMON_CFLAGS  = $(CPU_FLAGS) $(INCLUDES) \
                  -std=c11 -Os -Wall -Wextra -Werror \
+                 -MMD -MP \
                  -ffunction-sections -fdata-sections -fno-common \
                  -DUSO_DEVICE_NUMBER=$(DEVICE_NUMBER)u
 
@@ -61,8 +62,11 @@ APP_SRCS       = src/startup_sim3u166.c \
 
 BOOT_OBJS      = $(patsubst src/%.c,$(BUILD_DIR)/boot/%.o,$(BOOT_SRCS))
 APP_OBJS       = $(patsubst src/%.c,$(BUILD_DIR)/app/%.o,$(APP_SRCS))
+BOOT_DEPS      = $(BOOT_OBJS:.o=.d)
+APP_DEPS       = $(APP_OBJS:.o=.d)
+DEVICE_FLAG    = $(BUILD_DIR)/device_number.flag
 
-.PHONY: all filters boot app factory test check-syntax flash-factory clean
+.PHONY: all filters boot app factory test check-syntax flash-factory clean FORCE
 
 all: factory
 
@@ -71,11 +75,18 @@ filters: src/filter_coeffs.inc
 src/filter_coeffs.inc: scripts/generate_filters.py
 	$(PYTHON) scripts/generate_filters.py
 
-$(BUILD_DIR)/boot/%.o: src/%.c | $(BUILD_DIR)/boot
+$(DEVICE_FLAG): FORCE | $(BUILD_DIR)
+	@echo "$(DEVICE_NUMBER)" > $@.tmp
+	@cmp -s $@.tmp $@ 2>/dev/null || mv $@.tmp $@
+	@rm -f $@.tmp
+
+$(BUILD_DIR)/boot/%.o: src/%.c $(DEVICE_FLAG) | $(BUILD_DIR)/boot
 	$(CC) $(BOOT_CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/app/%.o: src/%.c src/filter_coeffs.inc | $(BUILD_DIR)/app
+$(BUILD_DIR)/app/%.o: src/%.c src/filter_coeffs.inc $(DEVICE_FLAG) | $(BUILD_DIR)/app
 	$(CC) $(APP_CFLAGS) -c $< -o $@
+
+-include $(BOOT_DEPS) $(APP_DEPS)
 
 $(BUILD_DIR)/boot $(BUILD_DIR)/app $(DIST_DIR):
 	mkdir -p $@

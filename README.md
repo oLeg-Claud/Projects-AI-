@@ -15,11 +15,11 @@
 
 ## Сборка и проверки без прибора
 
-Выполняйте из корня репозитория. Нужны CMake, компилятор C++17 и SDK .NET 8. Сборка с `DSPCORE_ENABLE_AVX2=OFF` не требует предполагать поддержку AVX2 у целевого процессора.
+Выполняйте из корня репозитория. Нужны CMake, компилятор C++17 и SDK .NET 8. На Windows x64 при `DSPCORE_ENABLE_AVX2=ON` собираются обязательный baseline `DspCore.dll` и `DspCore.Avx2.dll`; приложение выбирает доступный вариант автоматически. С `OFF` собирается только baseline. На Linux этот флаг выбирает ISA основной библиотеки.
 
 **Windows x64 (MSVC):**
 ```powershell
-cmake -S dsp_core -B dsp_core/build -A x64 -DDSPCORE_ENABLE_AVX2=OFF
+cmake -S dsp_core -B dsp_core/build -A x64 -DDSPCORE_ENABLE_AVX2=ON
 cmake --build dsp_core/build --config Release
 ctest --test-dir dsp_core/build -C Release --output-on-failure
 dotnet test ProvodkaNG/ProvodkaNG.sln -c Release
@@ -32,5 +32,25 @@ cmake --build dsp_core/build
 ctest --test-dir dsp_core/build --output-on-failure
 dotnet test ProvodkaNG/ProvodkaNG.sln -c Release
 ```
+
+
+### Полная проверка WITSML 1.4.1.1
+
+Полный официальный комплект XSD нужен для интеграционных тестов, но не для запуска программы, сборки прошивок или обычной сборки C#. Получите [Energistics WITSML v1.4.1.1 Schemas (V230B)](https://publications.opengroup.org/standards/energistics-standards/previous-versions/v230b) самостоятельно на условиях поставщика. Распакуйте пакет целиком в `witsml_v1.4.1.1_Schema/` в корне репозитория (внутри должен быть `witsml_v1.4.1.1_data/` с `xsd_schemas/`, `generated_write_schemas/`, `generated_update_schemas/`, `generated_delete_schemas/` и локальным GML-профилем). Каталог исключён из Git; не копируйте пакет в публичный репозиторий или установщик без разрешения на распространение.
+
+Альтернативно задайте переменную `PROVODKA_WITSML_SCHEMA_ROOT` с путём к распакованному пакету или его каталогу `witsml_v1.4.1.1_data`. Пример для PowerShell:
+
+```powershell
+$env:PROVODKA_WITSML_SCHEMA_ROOT = 'C:\Schemas\witsml_v1.4.1.1_Schema'
+dotnet test ProvodkaNG/ProvodkaNG.sln -c Release
+```
+
+Тесты полного XSD выполняются офлайн с оригинальными схемами и локальным резолвером GML. Если пакет отсутствует или неполный, полный тестовый прогон считается **не пройденным** (понятная ошибка вместо пропуска). Для сокращённого прогона без XSD можно явно исключить официальные проверки:
+
+```powershell
+dotnet test ProvodkaNG/ProvodkaNG.sln -c Release --filter 'FullyQualifiedName!~WitsmlOfficialXsdTests&FullyQualifiedName!~WitsmlLegacyOutboxMigrationTests'
+```
+
+Результат такого прогона не является приёмкой WITSML. Не заменяйте отсутствующие XSD упрощёнными копиями.
 
 Запуск интерфейса: `dotnet run --project ProvodkaNG/ProvodkaNG.Desktop -c Release`. Подключение и прошивка приборов не входят в штатный тестовый прогон. Для проверки записи без оборудования используйте [офлайн-архив УСО32](ProvodkaNG/README.md#архив-усо32-офлайн).

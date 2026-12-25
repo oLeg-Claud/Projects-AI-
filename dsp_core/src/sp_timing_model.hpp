@@ -145,7 +145,8 @@ inline SpReferenceProfile build_sp_reference_profile(
     bool pc_filter_enabled = true,
     bool hpf_enabled = true,
     int32_t half_width = SpReferenceProfile::kDefaultHalfWidth,
-    int32_t trials = 16
+    int32_t trials = 16,
+    int32_t source_type = DSP_SRC_LEGACY_SERIAL
 ) {
     SpReferenceProfile prof{};
     prof.sample_rate_hz    = sample_rate_hz;
@@ -159,7 +160,7 @@ inline SpReferenceProfile build_sp_reference_profile(
     prof.mean.assign(static_cast<size_t>(prof_len), 0.0);
     prof.stddev.assign(static_cast<size_t>(prof_len), 0.0);
 
-    const double step_h = compute_nominal_step_h(sample_rate_hz, carrier_freq_hz, DSP_SRC_LEGACY_SERIAL);
+    const double step_h = compute_nominal_step_h(sample_rate_hz, carrier_freq_hz, source_type);
     const double t_half = 0.393216 / exact_downhole_pw(carrier_freq_hz);
     const double dt_virt = t_half / static_cast<double>(DSP_DLPOL_R);
 
@@ -167,7 +168,7 @@ inline SpReferenceProfile build_sp_reference_profile(
     corr.set_codebook(prof.ncod);
 
     PcFrontendFilter fe;
-    fe.configure(sample_rate_hz, carrier_freq_hz, pc_filter_enabled, pc_filter_enabled && hpf_enabled);
+    fe.configure(sample_rate_hz, carrier_freq_hz, pc_filter_enabled, hpf_enabled);
     prof.lpf_taps = fe.lpf_tap_count();
     prof.lpf_group_delay_sec = fe.lpf_group_delay_sec();
 

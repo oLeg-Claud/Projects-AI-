@@ -42,6 +42,22 @@
           </StackPanel>
         </Border>
 
+        <Border Classes="kpi-card" Padding="10">
+          <StackPanel Spacing="4">
+            <TextBlock Text="Сдвиг метки отклонителя, ° *" FontSize="13" FontWeight="SemiBold"
+                       Foreground="{DynamicResource AccentAmberBrush}" />
+            <TextBlock Text="Введите значение из акта со знаком. Сдвиг прибавляется ко всем углам отклонителя этого рейса. 0° результата соответствует положению кривого переводника «вверх»."
+                       TextWrapping="Wrap" FontSize="11.5" />
+            <TextBox x:Name="ToolfaceOffsetInput" Text="{Binding ToolfaceOffsetText, Mode=TwoWay}" PlaceholderText="Например: −12,5 или 0"
+                     HorizontalAlignment="Left" Width="180" FontFamily="Consolas, monospace" />
+            <TextBlock Text="{Binding ToolfaceOffsetError}"
+                       IsVisible="{Binding ToolfaceOffsetError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                       Foreground="{DynamicResource StatusAlarmBrush}" FontSize="10.5" />
+            <CheckBox x:Name="ConfirmToolfaceOffset" Content="Сдвиг и знак сверены с актом. После создания рейса значение изменить нельзя."
+                      IsChecked="{Binding ToolfaceOffsetConfirmed, Mode=TwoWay}" />
+          </StackPanel>
+        </Border>
+
         <!-- BHA Run Passport -->
         <Border Classes="kpi-card" Padding="10">
           <StackPanel Spacing="7">
@@ -162,7 +178,7 @@
                  TextWrapping="Wrap" />
 
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-        <Button Content="Создать рейс"
+        <Button x:Name="CreateRunButton" Content="Создать рейс"
                 IsEnabled="{Binding CanCreate}"
                 IsDefault="True"
                 FontWeight="SemiBold"

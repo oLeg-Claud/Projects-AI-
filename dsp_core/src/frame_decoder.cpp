@@ -124,6 +124,11 @@ void FrameDecoder::begin_frame(
     frame_.crc_valid      = -1;
     frame_.vector_count   = 0;
 
+    hx_raw_     = 0;
+    hy_raw_     = 0;
+    hz_raw_     = 0;
+    servis_raw_ = 0;
+
     dig_.fill(0);
     rel_.fill(0);
     std::memset(frame_.vectors_5bit, 0, sizeof(frame_.vectors_5bit));
@@ -394,6 +399,17 @@ void FrameDecoder::process_logical_vector(
             t = static_cast<int16_t>(t << 6) >> 6;
             frame_.g_total = 1.0 + static_cast<double>(t) / 4096.0;
         }
+        else if (kod == OTK3_H) {
+            /* 10-bit OBOR service word (ZBT-AMK grand_zap2.c set_OBOR for formats 12 & 13) */
+            uint16_t t = 0;
+            pars_bits(dig_[static_cast<size_t>(OTK1_H)], 4, 3, &t, 9);
+            pars_bits(dig_[static_cast<size_t>(AZ1_H)],  4, 3, &t, 7);
+            pars_bits(dig_[static_cast<size_t>(OTK2_H)], 4, 3, &t, 5);
+            pars_bits(dig_[static_cast<size_t>(AZ2_H)],  4, 3, &t, 3);
+            pars_bits(dig_[static_cast<size_t>(OTK3_H)], 4, 3, &t, 1);
+            servis_raw_ = t;
+            apply_service_param();
+        }
         else if (kod == HY_H) {
             uint16_t t = 0;
             pars_bits(dig_[static_cast<size_t>(HX_H)], 0, 0, &t, 11);
@@ -491,6 +507,17 @@ void FrameDecoder::process_logical_vector(
             t = static_cast<int16_t>(t << 6) >> 6;
             frame_.g_total = 1.0 + static_cast<double>(t) / 4096.0;
         }
+        else if (kod == OTK3_H) {
+            /* 10-bit OBOR service word (ZBT-AMK grand_zap2.c set_OBOR for formats 12 & 13) */
+            uint16_t t = 0;
+            pars_bits(dig_[static_cast<size_t>(OTK1_H)], 4, 3, &t, 9);
+            pars_bits(dig_[static_cast<size_t>(AZ1_H)],  4, 3, &t, 7);
+            pars_bits(dig_[static_cast<size_t>(OTK2_H)], 4, 3, &t, 5);
+            pars_bits(dig_[static_cast<size_t>(AZ2_H)],  4, 3, &t, 3);
+            pars_bits(dig_[static_cast<size_t>(OTK3_H)], 4, 3, &t, 1);
+            servis_raw_ = t;
+            apply_service_param();
+        }
         else if (kod == HY_H) {
             uint16_t t = 0;
             pars_bits(dig_[static_cast<size_t>(HX_H)], 0, 0, &t, 11);
@@ -566,30 +593,126 @@ void FrameDecoder::process_logical_vector(
             }
         }
 
-        if (kod == 16) { /* OTKu_L_R2 */
+        if (kod == 10) { /* GK1dn_H_R2 -> 10-bit OBOR service word (grand_zap2.c set_OBOR) */
+            uint16_t t = 0;
+            pars_bits(dig_[2],  4, 3, &t, 9);
+            pars_bits(dig_[4],  4, 3, &t, 7);
+            pars_bits(dig_[6],  4, 3, &t, 5);
+            pars_bits(dig_[8],  4, 3, &t, 3);
+            pars_bits(dig_[10], 4, 3, &t, 1);
+            servis_raw_ = t;
+            apply_service_param();
+        } else if (kod == 16) { /* OTKu_L_R2 */
             const double ang = static_cast<double>(dig_[15] * 32 + dig_[16]) * 0.4;
             emit_toolface(DSP_TF_STAT, kod, ang, pair_rel(15, 16), decode_latency_ms, toolface_sink);
         } else if (kod == 28) { /* GMOD_L_R2 */
             int16_t t = static_cast<int16_t>(dig_[14] * 32 + dig_[28]);
             t = static_cast<int16_t>(t << 6) >> 6;
             frame_.g_total = 1.0 + static_cast<double>(t) / 4096.0;
-        } else if (kod == 47) { /* ZUndm_L_R2 */
+        } else if (kod == 31) { /* HX_L_R2 -> Hx (grand_zap2.c set_mode2) */
             uint16_t t = 0;
-            pars_bits(dig_[46], 1, 0, &t, 11);
-            pars_bits(dig_[47], 4, 0, &t, 9);
-            frame_.zu_ndm_deg = static_cast<double>(t) * kScaleZu / 100.0;
-        } else if (kod == 62) { /* TOK_L_R2 */
-            frame_.tok_ndm = dig_[61] * 32 + dig_[62];
-        } else if (kod == 91) { /* TEMPndm_L_R2 */
-            frame_.temp_ndm = static_cast<double>(dig_[90] * 32 + dig_[91]) * 0.25;
-        } else if (kod == 100) { /* AZ_OTK7_H_R2 -> finalize ZU & H */
+            pars_bits(dig_[29], 4, 0, &t, 11);
+            pars_bits(dig_[30], 4, 0, &t, 6);
+            pars_bits(dig_[31], 4, 3, &t, 1);
+            hx_raw_ = sign_extend_12(t);
+        } else if (kod == 34) { /* OTK3_H_R2 -> 6-bit ZTS vibration (grand_zap2.c set_mode2) */
+            uint16_t t = 0;
+            pars_bits(dig_[24], 4, 3, &t, 5);
+            pars_bits(dig_[26], 4, 3, &t, 3);
+            pars_bits(dig_[34], 4, 3, &t, 1);
+            frame_.vibr_zts = static_cast<int32_t>(t);
+        } else if (kod == 38) { /* GK3up_H_R2 -> Hy (grand_zap2.c set_mode2) */
+            uint16_t t = 0;
+            pars_bits(dig_[31], 2, 0, &t, 11);
+            pars_bits(dig_[32], 4, 0, &t, 8);
+            pars_bits(dig_[36], 4, 3, &t, 3);
+            pars_bits(dig_[38], 4, 3, &t, 1);
+            hy_raw_ = sign_extend_12(t);
+        } else if (kod == 45) { /* HZ_L_R2 -> Hz + QUAL_STAT (grand_zap2.c set_mode2) */
+            uint16_t t = 0;
+            pars_bits(dig_[40], 4, 3, &t, 11);
+            pars_bits(dig_[42], 4, 3, &t, 9);
+            pars_bits(dig_[44], 4, 0, &t, 7);
+            pars_bits(dig_[45], 4, 2, &t, 2);
+            hz_raw_ = sign_extend_12(t);
+            frame_.qual_stat = (dig_[45] >> 1) & 0x01;
+        } else if (kod == 51) { /* GK4_H_R2 -> 11-bit ZU_NDM (0.1 deg, format2_handler.c) */
+            uint16_t t = 0;
+            pars_bits(dig_[46], 1, 0, &t, 10);
+            pars_bits(dig_[47], 4, 0, &t, 8);
+            pars_bits(dig_[49], 4, 3, &t, 3);
+            pars_bits(dig_[51], 4, 3, &t, 1);
+            frame_.zu_ndm_deg = static_cast<double>(t) / 10.0;
+        } else if (kod == 59) { /* OBORndm_L_R2 -> 9-bit RPM_NDM (format2_handler.c) */
+            uint16_t t = 0;
+            pars_bits(dig_[53], 4, 3, &t, 8);
+            pars_bits(dig_[55], 4, 3, &t, 6);
+            pars_bits(dig_[57], 4, 3, &t, 4);
+            pars_bits(dig_[59], 4, 2, &t, 2);
+            frame_.rpm_ndm = static_cast<int32_t>(t);
+        } else if (kod == 64) { /* OTK5_H_R2 -> 11-bit TOK_NDM mA (format2_handler.c) */
+            uint16_t t = 0;
+            pars_bits(dig_[61], 3, 0, &t, 10);
+            pars_bits(dig_[62], 4, 0, &t, 6);
+            pars_bits(dig_[64], 4, 3, &t, 1);
+            frame_.tok_ndm = static_cast<int32_t>(t);
+        } else if (kod == 74) { /* MOMENT_H_R2 -> 9-bit signed WOB_NDM (0.1 t, format2_handler.c) */
+            uint16_t t = 0;
+            pars_bits(dig_[66], 4, 3, &t, 8);
+            pars_bits(dig_[68], 4, 3, &t, 6);
+            pars_bits(dig_[70], 4, 3, &t, 4);
+            pars_bits(dig_[72], 4, 3, &t, 2);
+            pars_bits(dig_[74], 4, 4, &t, 0);
+            if (t & 0x0100u) t = static_cast<uint16_t>(t | 0xFE00u);
+            frame_.wob_ndm = static_cast<double>(static_cast<int16_t>(t)) / 10.0;
+        } else if (kod == 77) { /* PEAK_L_R2 -> 15-bit PEAK_NDM (0.01 mV, format2_handler.c) */
+            uint16_t t = 0;
+            pars_bits(dig_[75], 4, 0, &t, 14);
+            pars_bits(dig_[76], 4, 0, &t, 9);
+            pars_bits(dig_[77], 4, 0, &t, 4);
+            frame_.peak_ndm = static_cast<double>(t) / 100.0;
+        } else if (kod == 83) { /* GK6up_H_R2 -> 9-bit signed TORQUE_NDM (0.1 kN*m, format2_handler.c) */
+            uint16_t t = 0;
+            pars_bits(dig_[74], 3, 0, &t, 8);
+            pars_bits(dig_[79], 4, 3, &t, 4);
+            pars_bits(dig_[81], 4, 3, &t, 2);
+            pars_bits(dig_[83], 4, 4, &t, 0);
+            if (t & 0x0100u) t = static_cast<uint16_t>(t | 0xFE00u);
+            frame_.torque_ndm = static_cast<double>(static_cast<int16_t>(t)) / 10.0;
+        } else if (kod == 89) { /* DAVL_H_R2 -> 9-bit PRESS_NDM (atm -> MPa, format2_handler.c) */
+            uint16_t t = 0;
+            pars_bits(dig_[83], 3, 3, &t, 8);
+            pars_bits(dig_[85], 4, 3, &t, 7);
+            pars_bits(dig_[87], 4, 3, &t, 5);
+            pars_bits(dig_[89], 4, 1, &t, 3);
+            frame_.press_ndm = static_cast<double>(t) / 9.869232667160128;
+        } else if (kod == 91) { /* TEMPndm_L_R2 -> 8-bit integer TEMP_NDM degC (format2_handler.c) */
+            uint16_t t = 0;
+            pars_bits(dig_[89], 0, 0, &t, 7);
+            pars_bits(dig_[90], 4, 0, &t, 6);
+            pars_bits(dig_[91], 4, 3, &t, 1);
+            frame_.temp_ndm = static_cast<double>(t);
+        } else if (kod == 98) { /* GK7up_H_R2 -> 13-bit dU_NDM (0.001 V, format2_handler.c) */
+            uint16_t t = 0;
+            pars_bits(dig_[91], 1, 0, &t, 12);
+            pars_bits(dig_[92], 4, 0, &t, 10);
+            pars_bits(dig_[94], 4, 3, &t, 5);
+            pars_bits(dig_[96], 4, 3, &t, 3);
+            pars_bits(dig_[98], 4, 3, &t, 1);
+            frame_.du_ndm = static_cast<double>(t) / 1000.0;
+        } else if (kod == 100) { /* AZ_OTK7_H_R2 -> finalize ZU & H (doubling bits in ZUndm_H_R2 = cod[46]) */
             const double raw_zu =
                 static_cast<double>(dig_[12]) * 128.0 +
                 static_cast<double>(dig_[13]) * 4.0 +
                 static_cast<double>(dig_[100] >> 3);
             frame_.zu_deg = raw_zu * kScaleZu / 100.0;
+
+            int32_t hx = hx_raw_, hy = hy_raw_, hz = hz_raw_;
+            if ((dig_[46] >> 4) & 0x01) hx *= 2;
+            if ((dig_[46] >> 3) & 0x01) hy *= 2;
+            if ((dig_[46] >> 2) & 0x01) hz *= 2;
             frame_.qual_stat = (dig_[45] >> 1) & 0x01;
-            compute_surface_inclinometry(hx_raw_, hy_raw_, hz_raw_);
+            compute_surface_inclinometry(hx, hy, hz);
         }
         return;
     }

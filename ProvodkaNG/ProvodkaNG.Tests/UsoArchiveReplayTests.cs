@@ -79,6 +79,34 @@ public sealed class UsoArchiveReplayTests
     }
 
     [Fact]
+    public async Task RealReplayProjectsThreeToolfaceChannelsWithoutRewritingRawSamples()
+    {
+        using var archive = new TestArchive();
+        archive.Segment(Config(128, DspSourceType.NewAdc32));
+        var codes = Enumerable.Range(0, 33).Select(i => (byte)(i % 16)).ToArray();
+        var samples = Modulate(codes);
+        archive.Block(0, samples.Length);
+        archive.Raw(samples);
+        string file = Path.Combine(archive.Folder, "1.raw");
+        var before = File.ReadAllBytes(file);
+        var output = new List<FrameSnapshot>();
+        await new UsoArchiveReplayService().ReplayForDisplayAsync(archive.Folder,
+            _ => { }, output.Add, 80, speed: 0);
+        var corrected = Assert.Single(output);
+        Assert.Equal(108 * 360.0 / 254.0 + 80, corrected.OtkGravDeg, 5);
+        Assert.Equal(224 * 360.0 / 254.0 + 80 - 360, corrected.OtkMagDeg, 5);
+        Assert.Equal(186, corrected.OtkStatDeg, 5);
+        output.Clear();
+        await new UsoArchiveReplayService().ReplayForDisplayAsync(archive.Folder,
+            _ => { }, output.Add, null, speed: 0);
+        var detached = Assert.Single(output);
+        Assert.True(double.IsNaN(detached.OtkGravDeg));
+        Assert.True(double.IsNaN(detached.OtkMagDeg));
+        Assert.True(double.IsNaN(detached.OtkStatDeg));
+        Assert.Equal(before, File.ReadAllBytes(file));
+    }
+
+    [Fact]
     public async Task GapDoesNotJoinTwoFragmentsAndOverflowStaysMarkedInEveryChunk()
     {
         using var archive = new TestArchive();

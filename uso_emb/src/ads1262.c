@@ -11,7 +11,7 @@ enum { START1 = 0x08, STOP1 = 0x0A, RDATA1 = 0x12, SFOCAL1 = 0x19 };
 static uint8_t offsets[6][3];
 static uint8_t chip_id;
 static ads_config_t active_cfg;
-static bool ext_clk_seen;
+static ads_clock_source_t clk_source = ADS_CLK_UNKNOWN;
 
 static bool transfer(uint8_t *tx, uint8_t *rx, uint16_t size)
 {
@@ -114,7 +114,7 @@ static bool calibrate_all_gains(uint8_t dr_code, uint8_t filter, bool chop, int3
 bool ads_init(void)
 {
     ads_default_config(&active_cfg);
-    ext_clk_seen = false;
+    clk_source = ADS_CLK_UNKNOWN;
 
     /* START stays low: only START1/STOP1 commands control conversion. */
     board_reset(false); HAL_Delay(10);
@@ -137,7 +137,42 @@ bool ads_init(void)
     HAL_Delay(50);
 
     if (!calibrate_all_gains(0x08u, 3u, false, NULL)) return false;
-    return set_reg(INPMUX, 0x89u);
+    if (!set_reg(INPMUX, 0x89u)) return false;
+
+    /* Probe one conversion during init so STATUS[5] (EXTCLK) is confirmed BEFORE the first
+     * V2 CMD_HELLO / CMD_START. Any failure (START1, DRDY timeout, SPI RDATA1, bad checksum/
+     * alarm/stale, or STOP1) fails ads_init() and leaves clk_source == ADS_CLK_UNKNOWN. */
+    if (!command(START1)) {
+        (void)ads_stop();
+        return false;
+    }
+    uint32_t started = HAL_GetTick();
+    while (!board_drdy() && (uint32_t)(HAL_GetTick() - started) < 50u) {}
+    if (!board_drdy()) {
+        (void)ads_stop();
+        return false;
+    }
+    uint8_t tx[7] = {RDATA1, 0, 0, 0, 0, 0, 0}, rx[7] = {0};
+    select_adc();
+    bool spi_ok = transfer(tx, rx, sizeof(tx));
+    release_adc();
+    if (!spi_ok) {
+        (void)ads_stop();
+        return false;
+    }
+    int32_t probe_val = 0;
+    uint8_t probe_status = 0;
+    bool probe_ovf = false;
+    ads_result_t probe_res = ads_decode_ex(rx + 1, &probe_val, &probe_status, &probe_ovf);
+    if (!ads_stop()) {
+        return false;
+    }
+    if (probe_res != ADS_OK) {
+        return false;
+    }
+
+    clk_source = (probe_status & 0x20u) ? ADS_CLK_EXTERNAL : ADS_CLK_INTERNAL;
+    return true;
 }
 
 bool ads_start(uint8_t gain)
@@ -213,10 +248,22 @@ bool ads_recalibrate(uint8_t dr_code, uint8_t filter, bool chop, int32_t out_off
 
 uint8_t ads_get_chip_id(void) { return chip_id; }
 
+ads_clock_source_t ads_get_clock_source(void) { return clk_source; }
+
+#ifndef USO_EXT_ADC_CLOCK_HZ
+#define USO_EXT_ADC_CLOCK_HZ 4608000u
+#endif
+
 uint32_t ads_get_clock_hz(void)
 {
-    /* If ADC STATUS bit 7 (EXTCLK) was observed, Rev P external oscillator is 4.608 MHz */
-    return ext_clk_seen ? 4608000u : (uint32_t)USO_ADC_CLOCK_HZ;
+    /* TI SBAS661C Table 9-18: STATUS[5] (0x20) is EXTCLK (external clock selected).
+     * Never fabricate a nominal frequency when clock detection has not succeeded.
+     * EXTCLK reports clock source, not numeric frequency: internal oscillator uses
+     * USO_ADC_CLOCK_HZ (7.3728 MHz); external Rev P X1 assumes USO_EXT_ADC_CLOCK_HZ
+     * (4.608 MHz, confirm actual DRDY period on target hardware). */
+    if (clk_source == ADS_CLK_EXTERNAL) return (uint32_t)USO_EXT_ADC_CLOCK_HZ;
+    if (clk_source == ADS_CLK_INTERNAL) return (uint32_t)USO_ADC_CLOCK_HZ;
+    return 0u;
 }
 
 ads_result_t ads_read(int32_t *value, uint8_t *status)
@@ -226,8 +273,13 @@ ads_result_t ads_read(int32_t *value, uint8_t *status)
     bool ok = transfer(tx, rx, sizeof(tx));
     release_adc();
     if (!ok) return ADS_IO;
-    if (rx[1] & 0x80u) ext_clk_seen = true;
-    return ads_decode(rx + 1, value, status);
+    uint8_t st = 0;
+    ads_result_t res = ads_decode(rx + 1, value, &st);
+    if (status) *status = st;
+    if (res == ADS_OK) {
+        clk_source = (st & 0x20u) ? ADS_CLK_EXTERNAL : ADS_CLK_INTERNAL;
+    }
+    return res;
 }
 
 ads_result_t ads_read_ex(int32_t *value, uint8_t *status, bool *pga_overflow)
@@ -237,8 +289,13 @@ ads_result_t ads_read_ex(int32_t *value, uint8_t *status, bool *pga_overflow)
     bool ok = transfer(tx, rx, sizeof(tx));
     release_adc();
     if (!ok) return ADS_IO;
-    if (rx[1] & 0x80u) ext_clk_seen = true;
-    return ads_decode_ex(rx + 1, value, status, pga_overflow);
+    uint8_t st = 0;
+    ads_result_t res = ads_decode_ex(rx + 1, value, &st, pga_overflow);
+    if (status) *status = st;
+    if (res == ADS_OK) {
+        clk_source = (st & 0x20u) ? ADS_CLK_EXTERNAL : ADS_CLK_INTERNAL;
+    }
+    return res;
 }
 
 #endif /* !USO_BOOTLOADER */

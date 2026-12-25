@@ -1,3 +1,4 @@
+using ProvodkaNG.Core.Models;
 using System.Globalization;
 using System.Text;
 using ProvodkaNG.Core.Witsml;
@@ -204,7 +205,7 @@ public sealed class Las2Exporter : FileExporterBase
             sb.Append(FmtNull(r.ZuZtsDeg, 3, 10)).Append(' ');
             sb.Append(FmtNull(r.AzMagZtsDeg, 3, 10)).Append(' ');
             sb.Append(FmtNull(r.AzTrueZtsDeg, 3, 10)).Append(' ');
-            sb.Append(FmtNull(r.OtkZtsDeg, 3, 10)).Append(' ');
+            sb.Append(FmtNull(ToolfaceCorrection.Rounded(r.OtkZtsDeg, 3), 3, 10)).Append(' ');
             sb.Append(FmtNull(r.GkZts, 3, 10)).Append(' ');
             sb.Append(FmtNull(r.TempZtsC, 3, 10)).Append(' ');
             sb.Append(FmtNull(r.RpmZts, 3, 10)).Append(' ');
@@ -255,7 +256,7 @@ public sealed class StatExporter : FileExporterBase
                 FmtNum(s.AzimuthRawDeg, 2),
                 FmtNum(s.AzimuthMagDeg, 2),
                 FmtNum(s.AzimuthTrueDeg, 2),
-                FmtNum(s.OtkStaticDeg, 2),
+                FmtNull(ToolfaceCorrection.Rounded(s.OtkStaticDeg, 2), 2, 0),
                 FmtNum(s.Gx, 4),
                 FmtNum(s.Gy, 4),
                 FmtNum(s.Gz, 4),

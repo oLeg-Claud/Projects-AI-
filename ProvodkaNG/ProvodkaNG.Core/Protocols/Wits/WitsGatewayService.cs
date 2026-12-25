@@ -128,11 +128,10 @@ public sealed class WitsGatewayService : IDisposable
                 session.Dispose();
         }
 
-        if (_activeTransport is not null)
+        // Interrupt pending I/O without racing disposal; RunSingleTransportLoopAsync's finally owns Dispose().
+        if (_activeTransport is { } transport)
         {
-            try { await _activeTransport.CloseAsync().ConfigureAwait(false); } catch { }
-            _activeTransport.Dispose();
-            _activeTransport = null;
+            try { await transport.CloseAsync().ConfigureAwait(false); } catch { }
         }
 
         if (task is not null)
@@ -152,7 +151,7 @@ public sealed class WitsGatewayService : IDisposable
     {
         if (!_isRunning) return false;
         if (!Config.PriorityToolfaceEnabled) return false;
-        if (reading.AngleDeg < 0.0 || reading.AngleDeg > 360.0) return false;
+        if (!ToolfaceCorrection.IsMeasured(reading.AngleDeg)) return false;
 
         string packet = WitsCodec.BuildPriorityToolfacePacket(reading, depths, Profile);
         if (string.IsNullOrEmpty(packet)) return false;

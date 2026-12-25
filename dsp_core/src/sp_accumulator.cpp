@@ -87,6 +87,7 @@ void SpAccumulator::configure(
     if (std::fabs(ref_key_fs_ - sample_rate_hz_) > 0.25 ||
         std::fabs(ref_key_carrier_ - carrier_freq_hz_) > 1e-4 ||
         ref_key_ncod_ != ncod_ ||
+        ref_key_source_type_ != source_type_ ||
         ref_key_lpf_ != pc_lpf_enabled_ ||
         ref_key_hpf_ != pc_hpf_enabled_) {
         ref_dirty_ = true;
@@ -104,7 +105,8 @@ void SpAccumulator::ensure_reference_profile() {
         pc_lpf_enabled_,
         pc_hpf_enabled_,
         SpReferenceProfile::kDefaultHalfWidth,
-        12
+        12,
+        source_type_
     );
     hw_pts_ = kProfileHalfVirt / kEvalStep;
     ref_sub_.assign(static_cast<size_t>(2 * hw_pts_ + 1), 0.0);
@@ -116,12 +118,13 @@ void SpAccumulator::ensure_reference_profile() {
     }
     ref_norm_ = std::max(1e-12, std::sqrt(norm_sq));
 
-    ref_key_fs_      = sample_rate_hz_;
-    ref_key_carrier_ = carrier_freq_hz_;
-    ref_key_ncod_    = ncod_;
-    ref_key_lpf_     = pc_lpf_enabled_;
-    ref_key_hpf_     = pc_hpf_enabled_;
-    ref_dirty_       = false;
+    ref_key_fs_          = sample_rate_hz_;
+    ref_key_carrier_     = carrier_freq_hz_;
+    ref_key_ncod_        = ncod_;
+    ref_key_source_type_ = source_type_;
+    ref_key_lpf_         = pc_lpf_enabled_;
+    ref_key_hpf_         = pc_hpf_enabled_;
+    ref_dirty_           = false;
 }
 
 void SpAccumulator::set_candidate_phase(double phase_rad) {

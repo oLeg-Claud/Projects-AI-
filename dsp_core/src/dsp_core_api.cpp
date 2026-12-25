@@ -34,6 +34,20 @@ struct PendingCallbacks {
     std::vector<DspFrameData>     frames;
 };
 
+#ifdef DSPCORE_TEST_MOCK_SOURCE
+#include <functional>
+namespace dsp {
+std::function<std::unique_ptr<IUsoSource>(const DspConfig&)>& test_source_factory() {
+    static std::function<std::unique_ptr<IUsoSource>(const DspConfig&)> fn;
+    return fn;
+}
+std::atomic<int32_t>& test_sync_op_timeout_ms() {
+    static std::atomic<int32_t> ms{0};
+    return ms;
+}
+} // namespace dsp
+#endif
+
 struct DspEngine {
     enum class State {
         SearchingSync = 0,
@@ -70,7 +84,12 @@ struct DspEngine {
     std::unique_ptr<dsp::IUsoSource> source;
     std::thread       worker;
     std::atomic<bool> running{false};
-    std::mutex        mutex; /* Protects DSP state & pending flags ONLY — NEVER held during I/O or callbacks */
+    std::atomic<bool> stop_requested{false};
+    bool              worker_active{false}; /* Protected by mutex: true while worker owns source I/O */
+    bool              opening_source{false}; /* Protected by mutex: true while dsp_start() is opening source */
+    std::mutex        lifecycle_mutex; /* Serializes dsp_start / dsp_stop / worker join (NEVER held with mutex during I/O) */
+    mutable std::mutex mutex;          /* Protects DSP state & pending flags ONLY — NEVER held during I/O or callbacks */
+    std::mutex        sync_op_mutex;   /* Serializes blocking recalibrate / reset_adc callers */
     std::condition_variable sync_op_cv;
 
     /* Pending hardware operations executed exclusively by worker thread (zero UI blocking) */
@@ -80,10 +99,14 @@ struct DspEngine {
     bool     pending_corr_val{true};
     bool     pending_v2_opts{false};
     bool     pending_reconfig{false};
+    uint64_t config_generation{0};
     bool     pending_diag{false};
     bool     pending_recal{false};
+    uint64_t pending_recal_seq{0};
     bool     pending_reset_adc{false};
-    bool     sync_op_done{false};
+    uint64_t pending_reset_adc_seq{0};
+    uint64_t sync_op_req_seq{0};
+    uint64_t sync_op_done_seq{0};
     int32_t  sync_op_result{DSP_OK};
 
     /* Streaming DSP buffers */
@@ -161,7 +184,6 @@ struct DspEngine {
 
     std::vector<double> trace_input;
     int64_t trace_base{0}, pending_peak{-1};
-    double  peak_step{1};
     double  pending_peak_cos{1.0};
     double  pending_peak_sin{0.0};
     int32_t pending_peak_pol{1};
@@ -248,10 +270,11 @@ struct DspEngine {
 
     void update_sync_trace_locked() {
         const auto max_valid_abs = trace_base + static_cast<int64_t>(trace_input.size()) - DSP_SYNC_SAMPLES;
-        if (pending_peak >= 0 && pending_peak + std::llround(26 / peak_step) <= max_valid_abs) {
+        /* Use unified virtual-sample axis [-26..+26] (±2 chips) matching SpAccumulator::accum_profile_53_. */
+        if (pending_peak >= 0 && pending_peak + 26 <= max_valid_abs) {
             locked_profile.resize(53);
             for (int i = -26; i <= 26; ++i) {
-                auto offset = pending_peak + std::llround(i / peak_step) - trace_base;
+                auto offset = pending_peak + i - trace_base;
                 if (offset < 0) {
                     locked_profile[i + 26] = 0;
                 } else {
@@ -545,7 +568,6 @@ struct DspEngine {
                             pending_peak = -1;
                         } else {
                             pending_peak     = abs_sync;
-                            peak_step        = resampler.step_h();
                             pending_peak_cos = lock_cos;
                             pending_peak_sin = lock_sin;
                             pending_peak_pol = lock_pol;
@@ -687,7 +709,6 @@ struct DspEngine {
                     reset_frame_rm_stats_locked(sync_res.reliability_pct, !historical);
 
                     pending_peak     = abs_sync;
-                    peak_step        = resampler.step_h();
                     pending_peak_cos = frame_phase_cos;
                     pending_peak_sin = frame_phase_sin;
                     pending_peak_pol = frame_phase;
@@ -932,6 +953,9 @@ struct DspEngine {
         }
 
         if (overflow_flag & dsp::usov2::Receiver::Overflow) {
+            /* Keep the overflow block isolated in its own segment: pre-overflow data,
+             * this overflow block (emitted via on_signal), and post-overflow clean data
+             * occupy three distinct segments (relied upon by TelemetryArchive). */
             rebuild_pipeline_locked(DSP_SP_REJECT_GAP_RESET);
             return;
         }
@@ -964,7 +988,7 @@ struct DspEngine {
         process_virtual_buffer_locked(out_cb);
         update_sync_trace_locked();
         const int64_t keep = std::max<int64_t>(0, std::min(total_virtual_consumed, sync_trace_next_abs)
-            - std::llround(26 / resampler.step_h()) - DSP_VEC_SAMPLES
+            - 26 - DSP_VEC_SAMPLES
             - static_cast<int64_t>(std::ceil(pair_period + pair_tolerance)) - 128);
         if (keep - trace_base >= 1024) {
             trace_input.erase(trace_input.begin(), trace_input.begin() + (keep - trace_base));
@@ -1268,7 +1292,15 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfi
     if (!engine || !cfg || !supported_uso_source(cfg->source_type)) return DSP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(engine->mutex);
 
-    const bool is_live_serial = engine->running.load() &&
+    const bool source_type_changed = (engine->cfg.source_type != cfg->source_type);
+    const bool port_changed =
+        (std::strncmp(engine->cfg.port_or_path, cfg->port_or_path, sizeof(engine->cfg.port_or_path)) != 0);
+    if ((engine->worker_active || engine->opening_source) && (source_type_changed || port_changed)) {
+        /* Switching transport type or serial port while starting or running requires dsp_stop() -> dsp_configure() -> dsp_start(). */
+        return DSP_ERR_ALREADY_RUNNING;
+    }
+
+    const bool is_live_serial = engine->worker_active &&
                                 (engine->cfg.source_type == DSP_SRC_LEGACY_SERIAL) &&
                                 (cfg->source_type == DSP_SRC_LEGACY_SERIAL);
 
@@ -1276,15 +1308,16 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfi
      * the hardware-negotiated sample rate of a running USO32 stream! */
     const double preserved_fs = is_live_serial ? engine->cfg.sample_rate_hz : cfg->sample_rate_hz;
 
-    const bool freq_changed = (std::fabs(engine->cfg.carrier_freq_hz - cfg->carrier_freq_hz) > 1e-4);
-    const bool gain_changed = (engine->cfg.gain_index != std::clamp(cfg->gain_index, 0, 5));
-    const bool corr_changed = (engine->cfg.corrector_enabled != cfg->corrector_enabled);
+    const bool freq_changed     = (std::fabs(engine->cfg.carrier_freq_hz - cfg->carrier_freq_hz) > 1e-4);
+    const bool gain_changed     = (engine->cfg.gain_index != std::clamp(cfg->gain_index, 0, 5));
+    const bool corr_changed     = (engine->cfg.corrector_enabled != cfg->corrector_enabled);
+    const bool bit_mode_changed = (engine->cfg.uso_bit_mode != cfg->uso_bit_mode);
     const bool need_reset =
         (engine->cfg.format_id != cfg->format_id) ||
         (engine->cfg.ncod != cfg->ncod) ||
-        freq_changed || gain_changed ||
+        freq_changed || gain_changed || corr_changed || bit_mode_changed ||
         (std::fabs(engine->cfg.sample_rate_hz - preserved_fs) > 1e-4) ||
-        (engine->cfg.source_type != cfg->source_type);
+        source_type_changed;
 
     const int32_t target_hw_gain = std::clamp(cfg->gain_index, 0, 5);
     const bool hw_gain_changed = gain_changed;
@@ -1294,9 +1327,13 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfi
     engine->decoder.configure(engine->cfg);
     if (!is_live_serial) engine->cached_uso_info.active_gain_index = target_hw_gain;
 
-    if (engine->running.load()) {
+    if (need_reset) {
+        ++engine->config_generation;
+    }
+
+    if (engine->worker_active) {
         /* Queue hardware operations for the worker thread — returns in <50 us, zero UI freeze */
-        if (freq_changed && engine->cfg.source_type == DSP_SRC_LEGACY_SERIAL) {
+        if ((freq_changed || bit_mode_changed) && engine->cfg.source_type == DSP_SRC_LEGACY_SERIAL) {
             engine->pending_reconfig = true;
         } else {
             if (hw_gain_changed) {
@@ -1314,9 +1351,9 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfi
     }
 
     if (need_reset) {
-        engine->rebuild_pipeline_locked();
-    } else if (corr_changed) {
-        engine->sync_pc_filter_locked();
+        /* Always reset DspEngine and SpAccumulator in lockstep so total_input_samples and
+         * SP coordinates never desynchronize and filter changes start a clean segment. */
+        engine->rebuild_pipeline_locked(DSP_SP_REJECT_GAP_RESET);
     }
     return DSP_OK;
 }
@@ -1327,33 +1364,69 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_load_fir_file(DspEngine* engine, const char
     int32_t rc = engine->fir.load_from_file(path);
     if (rc >= 0) {
         engine->custom_fir_loaded = (rc > 0);
-        engine->sync_pc_filter_locked();
+        ++engine->config_generation;
+        engine->rebuild_pipeline_locked(DSP_SP_REJECT_GAP_RESET);
     }
     return rc;
 }
 
 DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
     if (!engine) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> life_lock(engine->lifecycle_mutex);
     if (engine->running.load()) return DSP_ERR_ALREADY_RUNNING;
+
+    /* Reap any previous worker thread that exited on a hardware error before starting anew. */
+    if (engine->worker.joinable()) {
+        engine->worker.join();
+    }
+    {
+        std::unique_ptr<dsp::IUsoSource> stale_source;
+        {
+            std::lock_guard<std::mutex> lock(engine->mutex);
+            engine->worker_active = false;
+            stale_source = std::move(engine->source);
+        }
+        if (stale_source) stale_source->close();
+    }
 
     DspConfig local_cfg{};
     DspUsoV2Options local_v2{};
+    uint64_t start_gen = 0;
     {
         std::lock_guard<std::mutex> lock(engine->mutex);
         local_cfg = engine->cfg;
         local_v2  = engine->v2_opts;
+        start_gen = engine->config_generation;
+        engine->opening_source = true;
     }
+    struct OpeningGuard {
+        DspEngine* eng;
+        bool active{true};
+        ~OpeningGuard() {
+            if (active) {
+                std::lock_guard<std::mutex> lk(eng->mutex);
+                eng->opening_source = false;
+            }
+        }
+    } opening_guard{engine};
 
     std::unique_ptr<dsp::IUsoSource> src;
-    switch (local_cfg.source_type) {
-        case DSP_SRC_LEGACY_SERIAL:
-            src = std::make_unique<dsp::LegacySerialUsoSource>();
-            break;
-        case DSP_SRC_NEW_ADC32:
-            src = std::make_unique<dsp::NewAdc32UsoSource>();
-            break;
-        default:
-            return DSP_ERR_INVALID_ARG;
+#ifdef DSPCORE_TEST_MOCK_SOURCE
+    if (dsp::test_source_factory()) {
+        src = dsp::test_source_factory()(local_cfg);
+    }
+#endif
+    if (!src) {
+        switch (local_cfg.source_type) {
+            case DSP_SRC_LEGACY_SERIAL:
+                src = std::make_unique<dsp::LegacySerialUsoSource>();
+                break;
+            case DSP_SRC_NEW_ADC32:
+                src = std::make_unique<dsp::NewAdc32UsoSource>();
+                break;
+            default:
+                return DSP_ERR_INVALID_ARG;
+        }
     }
 
     /* Perform blocking serial open OUTSIDE engine->mutex */
@@ -1367,7 +1440,8 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
 
     {
         std::lock_guard<std::mutex> lock(engine->mutex);
-        if (neg_fs > 1.0) {
+        const bool changed_during_open = (engine->config_generation != start_gen);
+        if (neg_fs > 1.0 && !changed_during_open) {
             engine->cfg.sample_rate_hz = neg_fs;
             init_info.active_sample_rate_hz = neg_fs;
         }
@@ -1379,19 +1453,37 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
         engine->source            = std::move(src);
         engine->pending_gain      = false;
         engine->pending_corr      = false;
-        engine->pending_v2_opts   = false;
-        engine->pending_reconfig  = false;
+        engine->pending_v2_opts   = changed_during_open;
+        engine->pending_reconfig  = changed_during_open;
         engine->pending_diag      = false;
         engine->pending_recal     = false;
         engine->pending_reset_adc = false;
+        engine->stop_requested.store(false);
+        engine->opening_source    = false;
+        opening_guard.active      = false;
+        engine->worker_active     = true;
         engine->rebuild_pipeline_locked();
     }
 
     engine->running.store(true);
     engine->worker = std::thread([engine]() {
+        struct WorkerExitGuard {
+            DspEngine* eng;
+            ~WorkerExitGuard() {
+                eng->running.store(false);
+                std::lock_guard<std::mutex> lock(eng->mutex);
+                eng->worker_active = false;
+                if (eng->sync_op_done_seq < eng->sync_op_req_seq) {
+                    eng->sync_op_result   = DSP_ERR_NOT_FOUND;
+                    eng->sync_op_done_seq = eng->sync_op_req_seq;
+                }
+                eng->sync_op_cv.notify_all();
+            }
+        } exit_guard{engine};
+
         /* 16 samples @ 250..400 Hz = 40..64 ms per chunk; serial I/O runs WITHOUT holding engine->mutex! */
         std::vector<double> chunk(16, 0.0);
-        while (engine->running.load()) {
+        while (!engine->stop_requested.load() && engine->running.load()) {
             /* 1. Grab any pending hardware requests under a ~2 us lock */
             bool do_v2_opts = false;
             bool do_reconfig = false;
@@ -1399,9 +1491,12 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
             bool do_corr = false;
             bool do_diag = false;
             bool do_recal = false;
+            uint64_t recal_seq = 0;
             bool do_reset_adc = false;
+            uint64_t reset_adc_seq = 0;
             int32_t gain_val = 0;
             bool corr_val = true;
+            uint64_t read_gen = 0;
             DspConfig reconfig_cfg{};
             DspUsoV2Options new_v2{};
             int32_t src_type = DSP_SRC_LEGACY_SERIAL;
@@ -1443,13 +1538,16 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                     engine->pending_diag = false;
                 }
                 if (engine->pending_recal) {
-                    do_recal = true;
+                    do_recal  = true;
+                    recal_seq = engine->pending_recal_seq;
                     engine->pending_recal = false;
                 }
                 if (engine->pending_reset_adc) {
-                    do_reset_adc = true;
+                    do_reset_adc  = true;
+                    reset_adc_seq = engine->pending_reset_adc_seq;
                     engine->pending_reset_adc = false;
                 }
+                read_gen = engine->config_generation;
             }
 
             if (!src_ptr->is_open()) break;
@@ -1484,8 +1582,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                     engine->rebuild_pipeline_locked();
                     // Conservative post-restart guard; read/discard rather than pausing transport.
                     if (rc != DSP_OK) { engine->running.store(false); continue; }
-                    engine->gain_settling_samples = rc == DSP_OK
-                        ? static_cast<int64_t>(std::ceil(engine->cfg.sample_rate_hz * 0.35)) : 0;
+                    engine->gain_settling_samples = static_cast<int64_t>(std::ceil(engine->cfg.sample_rate_hz * 0.35));
                 }
                 if (do_corr) (void)src_ptr->set_corrector(corr_val);
             }
@@ -1495,15 +1592,19 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
             if (do_recal) {
                 int32_t op_rc = src_ptr->recalibrate();
                 std::lock_guard<std::mutex> lock(engine->mutex);
-                engine->sync_op_result = op_rc;
-                engine->sync_op_done   = true;
+                if (recal_seq >= engine->sync_op_done_seq) {
+                    engine->sync_op_result   = op_rc;
+                    engine->sync_op_done_seq = recal_seq;
+                }
                 engine->sync_op_cv.notify_all();
             }
             if (do_reset_adc) {
                 int32_t op_rc = src_ptr->reset_adc();
                 std::lock_guard<std::mutex> lock(engine->mutex);
-                engine->sync_op_result = op_rc;
-                engine->sync_op_done   = true;
+                if (reset_adc_seq >= engine->sync_op_done_seq) {
+                    engine->sync_op_result   = op_rc;
+                    engine->sync_op_done_seq = reset_adc_seq;
+                }
                 engine->sync_op_cv.notify_all();
             }
 
@@ -1537,12 +1638,16 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                         std::fabs(engine->cfg.sample_rate_hz - live_info.active_sample_rate_hz) > 0.25 &&
                         engine->cfg.source_type == DSP_SRC_LEGACY_SERIAL) {
                         engine->cfg.sample_rate_hz = live_info.active_sample_rate_hz;
-                        engine->rebuild_pipeline_locked();
+                        engine->rebuild_pipeline_locked(DSP_SP_REJECT_GAP_RESET);
                     } else if (mcu_filter_changed) {
-                        engine->sync_pc_filter_locked();
+                        /* Rebuilding both pipeline and SpAccumulator together prevents coordinate desync. */
+                        engine->rebuild_pipeline_locked(DSP_SP_REJECT_GAP_RESET);
                     }
-                    if (engine->pending_gain) {
-                        // An in-flight read may still belong to the previous gain.
+                    if (engine->pending_gain || engine->pending_reconfig || engine->config_generation != read_gen) {
+                        /* An in-flight read belongs to the previous config; never stitch a gap if samples were already buffered. */
+                        if (engine->total_input_samples > 0) {
+                            engine->rebuild_pipeline_locked(DSP_SP_REJECT_GAP_RESET);
+                        }
                     } else if (engine->gain_settling_samples > 0) {
                         engine->gain_settling_samples = std::max<int64_t>(0, engine->gain_settling_samples - got);
                     } else {
@@ -1563,14 +1668,6 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
         }
-
-        /* Wake any caller waiting on a synchronous calibration/reset if stopped */
-        std::lock_guard<std::mutex> lock(engine->mutex);
-        if (!engine->sync_op_done) {
-            engine->sync_op_result = DSP_ERR_NOT_FOUND;
-            engine->sync_op_done   = true;
-            engine->sync_op_cv.notify_all();
-        }
     });
 
     return DSP_OK;
@@ -1578,13 +1675,16 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
 
 DSPCORE_API void DSPCORE_CALL dsp_stop(DspEngine* engine) {
     if (!engine) return;
-    engine->running.store(false);
+    std::lock_guard<std::mutex> life_lock(engine->lifecycle_mutex);
+    engine->stop_requested.store(true);
     if (engine->worker.joinable()) {
         engine->worker.join();
     }
+    engine->running.store(false);
     std::unique_ptr<dsp::IUsoSource> to_close;
     {
         std::lock_guard<std::mutex> lock(engine->mutex);
+        engine->worker_active = false;
         to_close = std::move(engine->source);
     }
     if (to_close) {
@@ -1617,6 +1717,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_get_last_frame(DspEngine* engine, DspFrameD
 
 DSPCORE_API double DSPCORE_CALL dsp_get_step_h(const DspEngine* engine) {
     if (!engine) return 1.0;
+    std::lock_guard<std::mutex> lock(engine->mutex);
     return engine->resampler.step_h();
 }
 
@@ -1683,7 +1784,10 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_set_uso_v2_options(DspEngine* engine, const
     std::lock_guard<std::mutex> lock(engine->mutex);
     const bool changed = (std::memcmp(&engine->v2_opts, opts, sizeof(DspUsoV2Options)) != 0);
     engine->v2_opts = *opts;
-    if (engine->running.load()) {
+    if (changed) {
+        ++engine->config_generation;
+    }
+    if (engine->worker_active) {
         if (changed) {
             engine->pending_v2_opts  = true;
             engine->pending_reconfig = true;
@@ -1706,24 +1810,50 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_get_uso_info(DspEngine* engine, DspUsoRunti
 
 DSPCORE_API int32_t DSPCORE_CALL dsp_uso_recalibrate(DspEngine* engine) {
     if (!engine) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> op_lock(engine->sync_op_mutex);
     std::unique_lock<std::mutex> lock(engine->mutex);
-    if (!engine->running.load() || !engine->source) return DSP_ERR_NOT_FOUND;
-    engine->sync_op_done  = false;
-    engine->pending_recal = true;
-    if (!engine->sync_op_cv.wait_for(lock, std::chrono::seconds(5), [&]() { return engine->sync_op_done; })) {
-        return DSP_ERR_PORT_OPEN;
+    if (!engine->worker_active || !engine->running.load() || !engine->source) return DSP_ERR_NOT_FOUND;
+    const uint64_t req_seq = ++engine->sync_op_req_seq;
+    engine->pending_recal_seq = req_seq;
+    engine->pending_recal     = true;
+    int32_t wait_ms = 5000;
+#ifdef DSPCORE_TEST_MOCK_SOURCE
+    if (dsp::test_sync_op_timeout_ms().load() > 0) wait_ms = dsp::test_sync_op_timeout_ms().load();
+#endif
+    const bool done = engine->sync_op_cv.wait_for(
+        lock, std::chrono::milliseconds(wait_ms),
+        [&]() { return engine->sync_op_done_seq >= req_seq || !engine->worker_active || !engine->running.load(); }
+    );
+    if (!done || engine->sync_op_done_seq < req_seq) {
+        if (engine->pending_recal && engine->pending_recal_seq == req_seq) {
+            engine->pending_recal = false;
+        }
+        return (engine->worker_active && engine->running.load()) ? DSP_ERR_PORT_OPEN : DSP_ERR_NOT_FOUND;
     }
     return engine->sync_op_result;
 }
 
 DSPCORE_API int32_t DSPCORE_CALL dsp_uso_reset_adc(DspEngine* engine) {
     if (!engine) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> op_lock(engine->sync_op_mutex);
     std::unique_lock<std::mutex> lock(engine->mutex);
-    if (!engine->running.load() || !engine->source) return DSP_ERR_NOT_FOUND;
-    engine->sync_op_done      = false;
-    engine->pending_reset_adc = true;
-    if (!engine->sync_op_cv.wait_for(lock, std::chrono::seconds(4), [&]() { return engine->sync_op_done; })) {
-        return DSP_ERR_PORT_OPEN;
+    if (!engine->worker_active || !engine->running.load() || !engine->source) return DSP_ERR_NOT_FOUND;
+    const uint64_t req_seq = ++engine->sync_op_req_seq;
+    engine->pending_reset_adc_seq = req_seq;
+    engine->pending_reset_adc     = true;
+    int32_t wait_ms = 4000;
+#ifdef DSPCORE_TEST_MOCK_SOURCE
+    if (dsp::test_sync_op_timeout_ms().load() > 0) wait_ms = dsp::test_sync_op_timeout_ms().load();
+#endif
+    const bool done = engine->sync_op_cv.wait_for(
+        lock, std::chrono::milliseconds(wait_ms),
+        [&]() { return engine->sync_op_done_seq >= req_seq || !engine->worker_active || !engine->running.load(); }
+    );
+    if (!done || engine->sync_op_done_seq < req_seq) {
+        if (engine->pending_reset_adc && engine->pending_reset_adc_seq == req_seq) {
+            engine->pending_reset_adc = false;
+        }
+        return (engine->worker_active && engine->running.load()) ? DSP_ERR_PORT_OPEN : DSP_ERR_NOT_FOUND;
     }
     return engine->sync_op_result;
 }
@@ -1731,7 +1861,7 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_uso_reset_adc(DspEngine* engine) {
 DSPCORE_API int32_t DSPCORE_CALL dsp_uso_refresh_diag(DspEngine* engine) {
     if (!engine) return DSP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(engine->mutex);
-    if (!engine->running.load() || !engine->source) return DSP_ERR_NOT_FOUND;
+    if (!engine->worker_active || !engine->running.load() || !engine->source) return DSP_ERR_NOT_FOUND;
     engine->pending_diag = true;
     return DSP_OK;
 }
@@ -1741,7 +1871,8 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_set_pc_filter_mode(DspEngine* engine, int32
     std::lock_guard<std::mutex> lock(engine->mutex);
     if (engine->pc_filter_mode != mode) {
         engine->pc_filter_mode = mode;
-        engine->rebuild_pipeline_locked();
+        ++engine->config_generation;
+        engine->rebuild_pipeline_locked(DSP_SP_REJECT_GAP_RESET);
     }
     return DSP_OK;
 }

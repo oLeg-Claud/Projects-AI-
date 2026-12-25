@@ -82,6 +82,7 @@ def main() -> int:
     ap.add_argument("--gain", type=int, default=0, choices=range(6), help="PGA gain index 0..5 => x1..x32 (default: 0 = x1)")
     ap.add_argument("--baud", type=int, default=57600, help="UART baud rate (default: 57600)")
     ap.add_argument("--batch", type=int, default=10, choices=range(1, 11), help="Samples per V2 batch (default: 10)")
+    ap.add_argument("--no-vbias", action="store_true", help="Disable ADS1262 VBIAS flag in CMD_CONFIGURE")
     args = ap.parse_args()
 
     out_dir = os.path.dirname(os.path.abspath(args.out))
@@ -118,23 +119,26 @@ def main() -> int:
             meta.update(device_id=dev_id, firmware=fw_ver, adc_clock_hz=adc_clk)
             print(f"Connected: USO #{dev_id}, FW v{fw_ver}, ADC_CLK={adc_clk} Hz", flush=True)
 
-            # CMD_CONFIGURE: AUTO DR=0xFF, decimation=1, gain=args.gain, filter=SINC4/FIR(3),
-            # chop=0, mux=0x89, lpf=BYPASS(0), batch=args.batch, hpf=0, stall=100ms, auto_recover=1
+            # CMD_CONFIGURE (16 bytes, uso_proto_v2.h):
+            # carrier_mhz(u16), dr_code(u8), decimation(u8), pga_gain(u8), adc_filter(u8),
+            # adc_flags(u8), inpmux(u8), dsp_lpf_mode(u8), batch_size(u8),
+            # dsp_lpf_cutoff_dhz(u16), dsp_hpf_cutoff_mhz(u16), stream_flags(u8), reserved(u8)
             carrier_mhz = int(round(args.carrier * 1000.0))
+            adc_flags = 0 if args.no_vbias else 0x02  # USO_V2_ADC_FLAG_VBIAS (required by ADS1262 Rev P; safe on ADS1282)
             cfg = struct.pack(
                 "<H8BHHBB",
                 carrier_mhz,
                 0xFF,        # dr_code = AUTO (fixed raw profile: 250/400/500 Hz)
                 1,           # decimation = 1
-                args.gain,   # gain_index (0 = x1)
-                3,           # filter_mode = SINC4 / ADS1282 Sinc+FIR linear
-                0,           # chop_enable = 0
+                args.gain,   # pga_gain (0 = x1)
+                3,           # adc_filter = SINC4 / ADS1282 Sinc+FIR linear
+                adc_flags,   # adc_flags = VBIAS on (CHOP off)
                 0x89,        # inpmux = normal differential input
-                0,           # lpf_mode = BYPASS
+                0,           # dsp_lpf_mode = BYPASS
                 args.batch,  # batch_size = 1..10
-                0,           # hpf_cutoff_mhz = 0 (OFF)
-                100,         # stall_timeout_ms = 100
-                1,           # auto_recover = 1
+                0,           # dsp_lpf_cutoff_dhz = 0 (OFF)
+                0,           # dsp_hpf_cutoff_mhz = 0 (OFF; HPF runs in DspCore)
+                1,           # stream_flags = AUTO_RECOVER
                 0,           # reserved
             )
             link.send(0x02, cfg)

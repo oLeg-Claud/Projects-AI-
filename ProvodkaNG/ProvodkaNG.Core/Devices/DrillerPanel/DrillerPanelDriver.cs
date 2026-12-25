@@ -124,7 +124,7 @@ public sealed class DrillerPanelDriver : IDisposable
     public bool PublishToolfaceZeroLatency(ToolfaceReading reading)
     {
         if (!_isRunning) return false;
-        if (reading.AngleDeg < 0.0 || reading.AngleDeg > 360.0) return false;
+        if (!ToolfaceCorrection.IsMeasured(reading.AngleDeg)) return false;
 
         var item = new DrillerPanelDispatchItem(
             IsToolfaceOnly: true,
@@ -156,13 +156,12 @@ public sealed class DrillerPanelDriver : IDisposable
 
         if (!_isRunning) return false;
 
-        double otk = frame.OtkGravDeg >= 0.0 && frame.OtkGravDeg <= 360.0
-            ? frame.OtkGravDeg
-            : (frame.OtkMagDeg >= 0.0 && frame.OtkMagDeg <= 360.0 ? frame.OtkMagDeg : 0.0);
-
-        var ch = frame.OtkGravDeg >= 0.0 && frame.OtkGravDeg <= 360.0
-            ? DspToolfaceChannel.Gravity
-            : DspToolfaceChannel.Magnetic;
+        // A missing angle is not 0° ("up"). Static toolface uses the supported
+        // gravity/toolface address, as in the direct priority protocol.
+        bool stat = frame.IsStaticMode && ToolfaceCorrection.IsMeasured(frame.OtkStatDeg);
+        bool grav = ToolfaceCorrection.IsMeasured(frame.OtkGravDeg);
+        double otk = stat ? frame.OtkStatDeg : grav ? frame.OtkGravDeg : frame.OtkMagDeg;
+        var ch = stat ? DspToolfaceChannel.Static : grav ? DspToolfaceChannel.Gravity : DspToolfaceChannel.Magnetic;
 
         var item = new DrillerPanelDispatchItem(
             IsToolfaceOnly: false,
@@ -248,9 +247,12 @@ public sealed class DrillerPanelDriver : IDisposable
                 }
                 else
                 {
-                    byte[] otkFrame = ThirdParty6ByteProtocol.BuildToolfaceFrame(item);
-                    await WriteSerializedAsync(transport, otkFrame, ct).ConfigureAwait(false);
-                    RecordDeliveryMetrics(item);
+                    if (ToolfaceCorrection.IsMeasured(item.ToolfaceDeg))
+                    {
+                        byte[] otkFrame = ThirdParty6ByteProtocol.BuildToolfaceFrame(item);
+                        await WriteSerializedAsync(transport, otkFrame, ct).ConfigureAwait(false);
+                        RecordDeliveryMetrics(item);
+                    }
 
                     if (!item.IsToolfaceOnly)
                     {

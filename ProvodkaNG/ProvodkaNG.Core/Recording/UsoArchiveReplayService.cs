@@ -59,12 +59,29 @@ public sealed class UsoArchiveReplayService
         if (!double.IsFinite(speed) || speed < 0)
             throw new ArgumentOutOfRangeException(nameof(speed), "Replay speed must be finite and non-negative.");
         string folder = Path.GetFullPath(sessionDirectory);
-        return Task.Run(() => ReplayCoreAsync(folder, onSignal, onFrame, speed, cancellationToken),
-            cancellationToken);
+        return Task.Run(() => ReplayCoreAsync(folder, onSignal, onFrame, speed, cancellationToken,
+            projectToolface: false, runOffsetDeg: null), cancellationToken);
+    }
+
+    /// <summary>Presentation playback: apply the archived run's offset only to actually observed
+    /// toolface events. Unobserved channels and detached archives remain unavailable.</summary>
+    public Task ReplayForDisplayAsync(string sessionDirectory, Action<SignalSnapshot> onSignal,
+        Action<FrameSnapshot> onFrame, double? runOffsetDeg, double speed = 1.0,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionDirectory);
+        ArgumentNullException.ThrowIfNull(onSignal);
+        ArgumentNullException.ThrowIfNull(onFrame);
+        if (!double.IsFinite(speed) || speed < 0)
+            throw new ArgumentOutOfRangeException(nameof(speed));
+        string folder = Path.GetFullPath(sessionDirectory);
+        return Task.Run(() => ReplayCoreAsync(folder, onSignal, onFrame, speed, cancellationToken,
+            projectToolface: true, runOffsetDeg: runOffsetDeg), cancellationToken);
     }
 
     private static async Task ReplayCoreAsync(string folder, Action<SignalSnapshot> onSignal,
-        Action<FrameSnapshot> onFrame, double speed, CancellationToken ct)
+        Action<FrameSnapshot> onFrame, double speed, CancellationToken ct,
+        bool projectToolface, double? runOffsetDeg)
     {
         const string segmentsFile = "segments.jsonl", blocksFile = "blocks.jsonl";
         await using var segments = Rows<Segment>(Path.Combine(folder, segmentsFile), ct).GetAsyncEnumerator(ct);
@@ -99,7 +116,31 @@ public sealed class UsoArchiveReplayService
             SignalSnapshot? pending = null;
             using var engine = new DspEngineClient(config);
             engine.SignalBlockReceived += (_, signal) => pending = signal;
-            engine.FrameCompleted += (_, frame) => recovered.Add(frame);
+            double grav = double.NaN, mag = double.NaN, stat = double.NaN;
+            if (projectToolface)
+            {
+                engine.VectorDecoded += (_, reading) =>
+                {
+                    if (reading.VectorIndex == 0) grav = mag = stat = double.NaN;
+                };
+                engine.ToolfaceReceived += (_, reading) =>
+                {
+                    switch (reading.Channel)
+                    {
+                        case DspToolfaceChannel.Gravity: grav = reading.AngleDeg; break;
+                        case DspToolfaceChannel.Magnetic: mag = reading.AngleDeg; break;
+                        case DspToolfaceChannel.Static: stat = reading.AngleDeg; break;
+                    }
+                };
+            }
+            engine.FrameCompleted += (_, frame) =>
+            {
+                recovered.Add(projectToolface
+                    ? ArchivedToolfaceProjection.Project(frame with
+                        { OtkGravDeg = grav, OtkMagDeg = mag, OtkStatDeg = stat }, runOffsetDeg)
+                    : frame);
+                grav = mag = stat = double.NaN;
+            };
 
             // Preserve the recorded gaps between acquisition segments without padding the DSP input.
             startReference ??= info.Reference;
@@ -149,6 +190,8 @@ public sealed class UsoArchiveReplayService
                     await PaceAsync(start, due, speed, ct).ConfigureAwait(false);
                     pending = null;
                     recovered.Clear();
+                    if ((flags & (Overflow | Discontinuity)) != 0)
+                        grav = mag = stat = double.NaN;
                     var status = engine.PushSampleBlock(samples.AsSpan(0, count), flags);
                     if (status != DspStatusCode.Ok || pending is null)
                         throw new InvalidOperationException($"DSP rejected replay segment {info.SegmentId}: {status}.");

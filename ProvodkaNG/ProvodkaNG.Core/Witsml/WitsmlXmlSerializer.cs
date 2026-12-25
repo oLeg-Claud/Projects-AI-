@@ -1,6 +1,7 @@
 using ProvodkaNG.Core.Models;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace ProvodkaNG.Core.Witsml;
@@ -15,14 +16,30 @@ public static class WitsmlXmlSerializer
 {
     public const string WitsmlVersion = "1.4.1.1";
     public static readonly XNamespace Ns = "http://www.witsml.org/schemas/1series";
+    public static readonly XNamespace ExtensionAnyNs = "urn:provodka-ng:witsml:1";
 
+    private static readonly XNamespace RunExtensionNs = "urn:provodka-ng:run:1";
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    // Official WITSML 1.4.1.1 typ_baseType.xsd abstractTimeZone pattern:
+    // [Z]|([\-+](([01][0-9])|(2[0-3])):[0-5][0-9])
+    private static readonly Regex TimeZonePattern =
+        new(@"^(?:Z|[\-+](?:[01][0-9]|2[0-3]):[0-5][0-9])$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    public static bool IsValidTimeZone(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && TimeZonePattern.IsMatch(value.Trim());
 
     // -------------------------------------------------------------------------
     // well.xml
     // -------------------------------------------------------------------------
     public static XDocument SerializeWell(WellPassport well)
     {
+        if (!IsValidTimeZone(well.TimeZone))
+        {
+            throw new InvalidOperationException(
+                "Не задан или некорректен стандартный часовой пояс скважины (<timeZone>, допустим формат Z или ±HH:MM).");
+        }
+
         string wellName = string.IsNullOrWhiteSpace(well.Name) ? "Well" : well.Name.Trim();
         var el = new XElement(Ns + "well",
             new XAttribute("uid", well.UidWell),
@@ -30,16 +47,17 @@ public static class WitsmlXmlSerializer
             OptStr("field", well.Field),
             OptStr("country", well.Country),
             OptStr("region", well.Region),
+            new XElement(Ns + "timeZone", well.TimeZone.Trim()),
             OptStr("operator", well.OperatorName),
+            new XElement(Ns + "wellheadElevation", new XAttribute("uom", "m"), Fmt(well.AltitudeM, 2)),
             new XElement(Ns + "wellLocation",
                 new XAttribute("uid", "loc-1"),
                 new XElement(Ns + "latitude", new XAttribute("uom", "dega"), Fmt(well.LatitudeDeg, 6)),
                 new XElement(Ns + "longitude", new XAttribute("uom", "dega"), Fmt(well.LongitudeDeg, 6))),
-            new XElement(Ns + "wellheadElevation", new XAttribute("uom", "m"), Fmt(well.AltitudeM, 2)),
             new XElement(Ns + "commonData",
                 new XElement(Ns + "dTimCreation", Iso(well.CreatedUtc)),
                 new XElement(Ns + "dTimLastChange", Iso(well.LastModifiedUtc)),
-                Ext("pad", well.Pad)));
+                BuildExtensionAny(ExtAny("pad", well.Pad, "string"))));
 
         return Wrap("wells", el);
     }
@@ -49,6 +67,7 @@ public static class WitsmlXmlSerializer
         var el = doc.Root?.Element(Ns + "well") ?? throw new InvalidDataException("Missing <well> element.");
         var loc = el.Element(Ns + "wellLocation");
         var cd = el.Element(Ns + "commonData");
+        string rawTimeZone = Str(el, "timeZone", string.Empty).Trim();
         return new WellPassport
         {
             UidWell = (string?)el.Attribute("uid") ?? string.Empty,
@@ -57,6 +76,7 @@ public static class WitsmlXmlSerializer
             OperatorName = Str(el, "operator"),
             Country = Str(el, "country", "RU"),
             Region = Str(el, "region"),
+            TimeZone = IsValidTimeZone(rawTimeZone) ? rawTimeZone : string.Empty,
             AltitudeM = Dbl(el, "wellheadElevation", 0.0),
             LatitudeDeg = loc is not null ? Dbl(loc, "latitude", 0.0) : 0.0,
             LongitudeDeg = loc is not null ? Dbl(loc, "longitude", 0.0) : 0.0,
@@ -82,12 +102,12 @@ public static class WitsmlXmlSerializer
             new XElement(Ns + "mdPlanned", new XAttribute("uom", "m"), Fmt(wb.PlannedMdM, 2)),
             new XElement(Ns + "commonData",
                 new XElement(Ns + "dTimLastChange", Iso(wb.LastModifiedUtc)),
-                Ext("refHopNt", Fmt(wb.RefHopNt, 2)),
-                Ext("refDipDeg", Fmt(wb.RefDipDeg, 3)),
-                Ext("refDecDeg", Fmt(wb.RefDecDeg, 3)),
-                Ext("meridianConvergenceDeg", Fmt(wb.MeridianConvergenceDeg, 3)),
-                Ext("refGravityG", Fmt(wb.RefGravityG, 4)),
-                Ext("refAzOpDeg", Fmt(wb.RefAzOpDeg, 2))));
+                ExtMeasure("refHopNt", Fmt(wb.RefHopNt, 2), "nT", "double"),
+                ExtMeasure("refDipDeg", Fmt(wb.RefDipDeg, 3), "dega", "double"),
+                ExtMeasure("refDecDeg", Fmt(wb.RefDecDeg, 3), "dega", "double"),
+                ExtMeasure("meridianConvergenceDeg", Fmt(wb.MeridianConvergenceDeg, 3), "dega", "double"),
+                ExtMeasure("refGravityG", Fmt(wb.RefGravityG, 4), "gn", "double"),
+                ExtMeasure("refAzOpDeg", Fmt(wb.RefAzOpDeg, 2), "dega", "double")));
 
         return Wrap("wellbores", el);
     }
@@ -132,9 +152,12 @@ public static class WitsmlXmlSerializer
                 bha.BhaDescription),
             new XElement(Ns + "dTimStart", Iso(bha.StartTimeUtc)),
             bha.EndTimeUtc.HasValue ? new XElement(Ns + "dTimStop", Iso(bha.EndTimeUtc.Value)) : null,
-            OptStr("reasonTrip", bha.ReasonTrip),
             new XElement(Ns + "numBitRun", bha.RunNumber.ToString(Inv)),
+            OptStr("reasonTrip", bha.ReasonTrip),
             new XElement(Ns + "customData",
+                new XElement(RunExtensionNs + "toolfaceOffsetDeg",
+                    new XAttribute(XNamespace.Xmlns + "png", RunExtensionNs.NamespaceName),
+                    new XAttribute("uom", "dega"), bha.ToolfaceOffsetDeg.ToString("R", Inv)),
                 new XElement(Ns + "bitDiameterMm", Fmt(bha.BitDiameterMm, 2)),
                 new XElement(Ns + "startMdM", Fmt(bha.StartMdM, 2)),
                 new XElement(Ns + "endMdM", Fmt(bha.EndMdM, 2)),
@@ -153,6 +176,16 @@ public static class WitsmlXmlSerializer
                         new XElement(Ns + "offsetBot", new XAttribute("uom", "m"), Fmt(bha.Offsets.MkonecNdmM, 3))))));
 
         return Wrap("bhaRuns", bhaEl);
+    }
+
+    private static double ReadToolfaceOffset(XElement? custom)
+    {
+        var fields = custom?.Elements(RunExtensionNs + "toolfaceOffsetDeg").ToArray();
+        if (fields is not { Length: > 0 }) return 0.0; // compatibility with unshifted historical runs
+        if (fields.Length != 1 || (string?)fields[0].Attribute("uom") != "dega" ||
+            !double.TryParse(fields[0].Value, NumberStyles.Float, Inv, out double offset) || !double.IsFinite(offset))
+            throw new InvalidDataException("Некорректный сдвиг метки отклонителя в bharun.xml.");
+        return offset;
     }
 
     public static BhaRunPassport DeserializeBhaRun(XDocument doc)
@@ -188,6 +221,7 @@ public static class WitsmlXmlSerializer
             Name = Str(el, "name", "Рейс 01"),
             ReasonTrip = Str(el, "reasonTrip", "Бурение"),
             BhaDescription = tub?.Value ?? "КНБК ЗТС + НДМ",
+            ToolfaceOffsetDeg = ReadToolfaceOffset(custom),
             BitDiameterMm = custom is not null ? Dbl(custom, "bitDiameterMm", 215.9) : 215.9,
             StartMdM = custom is not null ? Dbl(custom, "startMdM", 0.0) : 0.0,
             EndMdM = custom is not null ? Dbl(custom, "endMdM", 0.0) : 0.0,
@@ -233,40 +267,41 @@ public static class WitsmlXmlSerializer
             var stEl = new XElement(Ns + "trajectoryStation",
                 new XAttribute("uid", st.Uid),
                 new XElement(Ns + "dTimStn", Iso(st.TimestampUtc)),
-                new XElement(Ns + "typeTrajStation", "MWD"),
+                new XElement(Ns + "typeTrajStation", "magnetic MWD"),
                 new XElement(Ns + "md", new XAttribute("uom", "m"), Fmt(st.MdM, 2)),
                 new XElement(Ns + "tvd", new XAttribute("uom", "m"), Fmt(calc?.TvdM ?? 0.0, 2)),
                 new XElement(Ns + "incl", new XAttribute("uom", "dega"), Fmt(st.InclinationDeg, 2)),
                 new XElement(Ns + "azi", new XAttribute("uom", "dega"), Fmt(st.AzimuthTrueDeg, 2)),
-                new XElement(Ns + "mtf", new XAttribute("uom", "dega"), Fmt(st.OtkStaticDeg, 2)),
+                ToolfaceCorrection.IsMeasured(st.OtkStaticDeg) ? new XElement(Ns + "mtf", new XAttribute("uom", "dega"), Fmt(ToolfaceCorrection.Rounded(st.OtkStaticDeg, 2), 2)) : null,
                 new XElement(Ns + "dispNs", new XAttribute("uom", "m"), Fmt(calc?.NorthM ?? 0.0, 2)),
                 new XElement(Ns + "dispEw", new XAttribute("uom", "m"), Fmt(calc?.EastM ?? 0.0, 2)),
                 new XElement(Ns + "vertSect", new XAttribute("uom", "m"), Fmt(calc?.VerticalSectionM ?? 0.0, 2)),
                 new XElement(Ns + "dls", new XAttribute("uom", "dega/30m"), Fmt(calc?.DoglegDegPer30M ?? 0.0, 3)),
-                new XElement(Ns + "gravTotalUncert", new XAttribute("uom", "g"), Fmt(st.GTotal, 4)),
-                new XElement(Ns + "magTotalUncert", new XAttribute("uom", "nT"), Fmt(st.HTotal, 1)),
-                new XElement(Ns + "dipAngleUncert", new XAttribute("uom", "dega"), Fmt(st.DipCalcDeg, 2)),
+                new XElement(Ns + "statusTrajStation", st.IsApproved ? "position" : "rejected"),
                 new XElement(Ns + "rawData",
-                    new XElement(Ns + "gravAxialRaw", new XAttribute("uom", "g"), Fmt(st.Gz, 4)),
-                    new XElement(Ns + "gravTran1Raw", new XAttribute("uom", "g"), Fmt(st.Gx, 4)),
-                    new XElement(Ns + "gravTran2Raw", new XAttribute("uom", "g"), Fmt(st.Gy, 4)),
+                    new XElement(Ns + "gravAxialRaw", new XAttribute("uom", "gn"), Fmt(st.Gz, 4)),
+                    new XElement(Ns + "gravTran1Raw", new XAttribute("uom", "gn"), Fmt(st.Gx, 4)),
+                    new XElement(Ns + "gravTran2Raw", new XAttribute("uom", "gn"), Fmt(st.Gy, 4)),
                     new XElement(Ns + "magAxialRaw", new XAttribute("uom", "nT"), Fmt(st.Hz, 1)),
                     new XElement(Ns + "magTran1Raw", new XAttribute("uom", "nT"), Fmt(st.Hx, 1)),
                     new XElement(Ns + "magTran2Raw", new XAttribute("uom", "nT"), Fmt(st.Hy, 1))),
-                new XElement(Ns + "statusTrajStation", st.IsApproved ? "position" : "rejected"),
                 new XElement(Ns + "commonData",
-                    Ext("runNumber", st.RunNumber.ToString(Inv)),
-                    Ext("uidBhaRun", st.UidBhaRun),
-                    Ext("bitMdM", Fmt(st.BitMdM, 2)),
-                    Ext("aziMagDeg", Fmt(st.AzimuthMagDeg, 2)),
-                    Ext("aziRawDeg", Fmt(st.AzimuthRawDeg, 2)),
-                    Ext("zuNdmDeg", double.IsNaN(st.ZuNdmDeg) ? "" : Fmt(st.ZuNdmDeg, 2)),
-                    Ext("refHopNt", Fmt(st.RefHopNt, 1)),
-                    Ext("refGravityG", Fmt(st.RefGravityG, 4)),
-                    Ext("qualityPct", st.QualityPct.ToString(Inv)),
-                    Ext("crcValid", st.CrcValid.ToString(Inv)),
-                    Ext("approved", st.IsApproved ? "1" : "0"),
-                    Ext("comment", st.Comment)));
+                    BuildExtensionAny(
+                        ExtAny("runNumber", st.RunNumber.ToString(Inv), "double"),
+                        ExtAny("uidBhaRun", st.UidBhaRun, "string"),
+                        ExtAny("crcValid", st.CrcValid.ToString(Inv), "double"),
+                        ExtAny("approved", st.IsApproved ? "1" : "0", "string"),
+                        ExtAny("comment", st.Comment, "string")),
+                    ExtMeasure("bitMdM", Fmt(st.BitMdM, 2), "m", "double"),
+                    ExtMeasure("aziMagDeg", Fmt(st.AzimuthMagDeg, 2), "dega", "double"),
+                    ExtMeasure("aziRawDeg", Fmt(st.AzimuthRawDeg, 2), "dega", "double"),
+                    ExtMeasure("zuNdmDeg", double.IsNaN(st.ZuNdmDeg) ? "" : Fmt(st.ZuNdmDeg, 2), "dega", "double"),
+                    ExtMeasure("gTotalG", Fmt(st.GTotal, 4), "gn", "double"),
+                    ExtMeasure("hTotalNt", Fmt(st.HTotal, 1), "nT", "double"),
+                    ExtMeasure("dipCalcDeg", Fmt(st.DipCalcDeg, 2), "dega", "double"),
+                    ExtMeasure("refHopNt", Fmt(st.RefHopNt, 1), "nT", "double"),
+                    ExtMeasure("refGravityG", Fmt(st.RefGravityG, 4), "gn", "double"),
+                    ExtMeasure("qualityPct", st.QualityPct.ToString(Inv), "%", "double")));
 
             trajEl.Add(stEl);
         }
@@ -291,6 +326,38 @@ public static class WitsmlXmlSerializer
                 ? approvedExt == "1"
                 : !string.Equals(Str(st, "statusTrajStation", "position"), "rejected", StringComparison.OrdinalIgnoreCase);
 
+            double gx = raw is not null ? Dbl(raw, "gravTran1Raw", 0.0) : 0.0;
+            double gy = raw is not null ? Dbl(raw, "gravTran2Raw", 0.0) : 0.0;
+            double gz = raw is not null ? Dbl(raw, "gravAxialRaw", 0.0) : 0.0;
+            double hx = raw is not null ? Dbl(raw, "magTran1Raw", 0.0) : 0.0;
+            double hy = raw is not null ? Dbl(raw, "magTran2Raw", 0.0) : 0.0;
+            double hz = raw is not null ? Dbl(raw, "magAxialRaw", 0.0) : 0.0;
+
+            // Backward-compatible read: prefer explicit extensionNameValue fields; fall back to
+            // legacy *Uncert elements ONLY when ProvodkaNG-authored extension markers are present
+            // so external WITSML uncertainty values are never misinterpreted as measured field totals.
+            bool isLegacyOwnDoc = !string.IsNullOrEmpty(ReadExt(cd, "uidBhaRun"))
+                               || !string.IsNullOrEmpty(ReadExt(cd, "aziRawDeg"))
+                               || !string.IsNullOrEmpty(ReadExt(cd, "refHopNt"));
+            string gTotExt = ReadExt(cd, "gTotalG", "");
+            string hTotExt = ReadExt(cd, "hTotalNt", "");
+            string dipExt = ReadExt(cd, "dipCalcDeg", "");
+
+            double rawG = Math.Sqrt(gx * gx + gy * gy + gz * gz);
+            double rawH = Math.Sqrt(hx * hx + hy * hy + hz * hz);
+            double gTotal = !string.IsNullOrWhiteSpace(gTotExt)
+                ? ParseDbl(gTotExt, 1.0)
+                : isLegacyOwnDoc ? Dbl(st, "gravTotalUncert", rawG > 0.0 ? rawG : 1.0)
+                : (rawG > 0.0 ? rawG : 1.0);
+            double hTotal = !string.IsNullOrWhiteSpace(hTotExt)
+                ? ParseDbl(hTotExt, 0.0)
+                : isLegacyOwnDoc ? Dbl(st, "magTotalUncert", rawH)
+                : rawH;
+            double dipCalc = !string.IsNullOrWhiteSpace(dipExt)
+                ? ParseDbl(dipExt, 0.0)
+                : isLegacyOwnDoc ? Dbl(st, "dipAngleUncert", 0.0)
+                : 0.0;
+
             list.Add(new TrajectoryStationRecord
             {
                 Uid = (string?)st.Attribute("uid") ?? Guid.NewGuid().ToString("N")[..12],
@@ -298,16 +365,16 @@ public static class WitsmlXmlSerializer
                 MdM = Dbl(st, "md", 0.0),
                 InclinationDeg = Dbl(st, "incl", 0.0),
                 AzimuthTrueDeg = Dbl(st, "azi", 0.0),
-                OtkStaticDeg = Dbl(st, "mtf", 0.0),
-                GTotal = Dbl(st, "gravTotalUncert", 1.0),
-                HTotal = Dbl(st, "magTotalUncert", 0.0),
-                DipCalcDeg = Dbl(st, "dipAngleUncert", 0.0),
-                Gx = raw is not null ? Dbl(raw, "gravTran1Raw", 0.0) : 0.0,
-                Gy = raw is not null ? Dbl(raw, "gravTran2Raw", 0.0) : 0.0,
-                Gz = raw is not null ? Dbl(raw, "gravAxialRaw", 0.0) : 0.0,
-                Hx = raw is not null ? Dbl(raw, "magTran1Raw", 0.0) : 0.0,
-                Hy = raw is not null ? Dbl(raw, "magTran2Raw", 0.0) : 0.0,
-                Hz = raw is not null ? Dbl(raw, "magAxialRaw", 0.0) : 0.0,
+                OtkStaticDeg = Dbl(st, "mtf", double.NaN),
+                GTotal = gTotal,
+                HTotal = hTotal,
+                DipCalcDeg = dipCalc,
+                Gx = gx,
+                Gy = gy,
+                Gz = gz,
+                Hx = hx,
+                Hy = hy,
+                Hz = hz,
                 RunNumber = ParseInt(ReadExt(cd, "runNumber", "1"), 1),
                 UidBhaRun = ReadExt(cd, "uidBhaRun"),
                 BitMdM = ParseDbl(ReadExt(cd, "bitMdM", Fmt(Dbl(st, "md", 0.0), 2)), Dbl(st, "md", 0.0)),
@@ -405,7 +472,7 @@ public static class WitsmlXmlSerializer
                 FmtOpt(r.ZuZtsDeg, 2),
                 FmtOpt(r.AzMagZtsDeg, 2),
                 FmtOpt(r.AzTrueZtsDeg, 2),
-                FmtOpt(r.OtkZtsDeg, 2),
+                FmtOpt(ToolfaceCorrection.Rounded(r.OtkZtsDeg, 2), 2),
                 FmtOpt(r.GkZts, 2),
                 FmtOpt(r.TempZtsC, 1),
                 FmtOpt(r.RpmZts, 0),
@@ -547,7 +614,7 @@ public static class WitsmlXmlSerializer
                 FmtOpt(r.BottomHoleMdM, 2),
                 FmtOpt(r.ZuZtsDeg, 2),
                 FmtOpt(r.AzTrueZtsDeg, 2),
-                FmtOpt(r.OtkDeg, 2),
+                FmtOpt(ToolfaceCorrection.Rounded(r.OtkDeg, 2), 2),
                 FmtOpt(r.GkZts, 2),
                 FmtOpt(r.TempZtsC, 1),
                 FmtOpt(r.VoltZts, 2),
@@ -626,6 +693,8 @@ public static class WitsmlXmlSerializer
         WellborePassport wellbore,
         IReadOnlyList<RunMessageRecord> messages)
     {
+        if (messages.Count == 0)
+            throw new ArgumentException("Для документа WITSML messages требуется хотя бы одно сообщение.", nameof(messages));
         var root = new XElement(Ns + "messages", new XAttribute("version", WitsmlVersion));
         foreach (var m in messages)
         {
@@ -694,17 +763,49 @@ public static class WitsmlXmlSerializer
     private static XElement? OptStr(string name, string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : new XElement(Ns + name, value.Trim());
 
-    private static XElement? Ext(string name, string? value) =>
+    private static XElement? ExtMeasure(string name, string? value, string uom, string dataType = "double") =>
         string.IsNullOrWhiteSpace(value)
             ? null
             : new XElement(Ns + "extensionNameValue",
                 new XAttribute("uid", $"ext-{name}"),
                 new XElement(Ns + "name", name),
-                new XElement(Ns + "value", value.Trim()));
+                new XElement(Ns + "value", new XAttribute("uom", uom), value.Trim()),
+                new XElement(Ns + "dataType", dataType));
+
+    private static XElement? ExtAny(string name, string? value, string dataType = "string") =>
+        string.IsNullOrWhiteSpace(value)
+            ? null
+            : new XElement(ExtensionAnyNs + "extension",
+                new XAttribute("uid", $"ext-{name}"),
+                new XAttribute("name", name),
+                new XAttribute("dataType", dataType),
+                value.Trim());
+
+    private static XElement? BuildExtensionAny(params XElement?[] items)
+    {
+        var nonNull = items.Where(x => x is not null).ToArray();
+        if (nonNull.Length == 0) return null;
+        return new XElement(Ns + "extensionAny",
+            new XAttribute(XNamespace.Xmlns + "png", ExtensionAnyNs.NamespaceName),
+            nonNull);
+    }
 
     private static string ReadExt(XElement? commonData, string name, string fallback = "")
     {
         if (commonData is null) return fallback;
+
+        // 1. Prefer structured non-metric extensions in commonData/extensionAny (urn:provodka-ng:witsml:1)
+        var extAny = commonData.Element(Ns + "extensionAny");
+        if (extAny is not null)
+        {
+            foreach (var e in extAny.Elements(ExtensionAnyNs + "extension"))
+            {
+                if (string.Equals((string?)e.Attribute("name"), name, StringComparison.Ordinal))
+                    return e.Value;
+            }
+        }
+
+        // 2. Metric extensions & backward-compatible read of legacy extensionNameValue entries
         foreach (var e in commonData.Elements(Ns + "extensionNameValue"))
         {
             if (string.Equals(e.Element(Ns + "name")?.Value, name, StringComparison.Ordinal))
