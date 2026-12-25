@@ -776,7 +776,8 @@ public sealed class ProvodkaDockFactory : Factory
                 pool["SurveyTableDoc"],
                 pool["LogChartDoc"],
                 pool["WitsmlProjectDoc"],
-                pool["EventLogDoc"])
+                pool["EventLogDoc"],
+                pool["CurrentMeasurementsDoc"])
         };
     }
 
@@ -1480,7 +1481,11 @@ public sealed class ProvodkaDockFactory : Factory
                 if (usedIds.Contains(id))
                     continue;
 
-                if (!attachUnlistedPanels || (savedClosed is not null && savedClosed.Contains(id)))
+                // Introduce the new table into an older named plan without focusing it.
+                // An explicitly closed table in a newer session still stays closed.
+                bool newMeasurementsPanel = id == "CurrentMeasurementsDoc" &&
+                    (savedClosed is null || !savedClosed.Contains(id));
+                if ((!attachUnlistedPanels && !newMeasurementsPanel) || (savedClosed is not null && savedClosed.Contains(id)))
                 {
                     _closedPanelIds.Add(id);
                     panel.Factory = this;
@@ -1595,6 +1600,7 @@ public sealed class ProvodkaDockFactory : Factory
             "LogChartDoc",
             "WitsmlProjectDoc",
             "EventLogDoc",
+            "CurrentMeasurementsDoc",
             "UsoControlTool",
             "OscilloscopeDoc",
             "SpectrumDoc",
@@ -2023,7 +2029,7 @@ public sealed class ProvodkaDockFactory : Factory
 
     private static int ComputeCanonicalDocumentInsertIndex(IList<IDockable> existing, string? docId)
     {
-        string[] order = ["SurveyTableDoc", "LogChartDoc", "WitsmlProjectDoc", "EventLogDoc"];
+        string[] order = ["SurveyTableDoc", "LogChartDoc", "WitsmlProjectDoc", "EventLogDoc", "CurrentMeasurementsDoc"];
         int targetRank = Array.IndexOf(order, docId ?? string.Empty);
         if (targetRank < 0)
             return existing.Count;
@@ -4561,6 +4567,7 @@ public sealed class ProvodkaDockFactory : Factory
             new LogChartDocument(_main),
             new WitsmlProjectDocument(_main),
             new EventLogDocument(_main),
+            new CurrentMeasurementsDocument(_main),
             new UsoControlTool(_main),
             new OscilloscopeDocument(_main),
             new SpectrumDocument(_main),

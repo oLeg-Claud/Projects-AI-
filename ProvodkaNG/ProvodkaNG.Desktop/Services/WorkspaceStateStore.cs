@@ -9,6 +9,7 @@ public sealed class WorkspaceStateDto
     public WindowPlacementDto? Window { get; set; }
     public AppSettingsDto? Settings { get; set; }
     public string? ActiveLayoutPreset { get; set; }
+    public List<string>? CurrentMeasurementColumnIds { get; set; }
     public DockNodeDto? DockLayout { get; set; }
     public List<DockFloatingWindowDto>? FloatingWindows { get; set; }
     public Dictionary<string, DockLayoutPresetDto>? LayoutPresets { get; set; }
@@ -18,6 +19,7 @@ public sealed class DockLayoutPresetDto
 {
     // A named plan is independent of temporary panel closures in the session snapshot.
     public bool HasFullPlan { get; set; }
+    public List<string>? CurrentMeasurementColumnIds { get; set; }
     public DockNodeDto? DockLayout { get; set; }
     public List<DockFloatingWindowDto>? FloatingWindows { get; set; }
 }

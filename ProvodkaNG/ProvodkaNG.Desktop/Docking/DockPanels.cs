@@ -174,3 +174,19 @@ public sealed class EventLogDocument : Document
         CanFloat = true;
     }
 }
+
+
+public sealed class CurrentMeasurementsDocument : Document
+{
+    public MainWindowViewModel Main { get; }
+
+    public CurrentMeasurementsDocument(MainWindowViewModel main)
+    {
+        Main = main;
+        Id = "CurrentMeasurementsDoc";
+        Title = "Текущие замеры";
+        CanClose = true;
+        CanPin = false;
+        CanFloat = true;
+    }
+}

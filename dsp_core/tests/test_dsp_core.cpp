@@ -2532,6 +2532,45 @@ void test_format2_and_format12_13_full_decode() {
         CHECK(fb.battery_pct == 88);
     }
 
+    /* Generator RPM: service option 0 must use each format's real OBOR layout.
+       In formats 1/11 the positions GK1_H / GK2_H are essential, unlike 12/13.
+       Test actual zero after a nonzero, plus multiplexed temperature retaining RPM. */
+    struct RpmFormat { int fmt; int total; std::array<int, 5> slots; };
+    const RpmFormat rpm_formats[] = {
+        { DSP_FMT_STD_GK,      39, { 1, 3, 8, 12, 14 } },
+        { DSP_FMT_GK_RETR,     43, { 2, 4, 9, 14, 16 } },
+        { DSP_FMT_NDM_GK_RETR,104, { 2, 4, 6, 8, 10 } },
+        { DSP_FMT_STD,         33, { 1, 6, 10, 15, 19 } },
+        { DSP_FMT_STD_RETR,    37, { 2, 7, 12, 17, 22 } }
+    };
+    for (const auto& fmt : rpm_formats) {
+        cfg.format_id = fmt.fmt;
+        dec.configure(cfg);
+        auto send_service = [&](uint8_t mode, uint16_t val) {
+            std::array<uint8_t, 104> v{};
+            v[0] = mode;
+            for (int j = 0; j < 5; ++j) {
+                pack_bits(val, 9 - 2*j, 8 - 2*j, v[static_cast<size_t>(fmt.slots[j])], 4, 3);
+            }
+            // Unrelated azimuth/toolface fragments would corrupt the former
+            // duplicate #12/#13 branch in #1/#11, but must be ignored.
+            if (fmt.fmt == DSP_FMT_STD_GK) { v[19] = 24u; v[23] = 24u; }
+            if (fmt.fmt == DSP_FMT_GK_RETR) { v[21] = 24u; v[26] = 24u; }
+            dec.begin_frame(1, 1, 95, 1.923, 0);
+            auto sink = [](const DspToolfaceEvent&) {};
+            for (int k = 0; k < fmt.total; ++k)
+                dec.process_logical_vector(k, v[static_cast<size_t>(k)], 95, 0.1, sink);
+            return dec.current_frame();
+        };
+        CHECK(send_service(0, 0x2BB).rpm_zts == 699 * 20);
+        const auto temperature = send_service(1, 63);
+        CHECK(std::fabs(temperature.temp_zts - 63.0) < 1e-6);
+        CHECK(temperature.rpm_zts == 699 * 20);
+        CHECK(send_service(0, 0).rpm_zts == 0);
+        CHECK(send_service(0, 1).rpm_zts == 20);
+    }
+
+
     ++g_tests_passed;
     std::printf("[PASS] test_format2_and_format12_13_full_decode\n");
 }

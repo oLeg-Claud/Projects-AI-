@@ -395,6 +395,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (run is not null && ReferenceEquals(Volatile.Read(ref _toolfaceRun).Run, run)) return;
         Volatile.Write(ref _toolfaceRun, new ToolfaceRunContext(run, offset));
+        ResetCurrentMeasurementSession();
         _lastCompletedFrame = null;
         ClearTelemetryReliabilityState();
         OnPropertyChanged(nameof(ToolfaceOffsetDeg));
@@ -885,6 +886,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             NotifyLayoutPresetSelectionFlags();
 
             string activeKey = WorkspaceLayoutPresetHelper.ToStoredString(ActiveLayoutPreset);
+            _savedPresetLayouts.TryGetValue(activeKey, out DockLayoutPresetDto? initialPlan);
+            RestoreCurrentMeasurementColumns(saved?.CurrentMeasurementColumnIds ?? initialPlan?.CurrentMeasurementColumnIds);
             DockNodeDto? initialLayoutDto = saved?.DockLayout;
             List<DockFloatingWindowDto>? initialFloatingDto = saved?.FloatingWindows;
             if (initialLayoutDto is null && _savedPresetLayouts.TryGetValue(activeKey, out DockLayoutPresetDto? storedPreset))
@@ -928,6 +931,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     partial void OnSelectedFormatChanged(FormatOption value)
     {
         if (value is null) return;
+        ResetGeneratorRpm(GeneratorRpmSlots(value.Format) is null
+            ? "В выбранном формате обороты генератора не декодируются." : null);
+        ResetCurrentMeasurementService();
         if (!IsGeomashFormat(value.Format)) LogTabIndex = 0;
         IsGeomashTelemetry = IsGeomashFormat(value.Format);
         IsNdmVisible = value.Format == DspFrameFormat.NdmGkRetr;
@@ -987,6 +993,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     partial void OnDcpThresholdChanged(int value)
     {
+        ResetCurrentMeasurementService();
+        if (GeneratorRpm.HasValue && _generatorRpmReliability < value)
+            ResetGeneratorRpm("Последние принятые обороты не удовлетворяют новому порогу ДСП.");
         NotifyTelemetryReliabilityFlags();
         ApplyLiveConfigIfRunning();
         SaveSettingsIfReady();
@@ -1753,11 +1762,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // intentionally absent from this preset (notably the factory GeoMash template).
             var previouslyAbsent = (prior.ClosedPanelIds ?? []).ToHashSet(StringComparer.Ordinal);
             if (tree.ClosedPanelIds?.Any(id => !previouslyAbsent.Contains(id)) == true)
+            {
+                // Column choice is a named preference even when the layout tree
+                // is temporarily incomplete (closed panels).
+                previous.CurrentMeasurementColumnIds = CurrentMeasurementColumnIds.ToList();
                 return;
+            }
         }
         _savedPresetLayouts[key] = new DockLayoutPresetDto
         {
-            DockLayout = tree, FloatingWindows = floats, HasFullPlan = isKnownFull || previous?.HasFullPlan == true
+            DockLayout = tree, FloatingWindows = floats, HasFullPlan = isKnownFull || previous?.HasFullPlan == true,
+            CurrentMeasurementColumnIds = CurrentMeasurementColumnIds.ToList()
         };
     }
 
@@ -1774,6 +1789,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             string key = WorkspaceLayoutPresetHelper.ToStoredString(preset);
             _savedPresetLayouts.TryGetValue(key, out DockLayoutPresetDto? plan);
+            RestoreCurrentMeasurementColumns(plan?.CurrentMeasurementColumnIds);
             IRootDock? next = _dockFactory.RestoreLayout(plan?.DockLayout, plan?.FloatingWindows,
                 attachUnlistedPanels: false, preset: preset);
             bool migrateLegacy = next is not null && plan?.HasFullPlan == false;
@@ -1821,6 +1837,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         try
         {
             _savedPresetLayouts.Remove(activeKey);
+            RestoreCurrentMeasurementColumns(null);
             _dockFactory.CloseAllFloatingWindows(Layout);
             IRootDock layout = _dockFactory.CreateLayout(ActiveLayoutPreset);
             _dockFactory.InitLayout(layout);
@@ -1919,6 +1936,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 ToolfaceIgnoreLowRel = ToolfaceIgnoreLowRel
             },
             ActiveLayoutPreset = activePresetKey,
+            CurrentMeasurementColumnIds = CurrentMeasurementColumnIds.ToList(),
             DockLayout = currentLayoutDto,
             FloatingWindows = currentFloatingDto,
             LayoutPresets = _savedPresetLayouts.Count > 0
@@ -2154,6 +2172,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void NotifyPanelOpenFlags()
     {
         OnPropertyChanged(nameof(IsSurveyTablePanelOpen));
+        OnPropertyChanged(nameof(IsCurrentMeasurementsPanelOpen));
         OnPropertyChanged(nameof(IsLogChartPanelOpen));
         OnPropertyChanged(nameof(IsWitsmlProjectPanelOpen));
         OnPropertyChanged(nameof(IsEventLogPanelOpen));
@@ -2873,6 +2892,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void ClearSyncDependentVectorsAndCodes()
     {
+        ResetCurrentMeasurementService();
+        ResetGeneratorRpm("Нет подтверждённой синхронизации СП; ожидание оборотов генератора.");
         if (DecodedVectors.Count > 0)
             DecodedVectors.Clear();
         LatestCodeScoresPct = null;
@@ -3396,6 +3417,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void OnFrameCompleted(object? sender, FrameSnapshot frame)
     {
+        var receiptUtc = DateTimeOffset.UtcNow;
+        var receiptDepths = _depthDispatcher.CurrentDepths;
+        long measurementEpoch = Interlocked.Read(ref _currentMeasurementEpoch);
         var binding = Volatile.Read(ref _toolfaceRun);
         _dispatchToUi(() =>
         {
@@ -3435,6 +3459,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     : frame.AzRawDeg;
             GkZts = frame.GkZts;
             RpmZts = frame.RpmZts;
+            UpdateGeneratorRpm(frame);
             VibrZts = frame.VibrZts;
             TempZts = frame.TempZts;
             VoltZts = frame.VoltZts;
@@ -3460,13 +3485,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             UpdateFrameMinReliabilities(frame);
             NotifyTelemetryReliabilityFlags();
-            foreach (var packet in _geomashPackets.PushFrame(frame))
+            var completedGeomashPackets = _geomashPackets.PushFrame(frame);
+            foreach (var packet in completedGeomashPackets)
             {
                 AddFidPacket(packet);
                 AppendEventLog("ГЕОМАШ", $"FID {packet.Fid} · {packet.Data.Length} байт · {packet.Hex} · повторы {packet.RepeatedBlocks} · качество {(packet.SourceError ? "ошибка источника" : "OK")} · достоверность {packet.MinReliability}% · {packet.CrcStatus} · каналы raw: {string.Join(",", packet.ChannelsRaw)} · поле5: {packet.StatusRaw}");
             }
             RecordProjectedFrameToProject(frame);
             PublishFrameToRigGateway(frame);
+            TryAppendCurrentMeasurement(frame, receiptUtc, receiptDepths,
+                binding.Run as ProvodkaNG.Core.Witsml.RunWorkspace, completedGeomashPackets, measurementEpoch);
         });
     }
 
@@ -3620,6 +3648,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void ClearTelemetryReliabilityState()
     {
+        ResetCurrentMeasurementService();
+        ResetGeneratorRpm();
         _frameRawGravity = _frameRawMagnetic = _frameRawStatic = double.NaN;
         GravityToolfaceText = MagneticToolfaceText = StaticToolfaceText = "—";
         _hadValidToolfaceInCurrentFrame = false;

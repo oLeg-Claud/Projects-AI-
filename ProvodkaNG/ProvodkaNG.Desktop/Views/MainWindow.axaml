@@ -120,6 +120,9 @@
             <MenuItem Header="Таблицы замеров"
                       ToggleType="CheckBox"
                       IsChecked="{Binding IsSurveyTablePanelOpen, Mode=TwoWay}" />
+            <MenuItem Header="Текущие замеры"
+                      ToggleType="CheckBox"
+                      IsChecked="{Binding IsCurrentMeasurementsPanelOpen, Mode=TwoWay}" />
             <MenuItem Header="Каротаж (Log)"
                       ToggleType="CheckBox"
                       IsChecked="{Binding IsLogChartPanelOpen, Mode=TwoWay}" />

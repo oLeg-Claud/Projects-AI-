@@ -399,17 +399,6 @@ void FrameDecoder::process_logical_vector(
             t = static_cast<int16_t>(t << 6) >> 6;
             frame_.g_total = 1.0 + static_cast<double>(t) / 4096.0;
         }
-        else if (kod == OTK3_H) {
-            /* 10-bit OBOR service word (ZBT-AMK grand_zap2.c set_OBOR for formats 12 & 13) */
-            uint16_t t = 0;
-            pars_bits(dig_[static_cast<size_t>(OTK1_H)], 4, 3, &t, 9);
-            pars_bits(dig_[static_cast<size_t>(AZ1_H)],  4, 3, &t, 7);
-            pars_bits(dig_[static_cast<size_t>(OTK2_H)], 4, 3, &t, 5);
-            pars_bits(dig_[static_cast<size_t>(AZ2_H)],  4, 3, &t, 3);
-            pars_bits(dig_[static_cast<size_t>(OTK3_H)], 4, 3, &t, 1);
-            servis_raw_ = t;
-            apply_service_param();
-        }
         else if (kod == HY_H) {
             uint16_t t = 0;
             pars_bits(dig_[static_cast<size_t>(HX_H)], 0, 0, &t, 11);
@@ -433,6 +422,7 @@ void FrameDecoder::process_logical_vector(
             hz_raw_ = sign_extend_12(t);
         }
         else if (kod == OTK3_H) {
+            /* 10-bit OBOR word of formats 1/11: GK1/GK2 slots differ from 12/13. */
             uint16_t t = 0;
             pars_bits(dig_[static_cast<size_t>(OTK1_H)], 4, 3, &t, 9);
             pars_bits(dig_[static_cast<size_t>(GK1_H)],  4, 3, &t, 7);

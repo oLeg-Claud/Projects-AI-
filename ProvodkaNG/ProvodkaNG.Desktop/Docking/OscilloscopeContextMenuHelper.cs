@@ -213,15 +213,6 @@ public static class OscilloscopeContextMenuHelper
 
     private static void SyncMenuItems(ItemCollection items, MainWindowViewModel vm, object? activePanel)
     {
-        // Always strip previously injected tagged items first (ToolChromeControlContextMenu is a shared resource).
-        for (int i = items.Count - 1; i >= 0; i--)
-        {
-            if (items[i] is Control ctrl && Equals(ctrl.Tag, PanelMenuTag))
-            {
-                items.RemoveAt(i);
-            }
-        }
-
         IReadOnlyList<Control>? injected = activePanel switch
         {
             OscilloscopeDocument => BuildOscilloscopeMenuItems(vm),
@@ -231,11 +222,24 @@ public static class OscilloscopeContextMenuHelper
             _ => null
         };
 
-        if (injected is null)
-            return;
+        ReplaceInjectedItems(items, injected,
+            item => item is Control ctrl && Equals(ctrl.Tag, PanelMenuTag),
+            item => item.Tag = PanelMenuTag);
+    }
 
-        foreach (Control item in injected)
+    // ToolChromeControlContextMenu is shared, so rebuild only the transient panel items.
+    // Mark every inserted item here, including read-only captions, not in each builder.
+    internal static void ReplaceInjectedItems<T>(
+        System.Collections.IList items, IReadOnlyList<T>? injected,
+        Func<object?, bool> isInjected, Action<T> markInjected)
+    {
+        for (int i = items.Count - 1; i >= 0; i--)
+            if (isInjected(items[i])) items.RemoveAt(i);
+
+        if (injected is null) return;
+        foreach (T item in injected)
         {
+            markInjected(item);
             items.Add(item);
         }
     }

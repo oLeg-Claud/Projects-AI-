@@ -30,6 +30,11 @@
               "Kind": "Panel",
               "Id": "WitsmlProjectDoc",
               "Proportion": "NaN"
+            },
+            {
+              "Kind": "Panel",
+              "Id": "CurrentMeasurementsDoc",
+              "Proportion": "NaN"
             }
           ]
         },

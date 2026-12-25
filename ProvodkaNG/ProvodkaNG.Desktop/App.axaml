@@ -406,14 +406,17 @@
                 <TextBlock Text="{Binding Main.GkZts, StringFormat='{}{0:0.0}'}" Classes="kpi-value" Classes.low-rel="{Binding Main.IsGkLowRel}" />
               </StackPanel>
             </Border>
+            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180" ToolTip.Tip="{Binding Main.GeneratorRpmStatusText}">
+              <StackPanel>
+                <TextBlock Text="ОБОРОТЫ ГЕНЕРАТОРА, об/мин" Classes="kpi-label" />
+                <TextBlock Text="{Binding Main.GeneratorRpmDisplay}" Classes="kpi-value" Classes.low-rel="{Binding Main.GeneratorRpmHeld}" />
+              </StackPanel>
+            </Border>
             <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180">
               <StackPanel>
-                <TextBlock Text="ОБОРОТЫ / ВИБРАЦИЯ" Classes="kpi-label" IsVisible="{Binding !Main.IsGeomashTelemetry}" />
+                <TextBlock Text="ВИБРАЦИЯ ЗТС" Classes="kpi-label" IsVisible="{Binding !Main.IsGeomashTelemetry}" />
                 <TextBlock Text="ВИБРАЦИЯ BAT" Classes="kpi-label" IsVisible="{Binding Main.IsGeomashTelemetry}" />
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                  <TextBlock IsVisible="{Binding !Main.IsGeomashTelemetry}" Text="{Binding Main.RpmZts}" Classes="kpi-value" Classes.low-rel="{Binding Main.IsRpmLowRel}" />
-                  <TextBlock Text="{Binding Main.VibrationDisplay}" Classes="text-secondary" Classes.low-rel="{Binding Main.IsVibrLowRel}" FontSize="14" VerticalAlignment="Bottom" Margin="0,0,0,3" />
-                </StackPanel>
+                <TextBlock Text="{Binding Main.VibrationDisplay}" Classes="kpi-value" Classes.low-rel="{Binding Main.IsVibrLowRel}" />
               </StackPanel>
             </Border>
 
@@ -598,6 +601,10 @@
     </DataTemplate>
 
     <!-- 9. Центральный документ: Таблицы замеров (Survey / WITSML trajectory) -->
+    <DataTemplate x:DataType="dp:CurrentMeasurementsDocument">
+      <ctrl:CurrentMeasurementsControl Main="{Binding Main}" />
+    </DataTemplate>
+
     <DataTemplate x:DataType="dp:SurveyTableDocument">
       <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8" Background="{DynamicResource BgPanelBrush}" Margin="12">
         <!-- Header & Actions -->
@@ -630,7 +637,7 @@
 
         <!-- Live Telemetry Strip -->
         <Border Grid.Row="1" Classes="kpi-card" Padding="8,6">
-          <Grid ColumnDefinitions="*,*,*,*,*,*,*,*">
+          <Grid ColumnDefinitions="*,*,*,*,*,*,*,*,Auto">
             <StackPanel Grid.Column="0">
               <TextBlock Text="MD ЗТС / ДОЛ." Classes="kpi-label" />
               <TextBlock Text="{Binding Main.ZtsSensorMdM, StringFormat='{}{0:0.0} м'}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentAmberBrush}" />
@@ -662,6 +669,10 @@
             <StackPanel Grid.Column="7">
               <TextBlock Text="КАДР / ГК" Classes="kpi-label" />
               <TextBlock Text="{Binding Main.GkZts, StringFormat='{}{0:0.0}'}" Classes.low-rel="{Binding Main.IsGkLowRel}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" />
+            </StackPanel>
+            <StackPanel Grid.Column="8" MinWidth="106" Margin="6,0,0,0" ToolTip.Tip="{Binding Main.GeneratorRpmStatusText}">
+              <TextBlock Text="ОБОР. ГЕН., об/мин" Classes="kpi-label" />
+              <TextBlock Text="{Binding Main.GeneratorRpmDisplay}" Classes.low-rel="{Binding Main.GeneratorRpmHeld}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentAmberBrush}" />
             </StackPanel>
           </Grid>
         </Border>
