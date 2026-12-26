@@ -113,7 +113,7 @@ public sealed class CurrentMeasurementsControl : UserControl
         var list = new ListBox
         {
             ItemsSource = vm.CurrentMeasurementRows,
-            ItemTemplate = new FuncDataTemplate<CurrentMeasurementRow>((row, _) => MakeRow(row!, cols), supportsRecycling:false),
+            ItemTemplate = CreateRowTemplate(cols),
             Padding = new Thickness(0), BorderThickness = new Thickness(0),
             HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight=0
         };
@@ -136,6 +136,11 @@ public sealed class CurrentMeasurementsControl : UserControl
         foreach (var c in cols) g.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(c.Width)));
         return g;
     }
+
+    // VirtualizingStackPanel clears the container's content before reusing it.
+    // The template can still be active while the content is null.
+    internal static FuncDataTemplate<CurrentMeasurementRow> CreateRowTemplate(CurrentMeasurementColumn[] cols) =>
+        new((row, _) => row is null ? null : MakeRow(row, cols), supportsRecycling: false);
 
     private static Control MakeRow(CurrentMeasurementRow row, CurrentMeasurementColumn[] cols)
     {

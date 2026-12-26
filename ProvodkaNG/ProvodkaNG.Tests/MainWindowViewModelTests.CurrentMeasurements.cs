@@ -6,6 +6,7 @@ using ProvodkaNG.Core.Models;
 using ProvodkaNG.Core.Native;
 using ProvodkaNG.Core.Protocols.Geomash;
 using ProvodkaNG.Core.Witsml;
+using ProvodkaNG.Desktop.Controls;
 using ProvodkaNG.Desktop.Docking;
 using ProvodkaNG.Desktop.Services;
 using ProvodkaNG.Desktop.ViewModels;
@@ -15,6 +16,13 @@ namespace ProvodkaNG.Tests;
 
 public sealed partial class MainWindowViewModelTests
 {
+    [Fact]
+    public void CurrentMeasurements_TemplateAcceptsClearedContainerDuringVirtualization()
+    {
+        var template = CurrentMeasurementsControl.CreateRowTemplate([CurrentMeasurementCatalog.Get("frame")]);
+        Assert.Null(template.Build(null, null));
+    }
+
     private static SensorDepths MeasurementDepths(DateTimeOffset? received = null) =>
         new(DepthSourceKind.Manual, 105, 100, 87.5, 86, 98, DateTimeOffset.UtcNow, ReceivedUtc: received);
 
