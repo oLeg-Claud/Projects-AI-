@@ -74,7 +74,14 @@ public sealed class WitsmlOfficialXsdTests : IDisposable
             MeridianConvergenceDeg = -1.15,
             RefGravityG = 1.0002,
             RefAzOpDeg = 45.0,
-            PlannedMdM = 3450.0
+            PlannedMdM = 3450.0,
+            HasTieIn = true,
+            TieInMdM = 1150.0,
+            TieInInclinationDeg = 8.5,
+            TieInAzimuthTrueDeg = 44.0,
+            TieInTvdM = 1146.2,
+            TieInNorthM = 18.4,
+            TieInEastM = 17.8
         };
         var run1 = new BhaRunPassport
         {
@@ -86,6 +93,8 @@ public sealed class WitsmlOfficialXsdTests : IDisposable
             ToolfaceOffsetDeg = -15.125,
             StartMdM = 1200.0,
             EndMdM = 1450.0,
+            DlsWarnDegPer30m = 1.8,
+            DlsCriticalDegPer30m = 3.0,
             Offsets = new SensorOffsets { MkonecZtsM = 13.2, MkonecGkZtsM = 15.1, MkonecNdmM = 2.4 }
         };
 

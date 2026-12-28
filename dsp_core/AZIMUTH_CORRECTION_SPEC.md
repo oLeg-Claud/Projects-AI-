@@ -108,3 +108,28 @@
 - Старый расчёт: Проводка2k_062/KORDAT2k.cpp, опорные параметры и предупреждение: TRAEKT2k.cpp.
 - Текущий расчёт: src/frame_decoder.cpp; настройки: include/dsp_core_api.h и ProvodkaNG.Core/Models/TelemetryModels.cs.
 - Подтверждение пользователя о выполненной полной калибровке магнитометров.
+
+## 10. Статус реализации и документация модели (§1, §7, §8)
+
+**Статус реализации**: программная подсистема выбора магнитной коррекции и оценки достоверности реализована по настоящему ТЗ (v1.1) в `dsp_core` (аддитивный C ABI `*_v1`), `ProvodkaNG.Core` и `ProvodkaNG.Desktop`. Старые структуры `DspConfig` / `DspFrameData` не изменены по бинарной раскладке.
+
+### Документированная модель (§1)
+
+- **Место калибровки магнитометров**: полная 3-осевая калибровка (смещения, масштабы, неортогональность, температурная компенсация) выполняется в забойной прошивке ЗТС (`ZBT-AMK`, `grand_zap2.c`) до 12-битной упаковки. Наземный `dsp_core` выполняет только распаковку шинных слов (40 нТл/LSB, покомпонентный бит удвоения ×2) и никогда не применяет повторную калибровку или масштаб ручного PGA УСО к `Hx, Hy, Hz`.
+- **Система осей, единицы и признаки качества**:
+  - Правая система координат прибора (`KORDAT2k.cpp`): `gx_u = -sin(ZU)*cos(OTKu)`, `gy_u = +sin(ZU)*sin(OTKu)`, `gz_u = cos(ZU)`.
+  - Единицы: `Hx, Hy, Hz` — `нТл`; `ZU` — `°` `[0, 180]`; `OTKu` — `°` `[0, 360)`; `G_total` — `g` (передаваемый скаляр `GMOD`; восстановленные `Gx/Gy/Gz` не считаются независимыми измерениями акселерометра).
+  - `QUAL_STAT` (`ZBT-AMK`, `grand_zap2.c` / `parsing_data.c`): `0 = норма`, `1 = ошибка статического замера`.
+- **Системы отсчёта и знаки**:
+  - `Az_true = wrap360(Az_mag + ref_dec_deg)` (склонение положительно на восток).
+  - `Az_grid = wrap360(Az_true + grid_convergence_sign * meridian_convergence_deg)`, по умолчанию `grid_convergence_sign = -1` (WITSML/ISCWSA: `Grid = True - Convergence`), поддерживается знак `+1`.
+- **Предварительная модель неопределённости (§4, §7)**:
+  - До экспериментальной верификации по эталону установлен флаг `uncertainty_calibrated = 0` и код причины `DSP_AZ_REASON_UNCERTAINTY_UNCALIBRATED`; в UI оценка явно подписывается `±X.X° (оценка)` и не трактуется как гарантированный доверительный интервал.
+  - Численные допуски округления (`num_denom_eps = 1e-9`, `num_q_eps_nt2 = 1e-3`) отделены от экспериментальных физических порогов (`sigma_h = 60 нТл`, `sigma_zu = 0.10°`, `sigma_otk = 0.30°`, `sigma_hop = 100 нТл`, `sigma_dip = 0.15°`, `input_corr_factor = 1.15`, `working_uncertainty = 2.0°`, `hard_uncertainty = 5.0°`, `switch_hysteresis = 0.35°`, `switch_confirm_frames = 2`, `nubt_branch_resolve = 1.5°`, `nubt_max_ref_distance = 35°`, `nubt_branch_margin_sigma = 2.0`).
+
+### Модули и покрытие верификацией (§8)
+
+- **Native C++17 (`dsp_core`)**: `include/dsp_core_api.h` (`DspAzimuthConfig` 328 B, `DspAzimuthObservation` 120 B, `DspAzimuthResult` 368 B, 10 функций `dsp_azimuth_*_v1` / `dsp_*_azimuth_*_v1`), `src/azimuth_corrector.{hpp,cpp}`, `src/frame_decoder.{hpp,cpp}` (покадровый контроль полноты полей и `min_incl_rel_pct` для форматов №1, №2, №11, №12, №13, насыщение 12-bit×2), `src/dsp_core_api.cpp` (интеграция с живым потоком, `on_pga_change` при ручной смене усиления, разрывы/переполнения).
+- **Managed Core & Desktop (`ProvodkaNG`)**: `DspNativeTypes.cs`, `DspNativeMethods.cs`, `AzimuthCorrectionModels.cs`, `DspEngineClient.cs` (`AzimuthCorrectionEvaluator` + методы `IDspEngineClient`), `MainWindowViewModel.Azimuth.cs`, `MainWindowViewModel.Project.cs`, `App.axaml` (карточка с режимом Авто/Обычный/НУБТ, раздельными Ист./Маг./Исх./Сет., двумя ветвями НУБТ при неоднозначности и отдельным показом предыдущего достоверного замера с его временем/MD), `CurrentMeasurements.cs`, `WorkspaceStateStore.cs`.
+- **Тесты**: `dsp_core/tests/test_azimuth_correction.cpp` (`AzimuthCorrectionTests` в CTest, Windows MSVC + WSL Linux GCC 13.3) и `ProvodkaNG/ProvodkaNG.Tests/AzimuthCorrectionTests.cs` + `DspNativeAbiTests.cs` (xUnit в AVX2 и SCALAR).
+- **Открытый этап (§7)**: экспериментальное уточнение порогов таблицы §7 и перевод `uncertainty_calibrated = 1` после прохождения стендовых/скважинных испытаний с независимым эталоном.

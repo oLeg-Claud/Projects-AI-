@@ -226,4 +226,77 @@ public static unsafe class DspNativeMethods
 
     [DllImport(LibraryName, EntryPoint = "dsp_reset_sp_history", CallingConvention = CallingConvention.StdCall)]
     public static extern DspStatusCode ResetSpHistory(nint engine);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_azimuth_config_default_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern void AzimuthConfigDefault(out DspAzimuthConfigNative cfg);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_set_azimuth_config_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode SetAzimuthConfig(nint engine, in DspAzimuthConfigNative cfg);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_set_azimuth_context_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode SetAzimuthContext(nint engine, double measuredDepthM, long timestampUs);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_get_azimuth_result_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode GetAzimuthResult(nint engine, out DspAzimuthResultNative outResult);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_reset_azimuth_state_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode ResetAzimuthState(nint engine, int clearLastGood);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_azimuth_eval_create_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern nint AzimuthEvalCreate(in DspAzimuthConfigNative cfg);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_azimuth_eval_destroy_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern void AzimuthEvalDestroy(nint eval);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_azimuth_eval_configure_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode AzimuthEvalConfigure(nint eval, in DspAzimuthConfigNative cfg);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_azimuth_eval_process_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode AzimuthEvalProcess(
+        nint eval,
+        in DspAzimuthObservationNative obs,
+        out DspAzimuthResultNative outResult);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_azimuth_eval_reset_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode AzimuthEvalReset(nint eval, int clearLastGood);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_rm_context_config_default_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern void RmContextConfigDefault(out DspRmContextConfigNative cfg);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_set_rm_context_config_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode SetRmContextConfig(nint engine, in DspRmContextConfigNative cfg);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_set_rm_context_frame_context_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode SetRmContextFrameContext(
+        nint engine,
+        double measuredDepthM,
+        int mdValid,
+        long timestampUs);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_rm_context_take_result_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode RmContextTakeResult(nint engine, out DspRmContextResultNative outResult);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_rm_context_get_last_result_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode RmContextGetLastResult(nint engine, out DspRmContextResultNative outResult);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_rm_context_reset_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode RmContextReset(nint engine);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_rm_context_eval_create_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern nint RmContextEvalCreate(in DspRmContextConfigNative cfg);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_rm_context_eval_destroy_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern void RmContextEvalDestroy(nint eval);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_rm_context_eval_configure_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode RmContextEvalConfigure(nint eval, in DspRmContextConfigNative cfg);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_rm_context_eval_process_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode RmContextEvalProcess(
+        nint eval,
+        in DspRmContextObservationNative obs,
+        out DspRmContextResultNative outResult);
+
+    [DllImport(LibraryName, EntryPoint = "dsp_rm_context_eval_reset_v1", CallingConvention = CallingConvention.StdCall)]
+    public static extern DspStatusCode RmContextEvalReset(nint eval);
 }

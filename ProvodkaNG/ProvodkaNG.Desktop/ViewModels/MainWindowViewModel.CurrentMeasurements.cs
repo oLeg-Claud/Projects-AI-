@@ -16,6 +16,8 @@ public sealed partial class MainWindowViewModel
     private readonly CurrentMeasurementProjector _currentMeasurementProjector = new();
     private long _currentMeasurementEpoch;
     private string? _currentMeasurementLastError;
+    private string? _currentMeasurementStorePath;
+    private int _currentMeasurementDiskLines;
     public ObservableCollection<CurrentMeasurementRow> CurrentMeasurementRows { get; } = [];
 
     [ObservableProperty]
@@ -28,7 +30,8 @@ public sealed partial class MainWindowViewModel
     }
 
     private void AppendCurrentMeasurement(FrameSnapshot frame, DateTimeOffset receivedUtc,
-        SensorDepths depths, RunWorkspace? run, IReadOnlyList<GeomashPacket> packets, long epoch)
+        SensorDepths depths, RunWorkspace? run, IReadOnlyList<GeomashPacket> packets, long epoch,
+        AzimuthCorrectionResult? azResult)
     {
         // The format/session may have changed while the native callback waited for UI dispatch.
         if (epoch != Interlocked.Read(ref _currentMeasurementEpoch) || SelectedFormat?.Format != frame.FormatId)
@@ -37,10 +40,58 @@ public sealed partial class MainWindowViewModel
             ? $"{ws.Well.Name} / {ws.Wellbore.Name}" + (run is null ? " / без рейса" : $" / {run.RunCode}")
             : "Без заезда";
         var measurement = _currentMeasurementProjector.Project(frame, DcpThreshold, receivedUtc, depths,
-            context, run is not null, packets);
+            context, run is not null, packets, azResult);
         CurrentMeasurementRows.Insert(0, measurement);
         if (CurrentMeasurementRows.Count > CurrentMeasurementLimit)
             CurrentMeasurementRows.RemoveAt(CurrentMeasurementRows.Count - 1);
+        PersistAppendedCurrentMeasurement(measurement);
+    }
+
+    private void PersistAppendedCurrentMeasurement(CurrentMeasurementRow measurement)
+    {
+        string? path = _currentMeasurementStorePath;
+        if (string.IsNullOrWhiteSpace(path)) return;
+        _currentMeasurementDiskLines++;
+        if (_currentMeasurementDiskLines >= CurrentMeasurementLimit * 2)
+        {
+            CurrentMeasurementStore.SaveNewestFirst(path, CurrentMeasurementRows);
+            _currentMeasurementDiskLines = CurrentMeasurementRows.Count;
+        }
+        else
+        {
+            CurrentMeasurementStore.Append(path, measurement);
+        }
+    }
+
+    private void RestoreCurrentMeasurementsForRun(RunWorkspace? run)
+    {
+        string? path = run is not null && !string.IsNullOrWhiteSpace(run.RunDirectory)
+            ? CurrentMeasurementStore.GetRunFilePath(run.RunDirectory, run.BhaRun.RunNumber)
+            : null;
+        RestoreCurrentMeasurementsFromStore(path);
+    }
+
+    private void RestoreCurrentMeasurementsForSession() =>
+        RestoreCurrentMeasurementsFromStore(CurrentMeasurementStore.GetSessionFilePath(_stateFilePath));
+
+    private void RestoreCurrentMeasurementsFromStore(string? path)
+    {
+        if (string.Equals(_currentMeasurementStorePath, path, StringComparison.OrdinalIgnoreCase) &&
+            CurrentMeasurementRows.Count > 0)
+        {
+            return;
+        }
+
+        _currentMeasurementStorePath = path;
+        _currentMeasurementDiskLines = 0;
+        ResetCurrentMeasurementSession();
+
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        var rows = CurrentMeasurementStore.LoadNewestFirst(path, CurrentMeasurementLimit, out _currentMeasurementDiskLines);
+        foreach (var row in rows)
+            CurrentMeasurementRows.Add(row);
     }
 
     private void ResetCurrentMeasurementService()
@@ -50,11 +101,12 @@ public sealed partial class MainWindowViewModel
     }
 
     private void TryAppendCurrentMeasurement(FrameSnapshot frame, DateTimeOffset receivedUtc,
-        SensorDepths depths, RunWorkspace? run, IReadOnlyList<GeomashPacket> packets, long epoch)
+        SensorDepths depths, RunWorkspace? run, IReadOnlyList<GeomashPacket> packets, long epoch,
+        AzimuthCorrectionResult? azResult = null)
     {
         try
         {
-            AppendCurrentMeasurement(frame, receivedUtc, depths, run, packets, epoch);
+            AppendCurrentMeasurement(frame, receivedUtc, depths, run, packets, epoch, azResult);
             _currentMeasurementLastError = null;
         }
         catch (Exception ex)
@@ -101,7 +153,12 @@ public sealed partial class MainWindowViewModel
         CommitCurrentMeasurementColumns(CurrentMeasurementCatalog.Default(ActiveLayoutPreset));
 
     [RelayCommand]
-    private void ClearCurrentMeasurements() => ResetCurrentMeasurementSession();
+    private void ClearCurrentMeasurements()
+    {
+        ResetCurrentMeasurementSession();
+        CurrentMeasurementStore.Clear(_currentMeasurementStorePath);
+        _currentMeasurementDiskLines = 0;
+    }
 
     private void CommitCurrentMeasurementColumns(IEnumerable<string> ids)
     {

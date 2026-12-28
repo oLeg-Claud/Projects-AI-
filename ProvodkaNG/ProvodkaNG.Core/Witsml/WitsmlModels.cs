@@ -66,6 +66,26 @@ public sealed class WellborePassport
     /// <summary>Reference azimuth Az_op for vertical section (deg).</summary>
     public double RefAzOpDeg { get; set; } = 0.0;
 
+    /// <summary>Optional trajectory tie-in point for drilling starting below surface (MD > 0).</summary>
+    public bool HasTieIn { get; set; }
+    public double TieInMdM { get; set; }
+    public double TieInInclinationDeg { get; set; }
+    public double TieInAzimuthTrueDeg { get; set; }
+    public double TieInTvdM { get; set; }
+    public double TieInNorthM { get; set; }
+    public double TieInEastM { get; set; }
+
+    public TrajectoryTieIn? ToTieIn() =>
+        HasTieIn && double.IsFinite(TieInMdM) && TieInMdM >= 0.0
+            ? new TrajectoryTieIn(
+                TieInMdM,
+                double.IsFinite(TieInInclinationDeg) ? TieInInclinationDeg : 0.0,
+                double.IsFinite(TieInAzimuthTrueDeg) ? TieInAzimuthTrueDeg : 0.0,
+                double.IsFinite(TieInTvdM) ? TieInTvdM : TieInMdM,
+                double.IsFinite(TieInNorthM) ? TieInNorthM : 0.0,
+                double.IsFinite(TieInEastM) ? TieInEastM : 0.0)
+            : null;
+
     public DateTimeOffset LastModifiedUtc { get; set; } = DateTimeOffset.UtcNow;
 
     public WellborePassport Clone() => (WellborePassport)MemberwiseClone();
@@ -123,6 +143,12 @@ public sealed class BhaRunPassport
     }
 
     public SensorOffsets Offsets { get; set; } = new();
+
+    /// <summary>Manual technological DLS warning alarm threshold for this run (deg / 30 m; &lt;= 0 disables).</summary>
+    public double DlsWarnDegPer30m { get; set; } = 2.0;
+
+    /// <summary>Manual technological DLS critical alarm threshold for this run (deg / 30 m; &lt;= 0 disables).</summary>
+    public double DlsCriticalDegPer30m { get; set; } = 3.5;
 }
 
 /// <summary>
@@ -351,6 +377,7 @@ public sealed class WellProjectWorkspace
     public WellborePassport Wellbore { get; set; } = new();
     public List<RunWorkspace> Runs { get; set; } = new();
     public List<TrajectoryStationRecord> SummaryTrajectory { get; set; } = new();
+    public List<PlannedTrajectoryPoint> PlannedTrajectory { get; set; } = new();
     public List<DepthLogRecord> SummaryDepthLogs { get; set; } = new();
     public List<WitsmlOutboxItem> Outbox { get; set; } = new();
     public int ActiveRunNumber { get; set; }
@@ -391,6 +418,17 @@ public sealed class WellProjectWorkspace
 }
 
 /// <summary>
+/// Optional trajectory tie-in reference point for drilling starting below surface (e.g. sidetrack or intermediate section).
+/// </summary>
+public sealed record TrajectoryTieIn(
+    double MdM,
+    double InclinationDeg,
+    double AzimuthTrueDeg,
+    double TvdM,
+    double NorthM,
+    double EastM);
+
+/// <summary>
 /// Standard Minimum Curvature 3D trajectory solver (SPE / industry standard).
 /// </summary>
 public static class TrajectoryCalculator
@@ -400,9 +438,12 @@ public static class TrajectoryCalculator
 
     public static IReadOnlyList<ComputedTrajectoryPoint> ComputeMinimumCurvature(
         IEnumerable<TrajectoryStationRecord> stations,
-        double verticalSectionAzimuthDeg = 0.0)
+        double verticalSectionAzimuthDeg = 0.0,
+        TrajectoryTieIn? tieIn = null)
     {
         var ordered = stations
+            .Where(s => double.IsFinite(s.MdM) && double.IsFinite(s.InclinationDeg) &&
+                        (double.IsFinite(s.AzimuthTrueDeg) || Math.Abs(s.InclinationDeg) < 0.5))
             .OrderBy(s => s.MdM)
             .ThenBy(s => s.TimestampUtc)
             .ToList();
@@ -411,21 +452,45 @@ public static class TrajectoryCalculator
         if (ordered.Count == 0)
             return result;
 
-        double tvd = 0.0;
-        double north = 0.0;
-        double east = 0.0;
+        double tvd;
+        double north;
+        double east;
+        double prevMd;
+        double prevInc;
+        double prevAz;
+
         double vsAzRad = NormalizeDeg(verticalSectionAzimuthDeg) * DegToRad;
 
-        // Assume tie-in from surface (0,0,0) to first station if MD > 0
-        double prevMd = 0.0;
-        double prevInc = 0.0;
-        double prevAz = ordered[0].AzimuthTrueDeg * DegToRad;
+        if (tieIn is not null)
+        {
+            tvd = tieIn.TvdM;
+            north = tieIn.NorthM;
+            east = tieIn.EastM;
+            prevMd = Math.Max(0.0, tieIn.MdM);
+            prevInc = Math.Clamp(tieIn.InclinationDeg, 0.0, 180.0) * DegToRad;
+            prevAz = NormalizeDeg(tieIn.AzimuthTrueDeg) * DegToRad;
+        }
+        else
+        {
+            // Assume tie-in from surface (0,0,0) to first station if MD > 0
+            tvd = 0.0;
+            north = 0.0;
+            east = 0.0;
+            prevMd = 0.0;
+            prevInc = 0.0;
+            prevAz = NormalizeDeg(double.IsFinite(ordered[0].AzimuthTrueDeg) ? ordered[0].AzimuthTrueDeg : 0.0) * DegToRad;
+        }
 
         foreach (var st in ordered)
         {
             double md = Math.Max(0.0, st.MdM);
+            if (tieIn is not null && md < prevMd - 1e-6)
+                continue;
+
             double inc = Math.Clamp(st.InclinationDeg, 0.0, 180.0) * DegToRad;
-            double az = NormalizeDeg(st.AzimuthTrueDeg) * DegToRad;
+            double az = double.IsFinite(st.AzimuthTrueDeg)
+                ? NormalizeDeg(st.AzimuthTrueDeg) * DegToRad
+                : prevAz;
 
             double dMd = md - prevMd;
             double dls = 0.0;

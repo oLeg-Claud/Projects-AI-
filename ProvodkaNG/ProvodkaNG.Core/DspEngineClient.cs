@@ -39,6 +39,15 @@ public interface IDspEngineClient : IDisposable
     DspStatusCode SetFrameMaxMode(bool enabled);
     DspStatusCode CancelSync() => DspStatusCode.Ok;
     DspStatusCode ResetSpHistory() => DspStatusCode.Ok;
+    DspStatusCode SetAzimuthConfig(AzimuthCorrectionConfig config) => DspStatusCode.Ok;
+    DspStatusCode SetAzimuthContext(double measuredDepthM, long timestampUs) => DspStatusCode.Ok;
+    AzimuthCorrectionResult? GetAzimuthResult() => null;
+    DspStatusCode ResetAzimuthState(bool clearLastGood = false) => DspStatusCode.Ok;
+    DspStatusCode SetRmContextConfig(RmContextConfig config) => DspStatusCode.Ok;
+    DspStatusCode SetRmContextFrameContext(double measuredDepthM, bool mdValid, long timestampUs) => DspStatusCode.Ok;
+    RmContextResult? TakeRmContextResult() => null;
+    RmContextResult? GetLastRmContextResult() => null;
+    DspStatusCode ResetRmContextState() => DspStatusCode.Ok;
 }
 
 /// <summary>
@@ -519,6 +528,175 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
         }
     }
 
+    public DspStatusCode SetAzimuthConfig(AzimuthCorrectionConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            DspAzimuthConfigNative native = config.ToNative();
+            return DspNativeMethods.SetAzimuthConfig(_handle, in native);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return DspStatusCode.NotFound;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public DspStatusCode SetAzimuthContext(double measuredDepthM, long timestampUs)
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            return DspNativeMethods.SetAzimuthContext(_handle, measuredDepthM, timestampUs);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return DspStatusCode.NotFound;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public AzimuthCorrectionResult? GetAzimuthResult()
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            DspStatusCode status = DspNativeMethods.GetAzimuthResult(_handle, out DspAzimuthResultNative native);
+            return status == DspStatusCode.Ok ? AzimuthCorrectionResult.FromNative(in native) : null;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public DspStatusCode ResetAzimuthState(bool clearLastGood = false)
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            return DspNativeMethods.ResetAzimuthState(_handle, clearLastGood ? 1 : 0);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return DspStatusCode.NotFound;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public DspStatusCode SetRmContextConfig(RmContextConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            DspRmContextConfigNative native = config.ToNative();
+            return DspNativeMethods.SetRmContextConfig(_handle, in native);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return DspStatusCode.NotFound;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public DspStatusCode SetRmContextFrameContext(double measuredDepthM, bool mdValid, long timestampUs)
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            return DspNativeMethods.SetRmContextFrameContext(_handle, measuredDepthM, mdValid ? 1 : 0, timestampUs);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return DspStatusCode.NotFound;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public RmContextResult? TakeRmContextResult()
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            DspStatusCode status = DspNativeMethods.RmContextTakeResult(_handle, out DspRmContextResultNative native);
+            return status == DspStatusCode.Ok ? RmContextResult.FromNative(in native) : null;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public RmContextResult? GetLastRmContextResult()
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            DspStatusCode status = DspNativeMethods.RmContextGetLastResult(_handle, out DspRmContextResultNative native);
+            return status == DspStatusCode.Ok ? RmContextResult.FromNative(in native) : null;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
+    public DspStatusCode ResetRmContextState()
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            return DspNativeMethods.RmContextReset(_handle);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return DspStatusCode.NotFound;
+        }
+        finally
+        {
+            _handleLock.ExitReadLock();
+        }
+    }
+
     private void HandleToolfaceNative(DspToolfaceEventNative* evt, nint userData)
     {
         if (evt == null || _disposed)
@@ -650,6 +828,156 @@ public sealed unsafe class DspEngineClient : IDspEngineClient
     }
 
     ~DspEngineClient()
+    {
+        Dispose();
+    }
+}
+
+/// <summary>
+/// Standalone stateful evaluator wrapping native dsp_azimuth_eval_*_v1 for deterministic
+/// offline replay, verification trials, and unit testing.
+/// </summary>
+public sealed class AzimuthCorrectionEvaluator : IDisposable
+{
+    private nint _handle;
+    private bool _disposed;
+
+    public AzimuthCorrectionEvaluator(AzimuthCorrectionConfig? initialConfig = null)
+    {
+        DspNativeMethods.EnsureResolverRegistered();
+        DspAzimuthConfigNative nativeCfg;
+        if (initialConfig is not null)
+        {
+            nativeCfg = initialConfig.ToNative();
+        }
+        else
+        {
+            DspNativeMethods.AzimuthConfigDefault(out nativeCfg);
+        }
+
+        _handle = DspNativeMethods.AzimuthEvalCreate(in nativeCfg);
+        if (_handle == nint.Zero)
+        {
+            throw new InvalidOperationException("Failed to allocate native DspAzimuthEvaluator.");
+        }
+    }
+
+    public DspStatusCode Configure(AzimuthCorrectionConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ObjectDisposedException.ThrowIf(_disposed || _handle == nint.Zero, this);
+        DspAzimuthConfigNative native = config.ToNative();
+        return DspNativeMethods.AzimuthEvalConfigure(_handle, in native);
+    }
+
+    public AzimuthCorrectionResult Process(AzimuthObservation observation)
+    {
+        ArgumentNullException.ThrowIfNull(observation);
+        ObjectDisposedException.ThrowIf(_disposed || _handle == nint.Zero, this);
+        DspAzimuthObservationNative nativeObs = observation.ToNative();
+        DspStatusCode rc = DspNativeMethods.AzimuthEvalProcess(_handle, in nativeObs, out DspAzimuthResultNative nativeRes);
+        if (rc != DspStatusCode.Ok)
+        {
+            throw new InvalidOperationException($"dsp_azimuth_eval_process_v1 failed with status {rc}.");
+        }
+        return AzimuthCorrectionResult.FromNative(in nativeRes);
+    }
+
+    public DspStatusCode Reset(bool clearLastGood = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed || _handle == nint.Zero, this);
+        return DspNativeMethods.AzimuthEvalReset(_handle, clearLastGood ? 1 : 0);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        if (_handle != nint.Zero)
+        {
+            DspNativeMethods.AzimuthEvalDestroy(_handle);
+            _handle = nint.Zero;
+        }
+        GC.SuppressFinalize(this);
+    }
+
+    ~AzimuthCorrectionEvaluator()
+    {
+        Dispose();
+    }
+}
+
+/// <summary>
+/// Standalone stateful evaluator wrapping native dsp_rm_context_eval_*_v1 for deterministic
+/// unit tests and offline USO32 archive replay (RM_CONTEXT_DECODING_SPEC v0.1).
+/// </summary>
+public sealed class RmContextEvaluator : IDisposable
+{
+    private nint _handle;
+    private bool _disposed;
+
+    public RmContextEvaluator(RmContextConfig? initialConfig = null)
+    {
+        DspNativeMethods.EnsureResolverRegistered();
+        DspRmContextConfigNative nativeCfg;
+        if (initialConfig is not null)
+        {
+            nativeCfg = initialConfig.ToNative();
+        }
+        else
+        {
+            DspNativeMethods.RmContextConfigDefault(out nativeCfg);
+        }
+
+        _handle = DspNativeMethods.RmContextEvalCreate(in nativeCfg);
+        if (_handle == nint.Zero)
+        {
+            throw new InvalidOperationException("Failed to allocate native DspRmContextEvaluator.");
+        }
+    }
+
+    public DspStatusCode Configure(RmContextConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ObjectDisposedException.ThrowIf(_disposed || _handle == nint.Zero, this);
+        DspRmContextConfigNative native = config.ToNative();
+        return DspNativeMethods.RmContextEvalConfigure(_handle, in native);
+    }
+
+    public RmContextResult Process(RmContextObservation observation)
+    {
+        ArgumentNullException.ThrowIfNull(observation);
+        ObjectDisposedException.ThrowIf(_disposed || _handle == nint.Zero, this);
+        DspRmContextObservationNative nativeObs = observation.ToNative();
+        DspStatusCode rc = DspNativeMethods.RmContextEvalProcess(_handle, in nativeObs, out DspRmContextResultNative nativeRes);
+        if (rc != DspStatusCode.Ok)
+        {
+            throw new InvalidOperationException($"dsp_rm_context_eval_process_v1 failed with status {rc}.");
+        }
+        return RmContextResult.FromNative(in nativeRes);
+    }
+
+    public DspStatusCode Reset()
+    {
+        ObjectDisposedException.ThrowIf(_disposed || _handle == nint.Zero, this);
+        return DspNativeMethods.RmContextEvalReset(_handle);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        if (_handle != nint.Zero)
+        {
+            DspNativeMethods.RmContextEvalDestroy(_handle);
+            _handle = nint.Zero;
+        }
+        GC.SuppressFinalize(this);
+    }
+
+    ~RmContextEvaluator()
     {
         Dispose();
     }

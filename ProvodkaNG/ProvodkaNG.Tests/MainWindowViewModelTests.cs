@@ -667,7 +667,7 @@ public sealed partial class MainWindowViewModelTests
         Walk(root);
 
         Assert.Equal(8, tools.Count);
-        Assert.Equal(5, documents.Count);
+        Assert.Equal(6, documents.Count);
         IDocumentDock centerDocDock = Assert.Single(docDocks);
         Assert.Equal("CenterDocumentDock", centerDocDock.Id);
         Assert.False(centerDocDock.IsCollapsable);
@@ -711,7 +711,7 @@ public sealed partial class MainWindowViewModelTests
         Assert.Equal(expectedToolIds, tools.Select(t => t.Id).OrderBy(id => id));
         Assert.Equal(expectedDocIds, documents.Select(d => d.Id).OrderBy(id => id));
         Assert.Equal(8, tools.Count);
-        Assert.Equal(5, documents.Count);
+        Assert.Equal(6, documents.Count);
         IDocumentDock migratedDocDock = Assert.Single(docDocks);
         Assert.Equal("CenterDocumentDock", migratedDocDock.Id);
         Assert.False(migratedDocDock.IsCollapsable);
@@ -1058,13 +1058,13 @@ public sealed partial class MainWindowViewModelTests
         factory.InitLayout(root);
         var original = Assert.IsAssignableFrom<IDocumentDock>(FindDockableById(root, "CenterDocumentDock"));
         string?[] ids = original.VisibleDockables!.Select(tab => tab.Id).ToArray();
-        Assert.Equal(new[] { "SurveyTableDoc", "LogChartDoc", "WitsmlProjectDoc", "EventLogDoc", "CurrentMeasurementsDoc" }, ids);
+        Assert.Equal(new[] { "SurveyTableDoc", "TrajectoryDoc", "LogChartDoc", "WitsmlProjectDoc", "EventLogDoc", "CurrentMeasurementsDoc" }, ids);
         factory.FloatAllDockables(original.VisibleDockables![0], null);
         var layout = factory.CaptureLayout(root);
         var floats = factory.CaptureFloatingWindows(root);
         Assert.NotNull(layout);
         var window = Assert.Single(floats!);
-        Assert.Equal(5, layout!.LastDockedAnchors!.Count);
+        Assert.Equal(6, layout!.LastDockedAnchors!.Count);
         Assert.All(layout.LastDockedAnchors.Values, slot => Assert.Equal(ids, slot.TabOrderIds));
 
         var reloaded = new ProvodkaDockFactory(vm);
@@ -1072,7 +1072,7 @@ public sealed partial class MainWindowViewModelTests
         Assert.NotNull(restoredRoot);
         reloaded.InitLayout(restoredRoot!);
         var floatLayout = Assert.Single(restoredRoot!.Windows!).Layout!;
-        foreach (int logicalIndex in new[] { 3, 1, 4, 0, 2 })
+        foreach (int logicalIndex in new[] { 3, 1, 5, 4, 0, 2 })
         {
             var floating = FindDockableById(floatLayout, ids[logicalIndex]!)!;
             Assert.True(reloaded.IsFloatingInWindow(floating));
@@ -2283,7 +2283,7 @@ public sealed partial class MainWindowViewModelTests
         }
         CollectPanels(root);
         Assert.Equal(8, allTools.Count);
-        Assert.Equal(5, allDocs.Count);
+        Assert.Equal(6, allDocs.Count);
         Assert.All(allTools, panel => Assert.False(panel.CanDockAsDocument));
         Assert.All(allDocs, doc => Assert.False(doc.CanPin));
 
@@ -2754,7 +2754,7 @@ public sealed partial class MainWindowViewModelTests
 
         Assert.False(docDock.IsCollapsable);
         Assert.False(docDock.CanCreateDocument);
-        Assert.Equal(5, docDock.VisibleDockables!.Count);
+        Assert.Equal(6, docDock.VisibleDockables!.Count);
 
         IDockable surveyDoc = docDock.VisibleDockables!.Single(d => d.Id == "SurveyTableDoc");
         IDockable logDoc = docDock.VisibleDockables!.Single(d => d.Id == "LogChartDoc");
@@ -2774,8 +2774,9 @@ public sealed partial class MainWindowViewModelTests
         Assert.True(root.BottomPinnedDockables is null || root.BottomPinnedDockables.Count == 0);
         Assert.Contains(surveyDoc, docDock.VisibleDockables!);
 
-        // 2. Closing ALL 5 documents keeps CenterDocumentDock intact (non-collapsable IDE skeleton)
+        // 2. Closing ALL 6 documents keeps CenterDocumentDock intact (non-collapsable IDE skeleton)
         Assert.True(factory.SetPanelOpen("SurveyTableDoc", false));
+        Assert.True(factory.SetPanelOpen("TrajectoryDoc", false));
         Assert.True(factory.SetPanelOpen("LogChartDoc", false));
         Assert.True(factory.SetPanelOpen("WitsmlProjectDoc", false));
         Assert.True(factory.SetPanelOpen("EventLogDoc", false));

@@ -58,6 +58,40 @@ public sealed class DspNativeAbiTests
         Assert.Equal(312, (int)Marshal.OffsetOf<DspFrameDataNative>(nameof(DspFrameDataNative.VectorCount)));
         Assert.Equal(316, (int)Marshal.OffsetOf<DspFrameDataNative>(nameof(DspFrameDataNative.Vectors5Bit)));
         Assert.Equal(444, (int)Marshal.OffsetOf<DspFrameDataNative>(nameof(DspFrameDataNative.Reliabilities)));
+
+        // Additive Azimuth Correction C ABI v1 layouts (AZIMUTH_CORRECTION_SPEC v1.1)
+        Assert.Equal(328, sizeof(DspAzimuthConfigNative));
+        Assert.Equal(120, sizeof(DspAzimuthObservationNative));
+        Assert.Equal(368, sizeof(DspAzimuthResultNative));
+        Assert.Equal(32, (int)Marshal.OffsetOf<DspAzimuthConfigNative>(nameof(DspAzimuthConfigNative.RefHopNt)));
+        Assert.Equal(112, (int)Marshal.OffsetOf<DspAzimuthConfigNative>(nameof(DspAzimuthConfigNative.SigmaHNt)));
+        Assert.Equal(240, (int)Marshal.OffsetOf<DspAzimuthConfigNative>(nameof(DspAzimuthConfigNative.NubtBranchResolveDeg)));
+        Assert.Equal(56, (int)Marshal.OffsetOf<DspAzimuthObservationNative>(nameof(DspAzimuthObservationNative.ZuDeg)));
+        Assert.Equal(112, (int)Marshal.OffsetOf<DspAzimuthObservationNative>(nameof(DspAzimuthObservationNative.TimestampUs)));
+        Assert.Equal(16, (int)Marshal.OffsetOf<DspAzimuthResultNative>(nameof(DspAzimuthResultNative.ReasonFlags)));
+        Assert.Equal(48, (int)Marshal.OffsetOf<DspAzimuthResultNative>(nameof(DspAzimuthResultNative.RawMagAzDeg)));
+        Assert.Equal(144, (int)Marshal.OffsetOf<DspAzimuthResultNative>(nameof(DspAzimuthResultNative.NubtQNt2)));
+        Assert.Equal(296, (int)Marshal.OffsetOf<DspAzimuthResultNative>(nameof(DspAzimuthResultNative.HasLastGood)));
+        Assert.Equal(360, (int)Marshal.OffsetOf<DspAzimuthResultNative>(nameof(DspAzimuthResultNative.PendingSwitchMethod)));
+
+        // Additive RM Context Decoding C ABI v1 layouts (RM_CONTEXT_DECODING_SPEC v0.1)
+        Assert.Equal(176, sizeof(DspRmContextConfigNative));
+        Assert.Equal(48, sizeof(DspRmCandidateNative));
+        Assert.Equal(248, sizeof(DspRmWordCandidatesNative));
+        Assert.Equal(1056, sizeof(DspRmContextObservationNative));
+        Assert.Equal(1216, sizeof(DspRmContextResultNative));
+        Assert.Equal(32, (int)Marshal.OffsetOf<DspRmContextConfigNative>(nameof(DspRmContextConfigNative.MinSignalB1)));
+        Assert.Equal(80, (int)Marshal.OffsetOf<DspRmContextConfigNative>(nameof(DspRmContextConfigNative.SigmaR)));
+        Assert.Equal(168, (int)Marshal.OffsetOf<DspRmContextConfigNative>(nameof(DspRmContextConfigNative.SigmaZGrowthDegPerMin)));
+        Assert.Equal(16, (int)Marshal.OffsetOf<DspRmCandidateNative>(nameof(DspRmCandidateNative.NominalCorr)));
+        Assert.Equal(24, (int)Marshal.OffsetOf<DspRmWordCandidatesNative>(nameof(DspRmWordCandidatesNative.Energy)));
+        Assert.Equal(56, (int)Marshal.OffsetOf<DspRmWordCandidatesNative>(nameof(DspRmWordCandidatesNative.Cand0)));
+        Assert.Equal(32, (int)Marshal.OffsetOf<DspRmContextObservationNative>(nameof(DspRmContextObservationNative.TimestampUs)));
+        Assert.Equal(64, (int)Marshal.OffsetOf<DspRmContextObservationNative>(nameof(DspRmContextObservationNative.Word0)));
+        Assert.Equal(32, (int)Marshal.OffsetOf<DspRmContextResultNative>(nameof(DspRmContextResultNative.ReasonFlags)));
+        Assert.Equal(88, (int)Marshal.OffsetOf<DspRmContextResultNative>(nameof(DspRmContextResultNative.StdZuDeg)));
+        Assert.Equal(208, (int)Marshal.OffsetOf<DspRmContextResultNative>(nameof(DspRmContextResultNative.StdCodes)));
+        Assert.Equal(224, (int)Marshal.OffsetOf<DspRmContextResultNative>(nameof(DspRmContextResultNative.Word0)));
     }
 
     [Fact]

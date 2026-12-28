@@ -45,6 +45,10 @@ public sealed class AppSettingsDto
     public int Ncod { get; set; } = 0;
     public bool FrameMaxSearch { get; set; }
     public int DcpThreshold { get; set; } = 55;
+    public int AzimuthMethodMode { get; set; } = 0;
+    public int BitForecastModelMode { get; set; } = 0;
+    public int RmContextMode { get; set; } = 0;
+    public bool FieldDiagnosticsEnabled { get; set; } = true;
     public bool CorrectorEnabled { get; set; } = true;
     public bool EnableStepTrack { get; set; } = true;
     public int RateModeIndex { get; set; } = 0;

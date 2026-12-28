@@ -26,6 +26,7 @@ public sealed class WitsmlProjectStore
 {
     public const string WellFileName = "well.xml";
     public const string WellboreFileName = "wellbore.xml";
+    public const string PlannedTrajectoryFileName = "plan_trajectory.csv";
     public const string SummaryTrajectoryFileName = "trajectory_survey.xml";
     public const string SummaryDepthLogFileName = "log_summary_depth.xml";
     public const string OutboxFileName = "outbox.json";
@@ -163,7 +164,44 @@ public sealed class WitsmlProjectStore
             : new();
 
         workspace.Outbox = LoadOutbox(rootDirectory, wb.UidWellbore);
+        workspace.PlannedTrajectory = LoadPlannedTrajectory(rootDirectory, wb);
         return workspace;
+    }
+
+    public List<PlannedTrajectoryPoint> LoadPlannedTrajectory(string rootDirectory, WellborePassport wb)
+    {
+        string planPath = Path.Combine(rootDirectory, PlannedTrajectoryFileName);
+        if (!File.Exists(planPath))
+            return [];
+        try
+        {
+            string text = File.ReadAllText(planPath);
+            return PlannedTrajectoryParser.Parse(text, wb.RefAzOpDeg, wb.ToTieIn()).ToList();
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public void SavePlannedTrajectory(WellProjectWorkspace workspace, IReadOnlyList<PlannedTrajectoryPoint> points)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        ArgumentNullException.ThrowIfNull(points);
+        workspace.PlannedTrajectory = points.ToList();
+        string planPath = Path.Combine(workspace.RootDirectory, PlannedTrajectoryFileName);
+        string tmpPath = planPath + ".tmp";
+        File.WriteAllText(tmpPath, PlannedTrajectoryParser.SerializeCsv(points), new System.Text.UTF8Encoding(false));
+        File.Move(tmpPath, planPath, overwrite: true);
+    }
+
+    public void ClearPlannedTrajectory(WellProjectWorkspace workspace)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        workspace.PlannedTrajectory.Clear();
+        string planPath = Path.Combine(workspace.RootDirectory, PlannedTrajectoryFileName);
+        if (File.Exists(planPath))
+            File.Delete(planPath);
     }
 
     public RunWorkspace CreateNextRun(WellProjectWorkspace workspace, BhaRunPassport? template = null)
@@ -195,7 +233,9 @@ public sealed class WitsmlProjectStore
             StartMdM = template is not null ? Math.Max(0.0, template.StartMdM) : defaultStartMd,
             EndMdM = template is not null ? Math.Max(Math.Max(0.0, template.StartMdM), template.EndMdM) : defaultStartMd,
             StartTimeUtc = template is not null && template.StartTimeUtc != default ? template.StartTimeUtc : DateTimeOffset.UtcNow,
-            Offsets = template?.Offsets.Clone() ?? prevRun?.BhaRun.Offsets.Clone() ?? new SensorOffsets()
+            Offsets = template?.Offsets.Clone() ?? prevRun?.BhaRun.Offsets.Clone() ?? new SensorOffsets(),
+            DlsWarnDegPer30m = template is not null ? template.DlsWarnDegPer30m : (prevRun?.BhaRun.DlsWarnDegPer30m ?? 2.0),
+            DlsCriticalDegPer30m = template is not null ? template.DlsCriticalDegPer30m : (prevRun?.BhaRun.DlsCriticalDegPer30m ?? 3.5)
         };
 
         string runDir = Path.Combine(workspace.RootDirectory, FormatRunFolderName(nextNum));

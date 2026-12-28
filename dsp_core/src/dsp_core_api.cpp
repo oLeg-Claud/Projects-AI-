@@ -5,6 +5,8 @@
 #include "pc_frontend_filter.hpp"
 #include "correlator.hpp"
 #include "frame_decoder.hpp"
+#include "azimuth_corrector.hpp"
+#include "rm_context_decoder.hpp"
 #include "sp_accumulator.hpp"
 
 #include <algorithm>
@@ -13,6 +15,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <deque>
 #include <optional>
@@ -64,6 +67,26 @@ struct DspEngine {
     dsp::SoftCorrelator       correlator;
     dsp::FrameDecoder         decoder;
     dsp::SpAccumulator        sp_accum;
+    dsp::AzimuthCorrector     azimuth_corrector;
+    DspAzimuthConfig          azimuth_cfg{};
+    DspAzimuthResult          last_azimuth_result{};
+    bool                      custom_azimuth_cfg_set{false};
+    bool                      frame_had_discontinuity{false};
+    double                    current_md_m{std::numeric_limits<double>::quiet_NaN()};
+    int64_t                   current_time_us{0};
+
+    /* Context-aware RM(1,4) MONITOR analyzer (strictly isolated from standard path, §6) */
+    dsp::RmContextDecoder     rm_context_decoder;
+    DspRmContextConfig        rm_context_cfg{};
+    DspRmContextObservation   rm_cur_obs{};
+    DspRmContextResult        last_rm_context_result{};
+    bool                      has_rm_context_result{false};
+    std::deque<DspRmContextResult> rm_context_queue;
+    static constexpr size_t   kRmContextQueueMax = 64;
+    bool                      rm_md_valid{false};
+    double                    rm_md_m{std::numeric_limits<double>::quiet_NaN()};
+    int64_t                   rm_time_us{0};
+
     bool    custom_fir_loaded{false};
     bool    mcu_lpf_active{true};
     bool    mcu_hpf_active{true};
@@ -308,6 +331,23 @@ struct DspEngine {
         }
     }
 
+    void sync_default_azimuth_cfg_locked() {
+        if (custom_azimuth_cfg_set) return;
+        dsp::azimuth_config_default(&azimuth_cfg);
+        azimuth_cfg.ref_hop_nt            = cfg.ref_hop_nt;
+        azimuth_cfg.ref_dip_deg           = cfg.ref_dip_deg;
+        azimuth_cfg.ref_dec_deg           = cfg.ref_dec_deg;
+        azimuth_cfg.min_rel_pct           = cfg.dcp_threshold;
+        azimuth_cfg.well_params_confirmed = 0; /* Defaults are never confirmed wellbore params (§1) */
+        azimuth_cfg.method_mode           = (cfg.use_nubt != 0) ? DSP_AZ_MODE_MANUAL_NUBT : DSP_AZ_MODE_AUTO;
+        if (std::isfinite(cfg.ref_az_op_deg)) {
+            azimuth_cfg.operator_ref_valid  = 1;
+            azimuth_cfg.operator_ref_frame  = DSP_AZ_FRAME_MAGNETIC;
+            azimuth_cfg.operator_ref_az_deg = cfg.ref_az_op_deg;
+        }
+        azimuth_corrector.configure(azimuth_cfg);
+    }
+
     void sync_pc_filter_locked() {
         bool want_lpf = false;
         bool want_hpf = false;
@@ -380,6 +420,8 @@ struct DspEngine {
         spans.clear();
         frame_grid = {};
         reset_pair_search();
+        rm_context_decoder.on_discontinuity();
+        std::memset(&rm_cur_obs, 0, sizeof(rm_cur_obs));
         last_sync_abs_pos      = -1;
         trace_input.clear(); locked_profile.clear(); trace_base = 0; pending_peak = -1;
         pending_peak_cos       = 1.0;
@@ -589,6 +631,8 @@ struct DspEngine {
                             resampler.step_h(),
                             resampler.last_drift_id()
                         );
+                        frame_had_discontinuity = false;
+                        std::memset(&rm_cur_obs, 0, sizeof(rm_cur_obs));
 
                         const size_t vec0_start = static_cast<size_t>(best_idx + DSP_SYNC_SAMPLES);
                         if (vec0_start > static_cast<size_t>(ig)) {
@@ -743,6 +787,8 @@ struct DspEngine {
                         resampler.step_h(),
                         resampler.last_drift_id()
                     );
+                    frame_had_discontinuity = false;
+                    std::memset(&rm_cur_obs, 0, sizeof(rm_cur_obs));
 
                     /* Position right after Sync Preamble, leaving `ig` guard samples before nominal vector 0 */
                     const size_t vec0_start = static_cast<size_t>(sync_res.peak_index + DSP_SYNC_SAMPLES);
@@ -793,6 +839,25 @@ struct DspEngine {
                         const double lat_ms = std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - t0
                         ).count();
+
+                        /* Branch off exact RM candidate collection in MONITOR mode without
+                         * touching vres, bad_codes, sdvig, or FrameDecoder (§2, §3.2). */
+                        if (rm_context_cfg.mode != DSP_RM_CTX_MODE_OFF) {
+                            const int32_t rm_slot = dsp::RmContextDecoder::word_slot_index(cfg.format_id, logical_kod);
+                            if (rm_slot >= 0 && rm_slot < DSP_RM_CTX_ZU_WORDS) {
+                                correlator.collect_vector_candidates_iq(
+                                    virtual_buf.data() + win_start,
+                                    eff_ig,
+                                    frame_phase_cos,
+                                    frame_phase_sin,
+                                    logical_kod,
+                                    rm_context_cfg.top_k,
+                                    vres.code_5bit,
+                                    vres.peak_corr,
+                                    rm_cur_obs.words[rm_slot]
+                                );
+                            }
+                        }
 
                         /* Accumulate per-frame RM(1,4) code quality (best vs 2nd-best separation)
                          * to verify the active SP hypothesis against sidelobes / wrong phase. */
@@ -884,6 +949,39 @@ struct DspEngine {
 
                 if (phys_vec_cursor >= total_phys_vecs) {
                     decoder.finish_frame();
+                    {
+                        DspAzimuthObservation az_obs{};
+                        const int64_t ts_us = (current_time_us > 0)
+                            ? current_time_us
+                            : std::chrono::duration_cast<std::chrono::microseconds>(
+                                  std::chrono::system_clock::now().time_since_epoch()
+                              ).count();
+                        decoder.build_azimuth_observation(az_obs, frame_had_discontinuity, current_md_m, ts_us);
+                        azimuth_corrector.process(az_obs, last_azimuth_result);
+                        decoder.apply_azimuth_result(last_azimuth_result);
+
+                        if (rm_context_cfg.mode != DSP_RM_CTX_MODE_OFF) {
+                            rm_cur_obs.frame_number      = frame_number;
+                            rm_cur_obs.format_id         = cfg.format_id;
+                            rm_cur_obs.segment_id        = static_cast<int32_t>(segment & 0x7FFFFFFFLL);
+                            rm_cur_obs.is_static_mode    = decoder.current_frame().is_static_mode;
+                            rm_cur_obs.sync_corr_pct     = decoder.current_frame().sync_corr_pct;
+                            rm_cur_obs.had_discontinuity = frame_had_discontinuity ? 1 : 0;
+                            rm_cur_obs.md_valid          = (rm_md_valid && std::isfinite(rm_md_m)) ? 1 : 0;
+                            rm_cur_obs.measured_depth_m  = rm_cur_obs.md_valid ? rm_md_m : std::numeric_limits<double>::quiet_NaN();
+                            rm_cur_obs.timestamp_us      = (rm_time_us > 0) ? rm_time_us : ts_us;
+                            rm_cur_obs.has_override_pred = 0;
+
+                            DspRmContextResult rm_res{};
+                            rm_context_decoder.process(rm_cur_obs, rm_res);
+                            last_rm_context_result = rm_res;
+                            has_rm_context_result  = true;
+                            if (rm_context_queue.size() >= kRmContextQueueMax) {
+                                rm_context_queue.pop_front();
+                            }
+                            rm_context_queue.push_back(rm_res);
+                        }
+                    }
                     frame_grid.frame_number = frame_number;
                     frame_grid.sync_pct = decoder.current_frame().sync_corr_pct;
                     frame_grid.drift = decoder.current_frame().last_pik_drift;
@@ -1269,6 +1367,10 @@ DSPCORE_API DspEngine* DSPCORE_CALL dsp_create(const DspConfig* cfg, const DspCa
     eng->cfg.gain_index = std::clamp(eng->cfg.gain_index, 0, 5);
     eng->cached_uso_info.active_sample_rate_hz = eng->cfg.sample_rate_hz;
     eng->cached_uso_info.active_gain_index = eng->cfg.gain_index;
+    eng->sync_default_azimuth_cfg_locked();
+    eng->last_azimuth_result = eng->azimuth_corrector.last_result();
+    dsp::rm_context_config_default(&eng->rm_context_cfg);
+    eng->rm_context_decoder.configure(eng->rm_context_cfg);
 
     if (callbacks) {
         eng->callbacks = *callbacks;
@@ -1325,7 +1427,13 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_configure(DspEngine* engine, const DspConfi
     engine->cfg.gain_index = target_hw_gain;
     engine->cfg.sample_rate_hz = preserved_fs;
     engine->decoder.configure(engine->cfg);
+    engine->sync_default_azimuth_cfg_locked();
     if (!is_live_serial) engine->cached_uso_info.active_gain_index = target_hw_gain;
+
+    if (hw_gain_changed) {
+        engine->azimuth_corrector.on_pga_change();
+        engine->frame_had_discontinuity = true;
+    }
 
     if (need_reset) {
         ++engine->config_generation;
@@ -1579,6 +1687,8 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_start(DspEngine* engine) {
                     const int32_t rc = src_type == DSP_SRC_LEGACY_SERIAL
                         ? src_ptr->reconfigure(reconfig_cfg) : src_ptr->set_gain(gain_val);
                     std::lock_guard<std::mutex> lock(engine->mutex);
+                    engine->azimuth_corrector.on_pga_change();
+                    engine->frame_had_discontinuity = true;
                     engine->rebuild_pipeline_locked();
                     // Conservative post-restart guard; read/discard rather than pausing transport.
                     if (rc != DSP_OK) { engine->running.store(false); continue; }
@@ -1992,6 +2102,238 @@ DSPCORE_API int32_t DSPCORE_CALL dsp_reset_sp_history(DspEngine* engine) {
     engine->next_vec_pos    = 0;
     engine->pending_peak    = -1;
     engine->locked_profile.clear();
+    return DSP_OK;
+}
+
+/* ============================================================================
+ * Magnetic Azimuth Correction & Reliability C ABI v1 (AZIMUTH_CORRECTION_SPEC)
+ * ============================================================================ */
+static_assert(sizeof(DspAzimuthConfig) == 328, "DspAzimuthConfig ABI layout mismatch");
+static_assert(sizeof(DspAzimuthObservation) == 120, "DspAzimuthObservation ABI layout mismatch");
+static_assert(sizeof(DspAzimuthResult) == 368, "DspAzimuthResult ABI layout mismatch");
+
+struct DspAzimuthEvaluator {
+    dsp::AzimuthCorrector impl;
+};
+
+DSPCORE_API void DSPCORE_CALL dsp_azimuth_config_default_v1(DspAzimuthConfig* cfg) {
+    dsp::azimuth_config_default(cfg);
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_set_azimuth_config_v1(DspEngine* engine, const DspAzimuthConfig* cfg) {
+    if (!engine || !cfg) return DSP_ERR_INVALID_ARG;
+    if (cfg->struct_version != 0u && cfg->struct_version != DSP_AZIMUTH_ABI_VERSION) {
+        return DSP_ERR_INVALID_ARG;
+    }
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    engine->azimuth_cfg            = *cfg;
+    engine->custom_azimuth_cfg_set = true;
+    engine->azimuth_corrector.configure(engine->azimuth_cfg);
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_set_azimuth_context_v1(
+    DspEngine* engine,
+    double measured_depth_m,
+    int64_t timestamp_us
+) {
+    if (!engine) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    engine->current_md_m    = measured_depth_m;
+    engine->current_time_us = timestamp_us;
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_get_azimuth_result_v1(
+    const DspEngine* engine,
+    DspAzimuthResult* out_result
+) {
+    if (!engine || !out_result) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    *out_result = engine->last_azimuth_result;
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_reset_azimuth_state_v1(DspEngine* engine, int32_t clear_last_good) {
+    if (!engine) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    engine->azimuth_corrector.reset(clear_last_good != 0);
+    engine->last_azimuth_result = engine->azimuth_corrector.last_result();
+    return DSP_OK;
+}
+
+DSPCORE_API DspAzimuthEvaluator* DSPCORE_CALL dsp_azimuth_eval_create_v1(const DspAzimuthConfig* cfg) {
+    if (cfg && cfg->struct_version != 0u && cfg->struct_version != DSP_AZIMUTH_ABI_VERSION) {
+        return nullptr;
+    }
+    auto* eval = new (std::nothrow) DspAzimuthEvaluator();
+    if (!eval) return nullptr;
+    if (cfg) {
+        eval->impl.configure(*cfg);
+    }
+    return eval;
+}
+
+DSPCORE_API void DSPCORE_CALL dsp_azimuth_eval_destroy_v1(DspAzimuthEvaluator* eval) {
+    delete eval;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_azimuth_eval_configure_v1(
+    DspAzimuthEvaluator* eval,
+    const DspAzimuthConfig* cfg
+) {
+    if (!eval || !cfg) return DSP_ERR_INVALID_ARG;
+    if (cfg->struct_version != 0u && cfg->struct_version != DSP_AZIMUTH_ABI_VERSION) {
+        return DSP_ERR_INVALID_ARG;
+    }
+    eval->impl.configure(*cfg);
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_azimuth_eval_process_v1(
+    DspAzimuthEvaluator* eval,
+    const DspAzimuthObservation* obs,
+    DspAzimuthResult* out_result
+) {
+    if (!eval || !obs || !out_result) return DSP_ERR_INVALID_ARG;
+    eval->impl.process(*obs, *out_result);
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_azimuth_eval_reset_v1(
+    DspAzimuthEvaluator* eval,
+    int32_t clear_last_good
+) {
+    if (!eval) return DSP_ERR_INVALID_ARG;
+    eval->impl.reset(clear_last_good != 0);
+    return DSP_OK;
+}
+
+/* ============================================================================
+ * Context-Aware RM(1,4) Decoding C ABI v1 (RM_CONTEXT_DECODING_SPEC v0.1)
+ * ============================================================================ */
+static_assert(sizeof(DspRmContextConfig) == 176, "DspRmContextConfig ABI layout mismatch");
+static_assert(sizeof(DspRmCandidate) == 48, "DspRmCandidate ABI layout mismatch");
+static_assert(sizeof(DspRmWordCandidates) == 248, "DspRmWordCandidates ABI layout mismatch");
+static_assert(sizeof(DspRmContextObservation) == 1056, "DspRmContextObservation ABI layout mismatch");
+static_assert(sizeof(DspRmContextResult) == 1216, "DspRmContextResult ABI layout mismatch");
+
+struct DspRmContextEvaluator {
+    dsp::RmContextDecoder impl;
+};
+
+DSPCORE_API void DSPCORE_CALL dsp_rm_context_config_default_v1(DspRmContextConfig* cfg) {
+    dsp::rm_context_config_default(cfg);
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_set_rm_context_config_v1(DspEngine* engine, const DspRmContextConfig* cfg) {
+    if (!engine || !cfg) return DSP_ERR_INVALID_ARG;
+    if (cfg->struct_version != 0u && cfg->struct_version != DSP_RM_CONTEXT_ABI_VERSION) {
+        return DSP_ERR_INVALID_ARG;
+    }
+    if (cfg->mode != DSP_RM_CTX_MODE_OFF && cfg->mode != DSP_RM_CTX_MODE_MONITOR) {
+        return DSP_ERR_INVALID_ARG;
+    }
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    engine->rm_context_cfg = *cfg;
+    engine->rm_context_decoder.configure(engine->rm_context_cfg);
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_set_rm_context_frame_context_v1(
+    DspEngine* engine,
+    double measured_depth_m,
+    int32_t md_valid,
+    int64_t timestamp_us
+) {
+    if (!engine) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    engine->rm_md_m     = measured_depth_m;
+    engine->rm_md_valid = (md_valid != 0 && std::isfinite(measured_depth_m));
+    engine->rm_time_us  = timestamp_us;
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_rm_context_take_result_v1(
+    DspEngine* engine,
+    DspRmContextResult* out_result
+) {
+    if (!engine || !out_result) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    if (engine->rm_context_queue.empty()) return DSP_ERR_NOT_FOUND;
+    *out_result = engine->rm_context_queue.front();
+    engine->rm_context_queue.pop_front();
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_rm_context_get_last_result_v1(
+    const DspEngine* engine,
+    DspRmContextResult* out_result
+) {
+    if (!engine || !out_result) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    if (!engine->has_rm_context_result) return DSP_ERR_NOT_FOUND;
+    *out_result = engine->last_rm_context_result;
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_rm_context_reset_v1(DspEngine* engine) {
+    if (!engine) return DSP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(engine->mutex);
+    engine->rm_context_decoder.reset();
+    engine->rm_context_queue.clear();
+    engine->has_rm_context_result = false;
+    std::memset(&engine->last_rm_context_result, 0, sizeof(engine->last_rm_context_result));
+    return DSP_OK;
+}
+
+DSPCORE_API DspRmContextEvaluator* DSPCORE_CALL dsp_rm_context_eval_create_v1(const DspRmContextConfig* cfg) {
+    if (cfg && cfg->struct_version != 0u && cfg->struct_version != DSP_RM_CONTEXT_ABI_VERSION) {
+        return nullptr;
+    }
+    if (cfg && cfg->mode != DSP_RM_CTX_MODE_OFF && cfg->mode != DSP_RM_CTX_MODE_MONITOR) {
+        return nullptr;
+    }
+    auto* eval = new (std::nothrow) DspRmContextEvaluator();
+    if (!eval) return nullptr;
+    if (cfg) {
+        eval->impl.configure(*cfg);
+    }
+    return eval;
+}
+
+DSPCORE_API void DSPCORE_CALL dsp_rm_context_eval_destroy_v1(DspRmContextEvaluator* eval) {
+    delete eval;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_rm_context_eval_configure_v1(
+    DspRmContextEvaluator* eval,
+    const DspRmContextConfig* cfg
+) {
+    if (!eval || !cfg) return DSP_ERR_INVALID_ARG;
+    if (cfg->struct_version != 0u && cfg->struct_version != DSP_RM_CONTEXT_ABI_VERSION) {
+        return DSP_ERR_INVALID_ARG;
+    }
+    if (cfg->mode != DSP_RM_CTX_MODE_OFF && cfg->mode != DSP_RM_CTX_MODE_MONITOR) {
+        return DSP_ERR_INVALID_ARG;
+    }
+    eval->impl.configure(*cfg);
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_rm_context_eval_process_v1(
+    DspRmContextEvaluator* eval,
+    const DspRmContextObservation* obs,
+    DspRmContextResult* out_result
+) {
+    if (!eval || !obs || !out_result) return DSP_ERR_INVALID_ARG;
+    eval->impl.process(*obs, *out_result);
+    return DSP_OK;
+}
+
+DSPCORE_API int32_t DSPCORE_CALL dsp_rm_context_eval_reset_v1(DspRmContextEvaluator* eval) {
+    if (!eval) return DSP_ERR_INVALID_ARG;
+    eval->impl.reset();
     return DSP_OK;
 }
 

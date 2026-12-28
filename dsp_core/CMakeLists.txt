@@ -21,6 +21,9 @@ set(DSPCORE_SOURCES
     src/fir_resampler.cpp
     src/correlator.cpp
     src/frame_decoder.cpp
+    src/azimuth_corrector.cpp
+    src/measurement_history.cpp
+    src/rm_context_decoder.cpp
     src/sp_accumulator.cpp
     src/dsp_core_api.cpp
 )
@@ -131,6 +134,7 @@ function(dspcore_add_unit_test target_name lib_name enable_avx2)
         src/fir_resampler.cpp
         src/correlator.cpp
         src/frame_decoder.cpp
+        src/azimuth_corrector.cpp
         src/sp_accumulator.cpp
     )
     dspcore_apply_common_flags(${target_name} ${enable_avx2})
@@ -178,6 +182,41 @@ if(DSPCORE_BUILD_TESTS)
         target_link_libraries(test_dsp_lifecycle PRIVATE Threads::Threads)
     endif()
     add_test(NAME DspCoreLifecycleTests COMMAND test_dsp_lifecycle)
+
+    add_executable(test_azimuth_correction
+        tests/test_azimuth_correction.cpp
+        src/fir_resampler.cpp
+        src/correlator.cpp
+        src/frame_decoder.cpp
+        src/azimuth_corrector.cpp
+        src/sp_accumulator.cpp
+    )
+    dspcore_apply_common_flags(test_azimuth_correction ${DSPCORE_PRIMARY_AVX2})
+    target_link_libraries(test_azimuth_correction PRIVATE DspCore)
+    target_include_directories(test_azimuth_correction PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME AzimuthCorrectionTests COMMAND test_azimuth_correction)
+
+    add_executable(test_rm_context_decoding
+        tests/test_rm_context_decoding.cpp
+        src/fir_resampler.cpp
+        src/correlator.cpp
+        src/frame_decoder.cpp
+        src/azimuth_corrector.cpp
+        src/measurement_history.cpp
+        src/rm_context_decoder.cpp
+        src/sp_accumulator.cpp
+    )
+    dspcore_apply_common_flags(test_rm_context_decoding ${DSPCORE_PRIMARY_AVX2})
+    target_link_libraries(test_rm_context_decoding PRIVATE DspCore)
+    target_include_directories(test_rm_context_decoding PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME RmContextDecodingTests COMMAND test_rm_context_decoding)
+
     add_executable(sp_experiment_bench
         tests/sp_experiment_bench.cpp
         src/correlator.cpp

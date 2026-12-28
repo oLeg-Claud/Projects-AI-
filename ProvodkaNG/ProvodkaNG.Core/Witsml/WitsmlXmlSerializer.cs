@@ -107,7 +107,14 @@ public static class WitsmlXmlSerializer
                 ExtMeasure("refDecDeg", Fmt(wb.RefDecDeg, 3), "dega", "double"),
                 ExtMeasure("meridianConvergenceDeg", Fmt(wb.MeridianConvergenceDeg, 3), "dega", "double"),
                 ExtMeasure("refGravityG", Fmt(wb.RefGravityG, 4), "gn", "double"),
-                ExtMeasure("refAzOpDeg", Fmt(wb.RefAzOpDeg, 2), "dega", "double")));
+                ExtMeasure("refAzOpDeg", Fmt(wb.RefAzOpDeg, 2), "dega", "double"),
+                wb.HasTieIn ? ExtMeasure("hasTieIn", "1", "unitless", "double") : null,
+                wb.HasTieIn ? ExtMeasure("tieInMdM", Fmt(wb.TieInMdM, 2), "m", "double") : null,
+                wb.HasTieIn ? ExtMeasure("tieInIncDeg", Fmt(wb.TieInInclinationDeg, 3), "dega", "double") : null,
+                wb.HasTieIn ? ExtMeasure("tieInAzDeg", Fmt(wb.TieInAzimuthTrueDeg, 3), "dega", "double") : null,
+                wb.HasTieIn ? ExtMeasure("tieInTvdM", Fmt(wb.TieInTvdM, 2), "m", "double") : null,
+                wb.HasTieIn ? ExtMeasure("tieInNorthM", Fmt(wb.TieInNorthM, 2), "m", "double") : null,
+                wb.HasTieIn ? ExtMeasure("tieInEastM", Fmt(wb.TieInEastM, 2), "m", "double") : null));
 
         return Wrap("wellbores", el);
     }
@@ -131,6 +138,13 @@ public static class WitsmlXmlSerializer
             MeridianConvergenceDeg = ParseDbl(ReadExt(cd, "meridianConvergenceDeg", "0"), 0.0),
             RefGravityG = ParseDbl(ReadExt(cd, "refGravityG", "1"), 1.0),
             RefAzOpDeg = ParseDbl(ReadExt(cd, "refAzOpDeg", "0"), 0.0),
+            HasTieIn = ReadExt(cd, "hasTieIn", "0") is "1" or "true" or "True",
+            TieInMdM = ParseDbl(ReadExt(cd, "tieInMdM", "0"), 0.0),
+            TieInInclinationDeg = ParseDbl(ReadExt(cd, "tieInIncDeg", "0"), 0.0),
+            TieInAzimuthTrueDeg = ParseDbl(ReadExt(cd, "tieInAzDeg", "0"), 0.0),
+            TieInTvdM = ParseDbl(ReadExt(cd, "tieInTvdM", "0"), 0.0),
+            TieInNorthM = ParseDbl(ReadExt(cd, "tieInNorthM", "0"), 0.0),
+            TieInEastM = ParseDbl(ReadExt(cd, "tieInEastM", "0"), 0.0),
             LastModifiedUtc = ParseIso(cd?.Element(Ns + "dTimLastChange")?.Value) ?? DateTimeOffset.UtcNow
         };
     }
@@ -158,6 +172,12 @@ public static class WitsmlXmlSerializer
                 new XElement(RunExtensionNs + "toolfaceOffsetDeg",
                     new XAttribute(XNamespace.Xmlns + "png", RunExtensionNs.NamespaceName),
                     new XAttribute("uom", "dega"), bha.ToolfaceOffsetDeg.ToString("R", Inv)),
+                new XElement(RunExtensionNs + "dlsWarnDegPer30m",
+                    new XAttribute(XNamespace.Xmlns + "png", RunExtensionNs.NamespaceName),
+                    new XAttribute("uom", "dega/30m"), Fmt(bha.DlsWarnDegPer30m, 2)),
+                new XElement(RunExtensionNs + "dlsCriticalDegPer30m",
+                    new XAttribute(XNamespace.Xmlns + "png", RunExtensionNs.NamespaceName),
+                    new XAttribute("uom", "dega/30m"), Fmt(bha.DlsCriticalDegPer30m, 2)),
                 new XElement(Ns + "bitDiameterMm", Fmt(bha.BitDiameterMm, 2)),
                 new XElement(Ns + "startMdM", Fmt(bha.StartMdM, 2)),
                 new XElement(Ns + "endMdM", Fmt(bha.EndMdM, 2)),
@@ -227,7 +247,9 @@ public static class WitsmlXmlSerializer
             EndMdM = custom is not null ? Dbl(custom, "endMdM", 0.0) : 0.0,
             StartTimeUtc = ParseIso(el.Element(Ns + "dTimStart")?.Value) ?? DateTimeOffset.UtcNow,
             EndTimeUtc = ParseIso(el.Element(Ns + "dTimStop")?.Value),
-            Offsets = offsets
+            Offsets = offsets,
+            DlsWarnDegPer30m = ParseDbl(custom?.Element(RunExtensionNs + "dlsWarnDegPer30m")?.Value, 2.0),
+            DlsCriticalDegPer30m = ParseDbl(custom?.Element(RunExtensionNs + "dlsCriticalDegPer30m")?.Value, 3.5)
         };
     }
 
@@ -241,7 +263,7 @@ public static class WitsmlXmlSerializer
         string trajectoryName,
         IReadOnlyList<TrajectoryStationRecord> stations)
     {
-        var computed = TrajectoryCalculator.ComputeMinimumCurvature(stations, wellbore.RefAzOpDeg);
+        var computed = TrajectoryCalculator.ComputeMinimumCurvature(stations, wellbore.RefAzOpDeg, wellbore.ToTieIn());
         var computedByUid = computed.ToDictionary(c => c.Station.Uid, StringComparer.Ordinal);
 
         var ordered = stations.OrderBy(s => s.MdM).ThenBy(s => s.TimestampUtc).ToList();

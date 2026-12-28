@@ -774,6 +774,7 @@ public sealed class ProvodkaDockFactory : Factory
             ActiveDockable = activeDoc,
             VisibleDockables = CreateList<IDockable>(
                 pool["SurveyTableDoc"],
+                pool["TrajectoryDoc"],
                 pool["LogChartDoc"],
                 pool["WitsmlProjectDoc"],
                 pool["EventLogDoc"],
@@ -1481,11 +1482,11 @@ public sealed class ProvodkaDockFactory : Factory
                 if (usedIds.Contains(id))
                     continue;
 
-                // Introduce the new table into an older named plan without focusing it.
-                // An explicitly closed table in a newer session still stays closed.
-                bool newMeasurementsPanel = id == "CurrentMeasurementsDoc" &&
+                // Introduce newly added documents into older named plans without stealing focus.
+                // An explicitly closed document in a newer session still stays closed.
+                bool newBuiltInDocument = (id == "CurrentMeasurementsDoc" || id == "TrajectoryDoc") &&
                     (savedClosed is null || !savedClosed.Contains(id));
-                if ((!attachUnlistedPanels && !newMeasurementsPanel) || (savedClosed is not null && savedClosed.Contains(id)))
+                if ((!attachUnlistedPanels && !newBuiltInDocument) || (savedClosed is not null && savedClosed.Contains(id)))
                 {
                     _closedPanelIds.Add(id);
                     panel.Factory = this;
@@ -1597,6 +1598,7 @@ public sealed class ProvodkaDockFactory : Factory
         string[] preferredOrder =
         [
             "SurveyTableDoc",
+            "TrajectoryDoc",
             "LogChartDoc",
             "WitsmlProjectDoc",
             "EventLogDoc",
@@ -2029,7 +2031,7 @@ public sealed class ProvodkaDockFactory : Factory
 
     private static int ComputeCanonicalDocumentInsertIndex(IList<IDockable> existing, string? docId)
     {
-        string[] order = ["SurveyTableDoc", "LogChartDoc", "WitsmlProjectDoc", "EventLogDoc", "CurrentMeasurementsDoc"];
+        string[] order = ["SurveyTableDoc", "TrajectoryDoc", "LogChartDoc", "WitsmlProjectDoc", "EventLogDoc", "CurrentMeasurementsDoc"];
         int targetRank = Array.IndexOf(order, docId ?? string.Empty);
         if (targetRank < 0)
             return existing.Count;
@@ -4564,6 +4566,7 @@ public sealed class ProvodkaDockFactory : Factory
         IDockable[] all =
         [
             new SurveyTableDocument(_main),
+            new TrajectoryDocument(_main),
             new LogChartDocument(_main),
             new WitsmlProjectDocument(_main),
             new EventLogDocument(_main),

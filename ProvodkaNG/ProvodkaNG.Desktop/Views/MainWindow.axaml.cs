@@ -45,6 +45,7 @@ public partial class MainWindow : Window
             _attachedVm = vm;
             vm.FloatingWindowsPresentationRequested += OnFloatingWindowsPresentationRequested;
             vm.PickProjectFolderAsync = PickProjectFolderAsync;
+            vm.PickPlanFileAsync = PickPlanFileAsync;
             vm.ShowCreateVisitDialogAsync = ShowCreateVisitDialogAsync;
             vm.ShowCreateRunDialogAsync = ShowCreateRunDialogAsync;
             vm.SaveExportFileAsync = SaveExportFileAsync;
@@ -330,6 +331,22 @@ public partial class MainWindow : Window
         });
 
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+    }
+
+    private async Task<string?> PickPlanFileAsync(string title)
+    {
+        IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("План траектории (CSV / TXT)") { Patterns = ["*.csv", "*.txt", "*.dat", "*.tsv"] },
+                FilePickerFileTypes.All
+            ]
+        });
+
+        return files.Count > 0 ? files[0].TryGetLocalPath() : null;
     }
 
     private async Task<CreateVisitDialogResult?> ShowCreateVisitDialogAsync(CreateVisitDialogViewModel dialogVm)

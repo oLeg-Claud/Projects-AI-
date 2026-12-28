@@ -2,6 +2,7 @@
 #include "dsp_internal.hpp"
 
 #include <cmath>
+#include <cstring>
 #include <algorithm>
 
 #if defined(__AVX2__)
@@ -626,6 +627,164 @@ VectorDecodeResult SoftCorrelator::decode_vector_iq(
     res.peak_offset_ig  = best_pos - ig;
     res.peak_corr       = best_val;
     return res;
+}
+
+void SoftCorrelator::collect_vector_candidates_iq(
+    const double* window_ptr,
+    int32_t search_ig,
+    double phase_cos,
+    double phase_sin,
+    int32_t logical_kod,
+    int32_t top_k,
+    uint8_t std_code_5bit,
+    double std_peak_corr,
+    DspRmWordCandidates& out
+) const {
+    std::memset(&out, 0, sizeof(out));
+    out.logical_kod      = logical_kod;
+    out.std_code_5bit    = static_cast<int32_t>(std_code_5bit);
+    out.std_refined_corr = std::isfinite(std_peak_corr) ? std_peak_corr : 0.0;
+    out.eff_ig           = std::max<int32_t>(0, search_ig);
+    if (!window_ptr) return;
+
+    const int32_t ig = out.eff_ig;
+    const double pnorm = std::hypot(phase_cos, phase_sin);
+    double pc = 1.0;
+    double ps = 0.0;
+    if (pnorm > 1e-12) {
+        pc = phase_cos / pnorm;
+        ps = phase_sin / pnorm;
+    }
+    const bool use_q = (std::fabs(ps) > 1e-12);
+    constexpr double inv_vec_n = 1.0 / static_cast<double>(DSP_VEC_SAMPLES);
+
+    const double* nominal_seg = window_ptr + ig;
+    for (int i = 0; i < DSP_VEC_SAMPLES; ++i) {
+        if (!std::isfinite(nominal_seg[i])) return;
+    }
+    const double nominal_mean = simd_sum_double(nominal_seg, DSP_VEC_SAMPLES) * inv_vec_n;
+    const double nominal_xkv  = simd_centered_energy_double(nominal_seg, DSP_VEC_SAMPLES, nominal_mean);
+    if (!std::isfinite(nominal_xkv) || nominal_xkv <= 1e-18) return;
+
+    out.energy  = nominal_xkv;
+    out.present = 1;
+
+    struct NomEntry {
+        int32_t tpl_id;
+        double  nom_corr;
+        double  abs_nom;
+    };
+    std::array<NomEntry, DSP_RM14_CODES> nom{};
+    for (int32_t c = 0; c < DSP_RM14_CODES; ++c) {
+        const size_t idx = static_cast<size_t>(c);
+        double dot = pc * simd_dot_double(nominal_seg, vec_tpls_[idx].data(), DSP_VEC_SAMPLES);
+        if (use_q) {
+            dot += ps * simd_dot_double(nominal_seg, vec_tpls_q_[idx].data(), DSP_VEC_SAMPLES);
+        }
+        const double corr = std::clamp(dot / std::sqrt(vec_energies_[idx] * nominal_xkv), -1.0, 1.0);
+        nom[idx] = { c, corr, std::fabs(corr) };
+    }
+
+    /* Deterministic sort by descending |nominal_corr|, tie-break by smaller template_id (§3.2.5) */
+    std::sort(nom.begin(), nom.end(), [](const NomEntry& a, const NomEntry& b) {
+        if (std::fabs(a.abs_nom - b.abs_nom) > 1e-12) return a.abs_nom > b.abs_nom;
+        return a.tpl_id < b.tpl_id;
+    });
+
+    const int32_t k_clamped = std::clamp<int32_t>(top_k, 1, DSP_RM_CTX_MAX_CANDIDATES);
+    std::array<DspRmCandidate, DSP_RM_CTX_MAX_CANDIDATES> refined{};
+    int32_t valid_count = 0;
+
+    /* Precompute valid energies across [0 .. 2*ig] once so all K templates share identical bounds */
+    const int32_t total_steps = 2 * ig + 1;
+    std::vector<double> step_xkv(static_cast<size_t>(total_steps), 0.0);
+    if (ig == 0) {
+        step_xkv[0] = nominal_xkv;
+    } else {
+        for (int32_t s = 0; s < total_steps; ++s) {
+            const double* seg = window_ptr + s;
+            bool all_fin = true;
+            for (int i = 0; i < DSP_VEC_SAMPLES; ++i) {
+                if (!std::isfinite(seg[i])) { all_fin = false; break; }
+            }
+            if (!all_fin) continue;
+            const double m = simd_sum_double(seg, DSP_VEC_SAMPLES) * inv_vec_n;
+            const double e = simd_centered_energy_double(seg, DSP_VEC_SAMPLES, m);
+            if (std::isfinite(e) && e > 1e-18) step_xkv[static_cast<size_t>(s)] = e;
+        }
+    }
+
+    for (int32_t i = 0; i < k_clamped; ++i) {
+        const int32_t tpl_id = nom[static_cast<size_t>(i)].tpl_id;
+        const size_t idx = static_cast<size_t>(tpl_id);
+        const auto& tpl_i = vec_tpls_[idx];
+        const auto& tpl_q = vec_tpls_q_[idx];
+        const double tpl_en = vec_energies_[idx];
+
+        /* Deterministic tie-break (§3.2.5): nominal (shift=0) first, then smaller |shift|, then earlier */
+        int32_t best_shift = 0;
+        double  best_val   = nom[static_cast<size_t>(i)].nom_corr;
+        double  best_abs   = std::fabs(best_val);
+
+        if (ig > 0) {
+            for (int32_t s = 0; s < total_steps; ++s) {
+                const double xkv = step_xkv[static_cast<size_t>(s)];
+                if (xkv <= 1e-18) continue;
+                const double* seg = window_ptr + s;
+                double dot = pc * simd_dot_double(seg, tpl_i.data(), DSP_VEC_SAMPLES);
+                if (use_q) {
+                    dot += ps * simd_dot_double(seg, tpl_q.data(), DSP_VEC_SAMPLES);
+                }
+                const double corr = std::clamp(dot / std::sqrt(tpl_en * xkv), -1.0, 1.0);
+                const double a = std::fabs(corr);
+                const int32_t sh = s - ig;
+                const bool strictly_better = (a > best_abs + 1e-12);
+                const bool tied_closer =
+                    (std::fabs(a - best_abs) <= 1e-12) &&
+                    ((sh == 0 && best_shift != 0) ||
+                     (std::abs(sh) < std::abs(best_shift)));
+                if (strictly_better || tied_closer) {
+                    best_abs   = a;
+                    best_val   = corr;
+                    best_shift = sh;
+                }
+            }
+        }
+
+        const int32_t code5 = tpl_id | ((best_val < 0.0) ? 16 : 0);
+        DspRmCandidate cand{};
+        cand.template_id      = tpl_id;
+        cand.code_5bit        = code5;
+        cand.shift_virt       = best_shift;
+        cand.nominal_corr     = nom[static_cast<size_t>(i)].nom_corr;
+        cand.refined_corr     = best_val;
+        cand.abs_refined_corr = best_abs;
+        refined[static_cast<size_t>(valid_count++)] = cand;
+    }
+
+    /* Sort uniformly refined candidates by descending |refined_corr|, tie-break nominal -> |shift| -> template_id */
+    std::sort(refined.begin(), refined.begin() + valid_count, [](const DspRmCandidate& a, const DspRmCandidate& b) {
+        if (std::fabs(a.abs_refined_corr - b.abs_refined_corr) > 1e-12)
+            return a.abs_refined_corr > b.abs_refined_corr;
+        if ((a.shift_virt == 0) != (b.shift_virt == 0))
+            return a.shift_virt == 0;
+        if (std::abs(a.shift_virt) != std::abs(b.shift_virt))
+            return std::abs(a.shift_virt) < std::abs(b.shift_virt);
+        return a.template_id < b.template_id;
+    });
+
+    const double b1 = (valid_count >= 1) ? refined[0].abs_refined_corr : 0.0;
+    const double b2 = (valid_count >= 2) ? refined[1].abs_refined_corr : 0.0;
+    out.b1                 = b1;
+    out.b2                 = b2;
+    out.candidate_count    = valid_count;
+    out.signal_leader_code = (valid_count >= 1) ? refined[0].code_5bit : out.std_code_5bit;
+
+    for (int32_t i = 0; i < valid_count; ++i) {
+        refined[static_cast<size_t>(i)].rank            = i;
+        refined[static_cast<size_t>(i)].gap_from_leader = std::max(0.0, b1 - refined[static_cast<size_t>(i)].abs_refined_corr);
+        out.candidates[i] = refined[static_cast<size_t>(i)];
+    }
 }
 
 } // namespace dsp

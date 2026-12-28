@@ -60,9 +60,32 @@ public:
     /** Finalize end-of-frame computations; no Geomash payload CRC is defined. */
     void finish_frame();
 
+    /** Build a complete per-frame observation for AzimuthCorrector (never leaks stale fields). */
+    void build_azimuth_observation(
+        DspAzimuthObservation& out,
+        bool had_discontinuity,
+        double measured_depth_m,
+        int64_t timestamp_us
+    ) const;
+
+    /** Apply authoritative AzimuthCorrector results onto DspFrameData without cross-substitution. */
+    void apply_azimuth_result(const DspAzimuthResult& res);
+
     const DspFrameData& current_frame() const { return frame_; }
 
 private:
+    enum DecodedFieldBit : uint32_t {
+        kFldZu      = 1u << 0,
+        kFldOtk     = 1u << 1,
+        kFldGmod    = 1u << 2,
+        kFldHx      = 1u << 3,
+        kFldHy      = 1u << 4,
+        kFldHz      = 1u << 5,
+        kFldQual    = 1u << 6,
+        kFldAllIncl = kFldZu | kFldOtk | kFldGmod | kFldHx | kFldHy | kFldHz | kFldQual
+    };
+
+    int32_t min_inclinometry_reliability_pct() const;
     void compute_surface_inclinometry(int32_t hx_raw, int32_t hy_raw, int32_t hz_raw);
     void apply_service_param();
     void emit_toolface(
@@ -81,12 +104,17 @@ private:
     std::array<uint8_t, DSP_MAX_VECTORS> rel_;
 
     /* Intermediate raw accumulators inside current frame */
-    int32_t hx_raw_;
-    int32_t hy_raw_;
-    int32_t hz_raw_;
-    int32_t servis_raw_;
-    int32_t pause_vecs_per_slot_;
-    int32_t base_vectors_;
+    int32_t  hx_raw_;
+    int32_t  hy_raw_;
+    int32_t  hz_raw_;
+    int32_t  servis_raw_;
+    int32_t  pause_vecs_per_slot_;
+    int32_t  base_vectors_;
+    uint32_t decoded_fields_mask_;
+    int32_t  hx_doubled_;
+    int32_t  hy_doubled_;
+    int32_t  hz_doubled_;
+    int32_t  h_saturated_;
 };
 
 } // namespace dsp

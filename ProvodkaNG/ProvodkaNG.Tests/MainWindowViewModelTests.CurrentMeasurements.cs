@@ -264,4 +264,105 @@ public sealed partial class MainWindowViewModelTests
         Assert.True(reload.DockFloatingDockable(newDoc));
         Assert.Contains(newDoc,center.VisibleDockables!);
     }
+
+    [Fact]
+    public async Task CurrentMeasurements_PersistsPerRun_RestoresOnRestartAndRunSwitch_AndClearPreservesArchive()
+    {
+        string dir = Directory.CreateTempSubdirectory("measurement-persist").FullName;
+        string statePath = Path.Combine(dir, "ui.json");
+        try
+        {
+            string run1Dir;
+            string run1CacheFile;
+            string run1BhaFile;
+
+            // Session 1: create project + run1 & run2, emit frames to each, verify isolation & run switching
+            {
+                var fake = new FakeDspEngine();
+                using var vm = new MainWindowViewModel(engineFactory: _ => fake, uiDispatcher: a => a(),
+                    usoScanner: () => new UsoProbeResult("mock", true, 206, DspStatusCode.Ok),
+                    stateFilePath: statePath, autoStart: true);
+                for (int i = 0; i < 100 && !vm.IsConnected; i++) await Task.Delay(20);
+                Assert.True(vm.IsConnected);
+                vm.SelectedFormat = vm.FormatOptions.Single(x => x.Format == DspFrameFormat.Std);
+                vm.DcpThreshold = 55;
+
+                vm.CreateProjectInDirectory(dir, timeZone: "+05:00", createNamedSubfolder: true);
+                RunWorkspace CreateRun(double shift)
+                {
+                    var dlg = vm.BuildCreateRunDialogViewModel();
+                    dlg.ToolfaceOffsetText = shift.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    dlg.ToolfaceOffsetConfirmed = true;
+                    Assert.True(dlg.TryBuildResult(out var result));
+                    return vm.CreateRunFromDialogResult(result!);
+                }
+
+                var run1 = CreateRun(20);
+                run1Dir = run1.RunDirectory;
+                run1CacheFile = CurrentMeasurementStore.GetRunFilePath(run1Dir, run1.BhaRun.RunNumber);
+                run1BhaFile = Path.Combine(run1Dir, "bharun.xml");
+                Assert.Empty(vm.CurrentMeasurementRows);
+
+                var f1 = MeasurementFrame(DspFrameFormat.Std, 0, 100, 2000, frameNo: 11) with { ZuDeg = 12.35 };
+                var f2 = MeasurementFrame(DspFrameFormat.Std, 0, 120, 2400, frameNo: 12) with { ZuDeg = 12.60 };
+                fake.EmitFrame(f1);
+                fake.EmitFrame(f2);
+                vm.AppendEventLog("БУРЕНИЕ", "Контрольное событие рейса 1");
+                Assert.Equal(2, vm.CurrentMeasurementRows.Count);
+                Assert.Equal("12", vm.CurrentMeasurementRows[0]["frame"]);
+                Assert.Equal("11", vm.CurrentMeasurementRows[1]["frame"]);
+                Assert.True(File.Exists(run1CacheFile));
+
+                // Append a torn line simulating abrupt power loss — loader must ignore it safely.
+                File.AppendAllText(run1CacheFile, "{\"HasRun\":true,\"Values\":{\"frame\":\"99\"" + Environment.NewLine);
+
+                var run2 = CreateRun(-15);
+                Assert.Empty(vm.CurrentMeasurementRows);
+                Assert.DoesNotContain(vm.EventLogEntries, e => e.Message == "Контрольное событие рейса 1");
+                fake.EmitFrame(MeasurementFrame(DspFrameFormat.Std, 0, 90, 1800, frameNo: 21));
+                vm.AppendEventLog("БУРЕНИЕ", "Контрольное событие рейса 2");
+                Assert.Single(vm.CurrentMeasurementRows);
+                Assert.Equal("21", vm.CurrentMeasurementRows[0]["frame"]);
+
+                // Switch back to run1: restores run1's 2 rows and run1's event log
+                vm.ProjectRunChips.Single(c => c.RunNumber == 1).SelectCommand.Execute(null);
+                Assert.Equal(2, vm.CurrentMeasurementRows.Count);
+                Assert.Equal("12", vm.CurrentMeasurementRows[0]["frame"]);
+                Assert.Equal("2400", vm.CurrentMeasurementRows[0]["rpmGen"]);
+                Assert.Equal("11", vm.CurrentMeasurementRows[1]["frame"]);
+                Assert.Equal("2000", vm.CurrentMeasurementRows[1]["rpmGen"]);
+                Assert.Contains(vm.EventLogEntries, e => e.Message == "Контрольное событие рейса 1");
+                Assert.DoesNotContain(vm.EventLogEntries, e => e.Message == "Контрольное событие рейса 2");
+
+                vm.SaveWorkspaceState();
+            }
+
+            // Session 2 (restart): automatically reopens project & run1 and restores "Текущие замеры" + "Журнал событий"
+            using (var reopened = new MainWindowViewModel(uiDispatcher: a => a(), autoStart: false, stateFilePath: statePath))
+            {
+                Assert.Equal(2, reopened.CurrentMeasurementRows.Count);
+                Assert.Equal("12", reopened.CurrentMeasurementRows[0]["frame"]);
+                Assert.Equal("12.60", reopened.CurrentMeasurementRows[0]["zu"]);
+                Assert.Equal("11", reopened.CurrentMeasurementRows[1]["frame"]);
+                Assert.Equal("12.35", reopened.CurrentMeasurementRows[1]["zu"]);
+                Assert.Contains(reopened.EventLogEntries, e => e.Category == "БУРЕНИЕ" && e.Message == "Контрольное событие рейса 1");
+                Assert.Equal(1, reopened.EventLogEntries.Count(e => e.Message == "Контрольное событие рейса 1"));
+
+                // Clearing the table clears ONLY the UI table cache, preserving bharun.xml and run directory
+                reopened.ClearCurrentMeasurementsCommand.Execute(null);
+                Assert.Empty(reopened.CurrentMeasurementRows);
+                Assert.False(File.Exists(run1CacheFile));
+                Assert.True(File.Exists(run1BhaFile));
+                reopened.SaveWorkspaceState();
+            }
+
+            // Session 3 (restart after clear): table stays cleared, while message_run01.xml still has no duplicates
+            using (var afterClear = new MainWindowViewModel(uiDispatcher: a => a(), autoStart: false, stateFilePath: statePath))
+            {
+                Assert.Empty(afterClear.CurrentMeasurementRows);
+                Assert.Equal(1, afterClear.EventLogEntries.Count(e => e.Message == "Контрольное событие рейса 1"));
+            }
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
 }

@@ -394,10 +394,65 @@
                 <TextBlock Text="{Binding Main.ZuDeg, StringFormat='{}{0:0.00}°'}" Classes="kpi-value accent-amber" Classes.low-rel="{Binding Main.IsZuLowRel}" />
               </StackPanel>
             </Border>
-            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180" IsVisible="{Binding !Main.IsGeomashTelemetry}">
-              <StackPanel>
-                <TextBlock Text="АЗИМУТ ИСТИННЫЙ" Classes="kpi-label" />
-                <TextBlock Text="{Binding Main.AzimuthDeg, StringFormat='{}{0:0.00}°'}" Classes="kpi-value accent-cyan" Classes.low-rel="{Binding Main.IsAzimuthLowRel}" />
+            <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="260" IsVisible="{Binding !Main.IsGeomashTelemetry}" ToolTip.Tip="{Binding Main.AzimuthStatusTooltip}">
+              <StackPanel Spacing="3">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <TextBlock Grid.Column="0" Text="АЗИМУТ ИСТИННЫЙ" Classes="kpi-label" VerticalAlignment="Center" />
+                  <ComboBox Grid.Column="1"
+                            ItemsSource="{Binding Main.AzimuthMethodModeOptions}"
+                            SelectedItem="{Binding Main.SelectedAzimuthMethodMode}"
+                            FontSize="10.5"
+                            Padding="6,1"
+                            MinHeight="22">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate x:DataType="vm:AzimuthMethodModeOption">
+                        <TextBlock Text="{Binding DisplayName}" FontSize="10.5" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <TextBlock Text="{Binding Main.AzimuthTrueDisplay}" Classes="kpi-value accent-cyan" Classes.low-rel="{Binding Main.IsAzimuthLowRel}" />
+                  <StackPanel VerticalAlignment="Center" Spacing="1">
+                    <TextBlock Text="{Binding Main.AzimuthStatusText}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentAmberBrush}" />
+                    <TextBlock FontSize="10" FontFamily="Consolas, monospace" Foreground="{DynamicResource TextSecondaryBrush}">
+                      <TextBlock.Text>
+                        <MultiBinding StringFormat="{}{0} · {1}">
+                          <Binding Path="Main.AzimuthMethodText" />
+                          <Binding Path="Main.AzimuthUncertaintyText" />
+                        </MultiBinding>
+                      </TextBlock.Text>
+                    </TextBlock>
+                  </StackPanel>
+                </StackPanel>
+                <TextBlock FontSize="10.5" FontFamily="Consolas, monospace" Foreground="{DynamicResource TextSecondaryBrush}">
+                  <TextBlock.Text>
+                    <MultiBinding StringFormat="Маг:{0} · Исх:{1} · Сет:{2}">
+                      <Binding Path="Main.AzimuthMagDisplay" />
+                      <Binding Path="Main.AzimuthRawDisplay" />
+                      <Binding Path="Main.AzimuthGridDisplay" />
+                    </MultiBinding>
+                  </TextBlock.Text>
+                </TextBlock>
+                <TextBlock Text="{Binding Main.AzimuthNubtBranchesText}"
+                           IsVisible="{Binding Main.HasAzimuthBranches}"
+                           FontSize="10.5"
+                           FontWeight="SemiBold"
+                           FontFamily="Consolas, monospace"
+                           Foreground="{DynamicResource AccentAmberBrush}"
+                           TextWrapping="Wrap" />
+                <TextBlock Text="{Binding Main.AzimuthLastGoodText}"
+                           IsVisible="{Binding Main.HasAzimuthLastGood}"
+                           FontSize="10"
+                           FontFamily="Consolas, monospace"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           TextWrapping="Wrap" />
+                <TextBlock Text="{Binding Main.AzimuthReasonSummary}"
+                           IsVisible="{Binding Main.HasAzimuthReasons}"
+                           FontSize="10"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           TextWrapping="Wrap"
+                           MaxWidth="320" />
               </StackPanel>
             </Border>
             <Border Classes="kpi-card" Margin="0,0,6,6" MinWidth="180" IsVisible="{Binding !Main.IsGeomashTelemetry}">
@@ -605,6 +660,175 @@
       <ctrl:CurrentMeasurementsControl Main="{Binding Main}" />
     </DataTemplate>
 
+    <DataTemplate x:DataType="dp:TrajectoryDocument">
+      <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8" Background="{DynamicResource BgPanelBrush}" Margin="10">
+        <!-- Toolbar: Plan, Forecast model, DLS thresholds, Diagnostics -->
+        <Border Grid.Row="0" Classes="kpi-card" Padding="8,6">
+          <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,12,4" VerticalAlignment="Center">
+              <TextBlock Text="ПРОГНОЗ:" Classes="kpi-label" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding Main.BitForecastModelOptions}"
+                        SelectedItem="{Binding Main.SelectedBitForecastModel}"
+                        FontSize="11.5"
+                        MinWidth="195">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:BitForecastModelOption">
+                    <TextBlock Text="{Binding DisplayName}" FontSize="11.5" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,12,4" VerticalAlignment="Center">
+              <Button Content="Загрузить план (CSV/TXT)"
+                      Command="{Binding Main.LoadPlannedTrajectoryCommand}"
+                      IsEnabled="{Binding Main.HasActiveProject}"
+                      Padding="8,4"
+                      FontSize="11.5" />
+              <Button Content="Очистить план"
+                      Command="{Binding Main.ClearPlannedTrajectoryCommand}"
+                      IsEnabled="{Binding Main.HasPlannedTrajectory}"
+                      Padding="8,4"
+                      FontSize="11.5" />
+              <TextBlock Text="{Binding Main.PlanStatusText}"
+                         FontSize="11"
+                         FontFamily="Consolas, monospace"
+                         Foreground="{DynamicResource TextSecondaryBrush}"
+                         VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,12,4" VerticalAlignment="Center">
+              <TextBlock Text="DLS жёлт./красн. (°/30м):" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+              <TextBox Text="{Binding Main.RunDlsWarnDegPer30m, Mode=TwoWay}" Width="48" FontFamily="Consolas, monospace" FontSize="11" Padding="4,2" />
+              <TextBox Text="{Binding Main.RunDlsCriticalDegPer30m, Mode=TwoWay}" Width="48" FontFamily="Consolas, monospace" FontSize="11" Padding="4,2" />
+              <TextBlock Text="{Binding Main.DlsAlarmSummaryText}"
+                         FontSize="11"
+                         FontWeight="SemiBold"
+                         FontFamily="Consolas, monospace"
+                         Foreground="{DynamicResource AccentAmberBrush}"
+                         VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,12,4" VerticalAlignment="Center">
+              <TextBlock Text="RM-анализ:" Classes="kpi-label" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding Main.RmContextModeOptions}"
+                        SelectedItem="{Binding Main.SelectedRmContextMode}"
+                        FontSize="11"
+                        MinWidth="148"
+                        ToolTip.Tip="{Binding Main.RmContextSummaryText}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:RmContextModeOption">
+                    <TextBlock Text="{Binding DisplayName}" FontSize="11" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,0,4" VerticalAlignment="Center">
+              <CheckBox Content="Диагностика RM+Аз (JSONL)"
+                        IsChecked="{Binding Main.FieldDiagnosticsEnabled, Mode=TwoWay}"
+                        FontSize="11"
+                        VerticalAlignment="Center"
+                        ToolTip.Tip="{Binding Main.FieldDiagnosticsStatusText}" />
+            </StackPanel>
+          </WrapPanel>
+        </Border>
+
+        <!-- Comparison strip: Sensor station vs Bit forecast (isolated from WITSML stations) -->
+        <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="8">
+          <Border Grid.Column="0" Classes="kpi-card" Padding="8,6">
+            <StackPanel Spacing="2">
+              <TextBlock Text="ПОСЛЕДНИЙ ПОДТВЕРЖДЁННЫЙ ЗАМЕР (ДАТЧИК)" Classes="kpi-label" Foreground="{DynamicResource AccentCyanBrush}" />
+              <TextBlock Text="{Binding Main.RefStationSummaryText}" FontSize="12" FontWeight="SemiBold" FontFamily="Consolas, monospace" TextWrapping="Wrap" />
+              <TextBlock FontSize="10.5" FontFamily="Consolas, monospace" Foreground="{DynamicResource TextSecondaryBrush}">
+                <TextBlock.Text>
+                  <MultiBinding StringFormat="Текущий азимут ({0}): Ист. {1} · Маг. {2} · {3}">
+                    <Binding Path="Main.AzimuthStatusText" />
+                    <Binding Path="Main.AzimuthTrueDisplay" />
+                    <Binding Path="Main.AzimuthMagDisplay" />
+                    <Binding Path="Main.AzimuthUncertaintyText" />
+                  </MultiBinding>
+                </TextBlock.Text>
+              </TextBlock>
+            </StackPanel>
+          </Border>
+
+          <Border Grid.Column="1" Classes="kpi-card" Padding="8,6">
+            <StackPanel Spacing="2">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <TextBlock Grid.Column="0" Text="ПРОГНОЗ НА ДОЛОТЕ (ВНЕ СТАНЦИЙ WITSML)" Classes="kpi-label" Foreground="{DynamicResource AccentAmberBrush}" />
+                <TextBlock Grid.Column="1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="{DynamicResource AccentCyanBrush}">
+                  <TextBlock.Text>
+                    <MultiBinding StringFormat="{}{0} · {1}">
+                      <Binding Path="Main.BitForecastStatusText" />
+                      <Binding Path="Main.BitForecastMethodText" />
+                    </MultiBinding>
+                  </TextBlock.Text>
+                </TextBlock>
+              </Grid>
+              <TextBlock FontSize="12" FontWeight="Bold" FontFamily="Consolas, monospace" TextWrapping="Wrap">
+                <TextBlock.Text>
+                  <MultiBinding StringFormat="{}{0} · ЗУ {1} · Аз {2} · TVD {3}">
+                    <Binding Path="Main.BitForecastLengthText" />
+                    <Binding Path="Main.BitForecastIncText" />
+                    <Binding Path="Main.BitForecastAzText" />
+                    <Binding Path="Main.BitForecastTvdText" />
+                  </MultiBinding>
+                </TextBlock.Text>
+              </TextBlock>
+              <TextBlock FontSize="10.5" FontFamily="Consolas, monospace" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap">
+                <TextBlock.Text>
+                  <MultiBinding StringFormat="{}{0} · {1}">
+                    <Binding Path="Main.BitForecastNorthEastText" />
+                    <Binding Path="Main.BitForecastUncertText" />
+                  </MultiBinding>
+                </TextBlock.Text>
+              </TextBlock>
+              <TextBlock Text="{Binding Main.BitForecastPlanDeviationText}"
+                         IsVisible="{Binding Main.HasBitForecastPlanDeviation}"
+                         FontSize="10.5"
+                         FontWeight="SemiBold"
+                         FontFamily="Consolas, monospace"
+                         Foreground="{DynamicResource AccentAmberBrush}"
+                         TextWrapping="Wrap" />
+              <TextBlock Text="{Binding Main.BitForecastReasonText}"
+                         FontSize="10"
+                         Foreground="{DynamicResource TextSecondaryBrush}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <!-- Dual 2D Charts: Vertical Section Profile (left) + Horizontal Plan (right) -->
+        <Grid Grid.Row="2" ColumnDefinitions="*,*" ColumnSpacing="8">
+          <Border Grid.Column="0" Classes="kpi-card" Padding="2">
+            <ctrl:TrajectoryPlotControl PlotMode="VerticalProfile"
+                                        Stations="{Binding Main.ComputedTrajectoryStations}"
+                                        PlannedPoints="{Binding Main.PlannedTrajectoryPoints}"
+                                        Forecast="{Binding Main.LatestBitForecast}"
+                                        TieIn="{Binding Main.ActiveTieIn}"
+                                        VerticalSectionAzimuthDeg="{Binding Main.WellboreRefAzOpDeg}"
+                                        DlsWarnDegPer30m="{Binding Main.RunDlsWarnDegPer30m}"
+                                        DlsCriticalDegPer30m="{Binding Main.RunDlsCriticalDegPer30m}"
+                                        SelectedStationUid="{Binding Main.SelectedTrajectoryStationUid, Mode=TwoWay}"
+                                        IsDarkTheme="{Binding Main.IsDarkTheme}" />
+          </Border>
+          <Border Grid.Column="1" Classes="kpi-card" Padding="2">
+            <ctrl:TrajectoryPlotControl PlotMode="HorizontalPlan"
+                                        Stations="{Binding Main.ComputedTrajectoryStations}"
+                                        PlannedPoints="{Binding Main.PlannedTrajectoryPoints}"
+                                        Forecast="{Binding Main.LatestBitForecast}"
+                                        TieIn="{Binding Main.ActiveTieIn}"
+                                        VerticalSectionAzimuthDeg="{Binding Main.WellboreRefAzOpDeg}"
+                                        DlsWarnDegPer30m="{Binding Main.RunDlsWarnDegPer30m}"
+                                        DlsCriticalDegPer30m="{Binding Main.RunDlsCriticalDegPer30m}"
+                                        SelectedStationUid="{Binding Main.SelectedTrajectoryStationUid, Mode=TwoWay}"
+                                        IsDarkTheme="{Binding Main.IsDarkTheme}" />
+          </Border>
+        </Grid>
+      </Grid>
+    </DataTemplate>
+
     <DataTemplate x:DataType="dp:SurveyTableDocument">
       <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8" Background="{DynamicResource BgPanelBrush}" Margin="12">
         <!-- Header & Actions -->
@@ -646,9 +870,9 @@
               <TextBlock Text="ЗУ, °" Classes="kpi-label" />
               <TextBlock Text="{Binding Main.ZuDeg, StringFormat='{}{0:0.00}'}" Classes.low-rel="{Binding Main.IsZuLowRel}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" />
             </StackPanel>
-            <StackPanel Grid.Column="2">
-              <TextBlock Text="АЗИМУТ, °" Classes="kpi-label" />
-              <TextBlock Text="{Binding Main.AzimuthDeg, StringFormat='{}{0:0.00}'}" Classes.low-rel="{Binding Main.IsAzimuthLowRel}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" />
+            <StackPanel Grid.Column="2" ToolTip.Tip="{Binding Main.AzimuthStatusTooltip}">
+              <TextBlock Text="АЗИМУТ ИСТ." Classes="kpi-label" />
+              <TextBlock Text="{Binding Main.AzimuthTrueDisplay}" Classes.low-rel="{Binding Main.IsAzimuthLowRel}" FontSize="13" FontWeight="Bold" FontFamily="Consolas, monospace" />
             </StackPanel>
             <StackPanel Grid.Column="3">
               <TextBlock Text="ОТКЛОНИТЕЛЬ" Classes="kpi-label" />
@@ -992,6 +1216,26 @@
                         <TextBox Grid.Column="0" Text="{Binding Main.WellboreRefAzOpDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
                         <TextBox Grid.Column="1" Text="{Binding Main.WellborePlannedMdM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
                       </Grid>
+
+                      <CheckBox Grid.Row="8" Grid.Column="0" Grid.ColumnSpan="2"
+                                Content="Точка привязки (Tie-in для бурения не с 0 м)"
+                                IsChecked="{Binding Main.WellboreHasTieIn, Mode=TwoWay}"
+                                FontSize="11.5"
+                                Margin="0,4,0,0" />
+                    </Grid>
+                    <Grid IsVisible="{Binding Main.WellboreHasTieIn}" ColumnDefinitions="*,*,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="3" ColumnSpacing="6">
+                      <TextBlock Grid.Row="0" Grid.Column="0" Text="Tie-in MD (м)" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                      <TextBlock Grid.Row="0" Grid.Column="1" Text="Tie-in ЗУ (°)" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                      <TextBlock Grid.Row="0" Grid.Column="2" Text="Tie-in Аз (°)" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                      <TextBox Grid.Row="1" Grid.Column="0" Text="{Binding Main.WellboreTieInMdM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11" />
+                      <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Main.WellboreTieInIncDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11" />
+                      <TextBox Grid.Row="1" Grid.Column="2" Text="{Binding Main.WellboreTieInAzDeg, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11" />
+                      <TextBlock Grid.Row="2" Grid.Column="0" Text="Tie-in TVD (м)" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                      <TextBlock Grid.Row="2" Grid.Column="1" Text="Tie-in N (м)" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                      <TextBlock Grid.Row="2" Grid.Column="2" Text="Tie-in E (м)" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                      <TextBox Grid.Row="3" Grid.Column="0" Text="{Binding Main.WellboreTieInTvdM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11" />
+                      <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding Main.WellboreTieInNorthM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11" />
+                      <TextBox Grid.Row="3" Grid.Column="2" Text="{Binding Main.WellboreTieInEastM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11" />
                     </Grid>
                   </StackPanel>
                 </Border>
@@ -1001,7 +1245,7 @@
                   <Border Classes="kpi-card" Padding="10">
                     <StackPanel Spacing="6">
                       <TextBlock Text="КНБК И «МЕРТВЫЕ КОНЦЫ» (bharun.xml)" Classes="kpi-label" Foreground="{DynamicResource AccentCyanBrush}" />
-                      <Grid ColumnDefinitions="155,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
+                      <Grid ColumnDefinitions="155,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="Компоновка КНБК" VerticalAlignment="Center" FontSize="11.5" />
                         <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding Main.BhaDescription, Mode=TwoWay}" FontSize="11.5" />
 
@@ -1016,8 +1260,15 @@
 
                         <TextBlock Grid.Row="4" Grid.Column="0" Text="mkonec_ndm (НДМ, м)" VerticalAlignment="Center" FontSize="11.5" />
                         <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding Main.OffsetMkonecNdmM, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
-                        <TextBlock Grid.Row="5" Grid.Column="0" Text="Сдвиг метки отклонителя" VerticalAlignment="Center" FontSize="11.5" />
-                        <TextBlock Grid.Row="5" Grid.Column="1" IsVisible="{Binding Main.HasActiveRun}" Text="{Binding Main.ToolfaceOffsetDeg, StringFormat='{}{0:G}°'}" FontSize="11.5" />
+
+                        <TextBlock Grid.Row="5" Grid.Column="0" Text="DLS жёлт./красн. (°/30м)" VerticalAlignment="Center" FontSize="11.5" />
+                        <Grid Grid.Row="5" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="6">
+                          <TextBox Grid.Column="0" Text="{Binding Main.RunDlsWarnDegPer30m, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                          <TextBox Grid.Column="1" Text="{Binding Main.RunDlsCriticalDegPer30m, Mode=TwoWay}" FontFamily="Consolas, monospace" FontSize="11.5" />
+                        </Grid>
+
+                        <TextBlock Grid.Row="6" Grid.Column="0" Text="Сдвиг метки отклонителя" VerticalAlignment="Center" FontSize="11.5" />
+                        <TextBlock Grid.Row="6" Grid.Column="1" IsVisible="{Binding Main.HasActiveRun}" Text="{Binding Main.ToolfaceOffsetDeg, StringFormat='{}{0:G}°'}" FontSize="11.5" />
                       </Grid>
                     </StackPanel>
                   </Border>
@@ -1302,7 +1553,7 @@
             <ItemsControl ItemsSource="{Binding Main.EventLogEntries}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:EventLogEntry">
-                  <Grid ColumnDefinitions="68,96,*" ColumnSpacing="8" Margin="4,2">
+                  <Grid ColumnDefinitions="104,96,*" ColumnSpacing="8" Margin="4,2">
                     <TextBlock Grid.Column="0"
                                Text="{Binding Timestamp}"
                                FontSize="11.5"

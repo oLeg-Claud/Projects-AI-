@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text;
+using System.Text.Json;
 using ProvodkaNG.Core.Depth;
 using ProvodkaNG.Core.Models;
 using ProvodkaNG.Core.Native;
@@ -14,10 +16,141 @@ public sealed class CurrentMeasurementRow
     private readonly Dictionary<string, string> _values;
     private readonly bool _hasRun;
     internal CurrentMeasurementRow(Dictionary<string, string> values, bool hasRun) { _values = values; _hasRun = hasRun; }
+    internal IReadOnlyDictionary<string, string> Values => _values;
+    internal bool HasRun => _hasRun;
     public string this[string id] => _values.GetValueOrDefault(id, "—");
     public string Tooltip(string id) => !_hasRun && id.StartsWith("otk", StringComparison.Ordinal)
         ? "Отклонитель не показан: нет активного рейса с подтверждённым сдвигом метки."
         : this[id];
+}
+
+/// <summary>
+/// Crash-safe JSONL cache for the "Текущие замеры" table (per run or standalone session).
+/// Strictly isolated from USO32 archives and WITSML XML files; never holds open file handles.
+/// </summary>
+internal static class CurrentMeasurementStore
+{
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private sealed record StoredRowDto(bool HasRun, Dictionary<string, string> Values);
+
+    public static string GetRunFilePath(string runDirectory, int runNumber) =>
+        Path.Combine(runDirectory, $"current_measurements_run{runNumber:D2}.jsonl");
+
+    public static string? GetSessionFilePath(string? workspaceStatePath)
+    {
+        if (string.IsNullOrWhiteSpace(workspaceStatePath)) return null;
+        string? dir = Path.GetDirectoryName(workspaceStatePath);
+        return string.IsNullOrWhiteSpace(dir) ? null : Path.Combine(dir, "current_measurements_session.jsonl");
+    }
+
+    public static List<CurrentMeasurementRow> LoadNewestFirst(string? filePath, int maxRows, out int fileLineCount)
+    {
+        fileLineCount = 0;
+        var result = new List<CurrentMeasurementRow>();
+        if (string.IsNullOrWhiteSpace(filePath) || maxRows <= 0 || !File.Exists(filePath))
+            return result;
+
+        try
+        {
+            var chronological = new Queue<CurrentMeasurementRow>(Math.Min(maxRows, 1024));
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var sr = new StreamReader(fs, Utf8NoBom))
+            {
+                while (sr.ReadLine() is { } line)
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    fileLineCount++;
+                    try
+                    {
+                        var dto = JsonSerializer.Deserialize<StoredRowDto>(line);
+                        if (dto?.Values is null) continue;
+                        var copy = new Dictionary<string, string>(dto.Values, StringComparer.Ordinal);
+                        if (chronological.Count >= maxRows)
+                            chronological.Dequeue();
+                        chronological.Enqueue(new CurrentMeasurementRow(copy, dto.HasRun));
+                    }
+                    catch
+                    {
+                        // Ignore a torn/corrupted line (e.g. abrupt power loss) without losing valid history.
+                    }
+                }
+            }
+
+            result.AddRange(chronological);
+            result.Reverse(); // Newest first to match live CurrentMeasurementRows.Insert(0, ...)
+            if (fileLineCount > maxRows * 2)
+            {
+                SaveNewestFirst(filePath, result);
+                fileLineCount = result.Count;
+            }
+        }
+        catch
+        {
+            // Never prevent project open or app startup on cache I/O failure.
+        }
+        return result;
+    }
+
+    public static void Append(string? filePath, CurrentMeasurementRow row)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || row is null) return;
+        try
+        {
+            string? dir = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            var dto = new StoredRowDto(row.HasRun, new Dictionary<string, string>(row.Values, StringComparer.Ordinal));
+            string line = JsonSerializer.Serialize(dto) + Environment.NewLine;
+            using var fs = new FileStream(filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            using var sw = new StreamWriter(fs, Utf8NoBom);
+            sw.Write(line);
+        }
+        catch
+        {
+            // Never disrupt live reception on optional UI table cache failure.
+        }
+    }
+
+    public static void SaveNewestFirst(string? filePath, IReadOnlyList<CurrentMeasurementRow> rowsNewestFirst)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        try
+        {
+            string? dir = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            string tmpPath = filePath + ".tmp";
+            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.Read))
+            using (var sw = new StreamWriter(fs, Utf8NoBom))
+            {
+                // Persist oldest -> newest so subsequent appends stay chronological.
+                for (int i = rowsNewestFirst.Count - 1; i >= 0; i--)
+                {
+                    var r = rowsNewestFirst[i];
+                    var dto = new StoredRowDto(r.HasRun, new Dictionary<string, string>(r.Values, StringComparer.Ordinal));
+                    sw.WriteLine(JsonSerializer.Serialize(dto));
+                }
+            }
+            File.Move(tmpPath, filePath, overwrite: true);
+        }
+        catch
+        {
+            // Never disrupt live reception on optional UI table cache compaction failure.
+        }
+    }
+
+    public static void Clear(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        try
+        {
+            if (File.Exists(filePath))
+                File.Delete(filePath);
+        }
+        catch
+        {
+        }
+    }
 }
 
 /// <summary>Operator table columns; IDs are stable settings keys, not localized labels.</summary>
@@ -41,6 +174,9 @@ public static class CurrentMeasurementCatalog
         new("crc", "CRC кадра", Common, 100), new("qual", "QUAL_STAT (бит)", Common, 116),
         new("zu", "ЗУ ЗТС, °", Zts), new("azTrue", "Азимут ист., °", Zts, 112),
         new("azMag", "Азимут маг. кор., °", Zts, 128), new("azRaw", "Азимут маг. исх., °", Zts, 128),
+        new("azGrid", "Азимут сеточн., °", Zts, 122), new("azStatus", "Статус азимута", Zts, 118),
+        new("azMethod", "Метод корр.", Zts, 100), new("azUncert", "Неопр. аз., °", Zts, 128),
+        new("azBranches", "Ветви НУБТ, °", Zts, 176),
         new("otkStat", "ОТК стат. кор., °", Zts, 120), new("otkGrav", "ОТК грав. кор., °", Zts, 120),
         new("otkMag", "ОТК маг. кор., °", Zts, 120), new("gkZts", "ГК ЗТС, мкР/ч", Zts, 112),
         new("gTotal", "G общ., g", Zts), new("gx", "Gx расч., g", Zts), new("gy", "Gy расч., g", Zts), new("gz", "Gz расч., g", Zts),
@@ -106,7 +242,8 @@ internal sealed class CurrentMeasurementProjector
             [29,30,31,46],[31,32,36,38,46],[40,42,44,45,46],[45],[96,97],[24,26,34],[0,2,4,6,8,10])
     };
     public CurrentMeasurementRow Project(FrameSnapshot f, int threshold, DateTimeOffset receivedUtc,
-        SensorDepths depths, string projectRun, bool hasRun, IReadOnlyList<GeomashPacket> packets)
+        SensorDepths depths, string projectRun, bool hasRun, IReadOnlyList<GeomashPacket> packets,
+        AzimuthCorrectionResult? azResult = null)
     {
         if (_format != f.FormatId) { Reset(); _format = f.FormatId; }
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -222,10 +359,34 @@ internal sealed class CurrentMeasurementProjector
             { Num("gx",f.Gx,"0.0000"); Num("gy",f.Gy,"0.0000"); Num("gz",f.Gz,"0.0000"); }
             if (zu && stat && hx && hy && hz && f.HTotal > 1e-6)
             {
-                if (ValidAngle(f.AzRawDeg)) Num("azRaw", f.AzRawDeg, "0.0");
-                if (ValidAngle(f.AzKorrDeg)) Num("azMag", f.AzKorrDeg, "0.0");
-                if (ValidAngle(f.AzTrueDeg)) Num("azTrue", f.AzTrueDeg, "0.0");
+                if (azResult is not null)
+                {
+                    if (ValidAngle(azResult.RawMagAzDeg)) Num("azRaw", azResult.RawMagAzDeg, "0.0");
+                    if (azResult.HasValidCorrection)
+                    {
+                        if (ValidAngle(azResult.CorrMagAzDeg)) Num("azMag", azResult.CorrMagAzDeg, "0.0");
+                        if (ValidAngle(azResult.TrueAzDeg)) Num("azTrue", azResult.TrueAzDeg, "0.0");
+                        if (ValidAngle(azResult.GridAzDeg)) Num("azGrid", azResult.GridAzDeg, "0.0");
+                    }
+                    Str("azStatus", AzimuthCorrectionFormatter.FormatStatus(azResult.Status));
+                    Str("azMethod", AzimuthCorrectionFormatter.FormatMethod(azResult.ActiveMethod));
+                    if (double.IsFinite(azResult.UncertaintyDeg))
+                        Str("azUncert", AzimuthCorrectionFormatter.FormatUncertainty(azResult.UncertaintyDeg, azResult.UncertaintyCalibrated));
+                    if (azResult.IsAmbiguous && azResult.HasBothNubtBranches)
+                        Str("azBranches", AzimuthCorrectionFormatter.FormatNubtBranches(azResult));
+                }
+                else
+                {
+                    if (ValidAngle(f.AzRawDeg)) Num("azRaw", f.AzRawDeg, "0.0");
+                    if (ValidAngle(f.AzKorrDeg)) Num("azMag", f.AzKorrDeg, "0.0");
+                    if (ValidAngle(f.AzTrueDeg)) Num("azTrue", f.AzTrueDeg, "0.0");
+                }
                 Num("dip", f.DipCalcDeg, "0.0");
+            }
+            else if (azResult is not null)
+            {
+                Str("azStatus", AzimuthCorrectionFormatter.FormatStatus(azResult.Status));
+                Str("azMethod", AzimuthCorrectionFormatter.FormatMethod(azResult.ActiveMethod));
             }
             if (hasRun && stat && ValidAngle(f.OtkStatDeg)) Num("otkStat", f.OtkStatDeg, "0.0");
             if (hasRun && RawToolfaceGood(s.Grav) && ValidAngle(f.OtkGravDeg)) Num("otkGrav", f.OtkGravDeg, "0.0");

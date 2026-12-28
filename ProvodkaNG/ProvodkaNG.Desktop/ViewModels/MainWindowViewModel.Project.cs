@@ -255,6 +255,10 @@ public sealed partial class MainWindowViewModel
                 }
             }
         }
+        else
+        {
+            RestoreCurrentMeasurementsForSession();
+        }
     }
 
     private void HandleMissingStartupProject(string missingPath, string reason)
@@ -262,6 +266,8 @@ public sealed partial class MainWindowViewModel
         CloseArchive();
         _activeProject = null;
         BindToolfaceRun(null, 0.0);
+        RestoreEventLogForRun(null);
+        RestoreCurrentMeasurementsForSession();
         _savedLastProjectPath = null;
         _savedActiveRunNumber = 0;
 
@@ -442,7 +448,15 @@ public sealed partial class MainWindowViewModel
             DblDiff(WellboreRefDecDeg, _activeProject.Wellbore.RefDecDeg) ||
             DblDiff(WellboreMeridianConvDeg, _activeProject.Wellbore.MeridianConvergenceDeg) ||
             DblDiff(WellboreRefAzOpDeg, _activeProject.Wellbore.RefAzOpDeg) ||
-            DblDiff(WellborePlannedMdM, _activeProject.Wellbore.PlannedMdM);
+            DblDiff(WellborePlannedMdM, _activeProject.Wellbore.PlannedMdM) ||
+            WellboreHasTieIn != _activeProject.Wellbore.HasTieIn ||
+            (WellboreHasTieIn && (
+                DblDiff(WellboreTieInMdM, _activeProject.Wellbore.TieInMdM) ||
+                DblDiff(WellboreTieInIncDeg, _activeProject.Wellbore.TieInInclinationDeg) ||
+                DblDiff(WellboreTieInAzDeg, _activeProject.Wellbore.TieInAzimuthTrueDeg) ||
+                DblDiff(WellboreTieInTvdM, _activeProject.Wellbore.TieInTvdM) ||
+                DblDiff(WellboreTieInNorthM, _activeProject.Wellbore.TieInNorthM) ||
+                DblDiff(WellboreTieInEastM, _activeProject.Wellbore.TieInEastM)));
 
         var run = _activeProject.GetActiveRun();
         if (!dirty && run is not null)
@@ -452,7 +466,9 @@ public sealed partial class MainWindowViewModel
                 DblDiff(BhaBitDiameterMm, run.BhaRun.BitDiameterMm) ||
                 DblDiff(OffsetMkonecZtsM, run.BhaRun.Offsets.MkonecZtsM) ||
                 DblDiff(OffsetMkonecGkZtsM, run.BhaRun.Offsets.MkonecGkZtsM) ||
-                DblDiff(OffsetMkonecNdmM, run.BhaRun.Offsets.MkonecNdmM);
+                DblDiff(OffsetMkonecNdmM, run.BhaRun.Offsets.MkonecNdmM) ||
+                DblDiff(RunDlsWarnDegPer30m, run.BhaRun.DlsWarnDegPer30m) ||
+                DblDiff(RunDlsCriticalDegPer30m, run.BhaRun.DlsCriticalDegPer30m);
         }
 
         HasUnsavedProjectChanges = dirty || _activeProject.IsProjectSaveIncomplete ||
@@ -471,6 +487,17 @@ public sealed partial class MainWindowViewModel
     private void OnSensorDepthsUpdated(object? sender, SensorDepths d)
     {
         _archive?.ObserveDepth(d, _depthDispatcher.Offsets);
+        IDspEngineClient? eng = _engine;
+        if (eng is not null)
+        {
+            var now = DateTimeOffset.UtcNow;
+            try
+            {
+                PushAzimuthContextToEngine(eng, d, now);
+                PushRmContextFrameContextToEngine(eng, d, now);
+            }
+            catch (ObjectDisposedException) { }
+        }
         _dispatchToUi(() =>
         {
             BottomHoleMdM = Math.Round(d.BottomHoleMdM, 2);
@@ -480,6 +507,7 @@ public sealed partial class MainWindowViewModel
             NdmSensorMdM = Math.Round(d.NdmMdM, 2);
             if (d.Source == DepthSourceKind.Manual)
                 ManualDepthInputM = BitMdM;
+            RefreshBitForecastOnly();
         });
     }
 
@@ -662,6 +690,8 @@ public sealed partial class MainWindowViewModel
         WellboreMeridianConvDeg = ws.Wellbore.MeridianConvergenceDeg;
         WellboreRefAzOpDeg = ws.Wellbore.RefAzOpDeg;
         WellborePlannedMdM = ws.Wellbore.PlannedMdM;
+        SyncWellboreTieInFromPassport(ws.Wellbore);
+        SyncPlanFromActiveProject();
 
         ProjectRuns.Clear();
         foreach (var r in ws.Runs)
@@ -798,6 +828,8 @@ public sealed partial class MainWindowViewModel
         var run = _activeProject.Runs.FirstOrDefault(r => r.BhaRun.RunNumber == runNumber)
                   ?? _activeProject.Runs.LastOrDefault();
         BindToolfaceRun(run, run?.BhaRun.ToolfaceOffsetDeg ?? 0.0);
+        RestoreCurrentMeasurementsForRun(run);
+        RestoreEventLogForRun(run);
         OpenArchive(run?.RunDirectory);
         if (run is null)
         {
@@ -821,6 +853,10 @@ public sealed partial class MainWindowViewModel
         OffsetMkonecZtsM = run.BhaRun.Offsets.MkonecZtsM;
         OffsetMkonecGkZtsM = run.BhaRun.Offsets.MkonecGkZtsM;
         OffsetMkonecNdmM = run.BhaRun.Offsets.MkonecNdmM;
+        RunDlsWarnDegPer30m = run.BhaRun.DlsWarnDegPer30m;
+        RunDlsCriticalDegPer30m = run.BhaRun.DlsCriticalDegPer30m;
+        try { _engine?.ResetRmContextState(); } catch (ObjectDisposedException) { }
+        OpenFieldDiagnostics(run.RawDirectory, run.BhaRun.RunNumber);
 
         _depthDispatcher.UpdateOffsets(run.BhaRun.Offsets);
         double lastBit = run.DepthLogs.Count > 0 ? run.DepthLogs[^1].BitMdM : run.BhaRun.EndMdM;
@@ -1014,6 +1050,7 @@ public sealed partial class MainWindowViewModel
         wellbore.MeridianConvergenceDeg = WellboreMeridianConvDeg;
         wellbore.RefAzOpDeg = WellboreRefAzOpDeg;
         wellbore.PlannedMdM = WellborePlannedMdM;
+        ApplyWellboreTieInToPassport(wellbore);
 
         project.IsProjectSaveIncomplete = true;
         var run = project.GetActiveRun();
@@ -1025,6 +1062,8 @@ public sealed partial class MainWindowViewModel
                 run.BhaRun.BhaDescription = BhaDescription;
                 run.BhaRun.BitDiameterMm = BhaBitDiameterMm;
                 run.BhaRun.Offsets = BuildCurrentOffsets();
+                run.BhaRun.DlsWarnDegPer30m = RunDlsWarnDegPer30m;
+                run.BhaRun.DlsCriticalDegPer30m = RunDlsCriticalDegPer30m;
                 _projectStore.SaveRunDocuments(project, run, enqueueOutbox: false);
                 _depthDispatcher.UpdateOffsets(run.BhaRun.Offsets);
             }
@@ -1079,6 +1118,26 @@ public sealed partial class MainWindowViewModel
 
         var depths = _depthDispatcher.CurrentDepths;
         var f = _lastCompletedFrame;
+        var az = LastAzimuthResult;
+
+        double azTrue = az is not null
+            ? (az.HasValidCorrection ? az.TrueAzDeg : double.NaN)
+            : (f is not null
+                ? (f.AzTrueDeg > -9000 ? f.AzTrueDeg : double.NaN)
+                : AzimuthDeg);
+        double azMag = az is not null
+            ? (az.HasValidCorrection ? az.CorrMagAzDeg : double.NaN)
+            : (f is not null
+                ? (f.AzKorrDeg > -9000 ? f.AzKorrDeg : double.NaN)
+                : double.NaN);
+        double azRaw = az is not null
+            ? az.RawMagAzDeg
+            : (f is not null
+                ? (f.AzRawDeg > -9000 ? f.AzRawDeg : double.NaN)
+                : double.NaN);
+
+        // ZBT-AMK convention: QUAL_STAT == 0 is OK, QUAL_STAT == 1 is downhole static error.
+        bool staticQualityOk = (f is null || f.QualStat == 0) && (az is null || az.HasValidCorrection);
 
         var station = new TrajectoryStationRecord
         {
@@ -1088,9 +1147,9 @@ public sealed partial class MainWindowViewModel
             BitMdM = depths.BitMdM,
             MdM = depths.ZtsMdM,
             InclinationDeg = f?.ZuDeg ?? ZuDeg,
-            AzimuthTrueDeg = f is not null && f.AzTrueDeg > -9000 ? f.AzTrueDeg : AzimuthDeg,
-            AzimuthMagDeg = f is not null && f.AzKorrDeg > -9000 ? f.AzKorrDeg : AzimuthDeg,
-            AzimuthRawDeg = f is not null && f.AzRawDeg > -9000 ? f.AzRawDeg : AzimuthDeg,
+            AzimuthTrueDeg = azTrue,
+            AzimuthMagDeg = azMag,
+            AzimuthRawDeg = azRaw,
             OtkStaticDeg = f?.OtkStatDeg ?? double.NaN,
             ZuNdmDeg = f is not null && IsNdmVisible ? f.ZuNdmDeg : double.NaN,
             Gx = f?.Gx ?? 0.0,
@@ -1104,9 +1163,9 @@ public sealed partial class MainWindowViewModel
             DipCalcDeg = f?.DipCalcDeg ?? DipCalcDeg,
             RefHopNt = _activeProject.Wellbore.RefHopNt,
             RefGravityG = _activeProject.Wellbore.RefGravityG,
-            QualityPct = f?.QualStat > 0 ? f.QualStat : SyncCorrPct,
+            QualityPct = SyncCorrPct,
             CrcValid = f?.CrcValid ?? 1,
-            IsApproved = true
+            IsApproved = staticQualityOk
         };
 
         _projectStore.AddOrUpdateStation(_activeProject, run, station);
@@ -1274,9 +1333,13 @@ public sealed partial class MainWindowViewModel
 
         var depths = _depthDispatcher.CurrentDepths;
         bool geomash = IsGeomashFormat(frame.FormatId);
-        double azTrue = frame.AzTrueDeg > -9000.0 ? frame.AzTrueDeg
-            : frame.AzKorrDeg > -9000.0 ? frame.AzKorrDeg
-            : frame.AzRawDeg;
+        var az = LastAzimuthResult;
+        double azTrue = az is not null
+            ? (az.HasValidCorrection ? az.TrueAzDeg : double.NaN)
+            : (frame.AzTrueDeg > -9000.0 ? frame.AzTrueDeg : double.NaN);
+        double azMag = az is not null
+            ? (az.HasValidCorrection ? az.CorrMagAzDeg : double.NaN)
+            : (frame.AzKorrDeg > -9000.0 ? frame.AzKorrDeg : double.NaN);
 
         // 1. Always append time log row (batch flush to disk every 10 frames or on shutdown)
         var timeRow = new TimeLogRecord
@@ -1324,8 +1387,8 @@ public sealed partial class MainWindowViewModel
                 GkZtsMdM = adv.GkZtsMdM,
                 NdmMdM = adv.NdmMdM,
                 ZuZtsDeg = geomash ? double.NaN : (frame.ZuDeg),
-                AzMagZtsDeg = geomash ? double.NaN : (frame.AzKorrDeg > -9000.0 ? frame.AzKorrDeg : azTrue),
-                AzTrueZtsDeg = geomash ? double.NaN : (azTrue),
+                AzMagZtsDeg = geomash ? double.NaN : azMag,
+                AzTrueZtsDeg = geomash ? double.NaN : azTrue,
                 OtkZtsDeg = geomash ? double.NaN : RepresentativeOtk(frame),
                 GkZts = geomash ? double.NaN : (frame.GkZts),
                 TempZtsC = geomash ? double.NaN : (frame.TempZts),
@@ -1352,6 +1415,37 @@ public sealed partial class MainWindowViewModel
         }
 
         RefreshLogViews();
+    }
+
+    private RunWorkspace? _eventLogLoadedRun;
+
+    private void RestoreEventLogForRun(RunWorkspace? run)
+    {
+        if (ReferenceEquals(_eventLogLoadedRun, run))
+            return;
+
+        _eventLogLoadedRun = run;
+        var restored = new List<EventLogEntry>();
+        if (run is not null && run.Messages.Count > 0)
+        {
+            int start = Math.Max(0, run.Messages.Count - MaxEventLogEntries);
+            for (int i = run.Messages.Count - 1; i >= start; i--)
+            {
+                RunMessageRecord m = run.Messages[i];
+                if (string.IsNullOrWhiteSpace(m.MessageText))
+                    continue;
+                string ts = m.TimestampUtc.ToLocalTime().ToString("dd.MM HH:mm:ss", CultureInfo.InvariantCulture);
+                string cat = string.IsNullOrWhiteSpace(m.Category) ? "СИСТЕМА" : m.Category;
+                restored.Add(new EventLogEntry(ts, cat, m.MessageText));
+            }
+        }
+
+        _dispatchToUi(() =>
+        {
+            EventLogEntries.Clear();
+            foreach (var entry in restored)
+                EventLogEntries.Add(entry);
+        });
     }
 
     private void MirrorEventToProjectMessages(string category, string message)
@@ -1695,6 +1789,7 @@ public sealed partial class MainWindowViewModel
             _projectStore.DetachWorkspaceOutbox(_activeProject);
         _persistSignal.Dispose();
         CloseArchive(waitSynchronously: true);
+        CloseFieldDiagnostics();
         _depthDispatcher.SensorDepthsUpdated -= OnSensorDepthsUpdated;
         _depthDispatcher.StatusChanged -= OnDepthStatusChanged;
         _depthDispatcher.Dispose();
@@ -1743,6 +1838,8 @@ public sealed partial class MainWindowViewModel
         AddNode("well.xml", "Паспорт скважины (WITSML 1.4.1.1)", WitsmlProjectStore.WellFileName);
         AddNode("wellbore.xml", "Параметры ствола и опорное магнитное поле", WitsmlProjectStore.WellboreFileName);
         AddNode("trajectory_survey.xml", $"Сводная инклинометрия ({_activeProject.SummaryTrajectory.Count} ст.)", WitsmlProjectStore.SummaryTrajectoryFileName);
+        if (_activeProject.PlannedTrajectory.Count > 0)
+            AddNode("plan_trajectory.csv", $"Проектная траектория ({_activeProject.PlannedTrajectory.Count} точ.)", WitsmlProjectStore.PlannedTrajectoryFileName);
         AddNode("log_summary_depth.xml", $"Сводный каротаж по стволу ({_activeProject.SummaryDepthLogs.Count} точ.)", WitsmlProjectStore.SummaryDepthLogFileName);
         AddNode("outbox.json", $"Очередь синхронизации ЦСБ ({_activeProject.Outbox.Count})", WitsmlProjectStore.OutboxFileName);
 
@@ -1772,7 +1869,7 @@ public sealed partial class MainWindowViewModel
             ? _activeProject.Runs.OrderBy(r => r.BhaRun.RunNumber).SelectMany(r => r.Stations).ToList()
             : (_activeProject.GetActiveRun()?.Stations ?? new List<TrajectoryStationRecord>());
 
-        var computed = TrajectoryCalculator.ComputeMinimumCurvature(source, _activeProject.Wellbore.RefAzOpDeg);
+        var computed = TrajectoryCalculator.ComputeMinimumCurvature(source, _activeProject.Wellbore.RefAzOpDeg, BuildActiveTieIn());
         foreach (var pt in computed)
         {
             var s = pt.Station;
@@ -1803,6 +1900,7 @@ public sealed partial class MainWindowViewModel
 
         TotalSurveyCount = SurveyStations.Count;
         ApprovedSurveyCount = SurveyStations.Count(r => r.IsApproved);
+        RefreshTrajectoryAndForecast();
     }
 
     private void RefreshLogViews()

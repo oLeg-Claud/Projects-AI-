@@ -850,6 +850,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ];
 
         _selectedFormat = FormatOptions[0];
+        InitializeAzimuthCorrection();
         _selectedRateMode = RateModeOptions[0];
         _selectedAdcFilter = AdcFilterOptions[0];
         _selectedMcuLpfMode = McuLpfOptions[0]; // Adaptive 4th-order Butterworth on MCU
@@ -1565,7 +1566,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             RefHopNt = WellboreRefHopNt,
             RefDipDeg = WellboreRefDipDeg,
             RefDecDeg = WellboreRefDecDeg,
-            RefAzOpDeg = WellboreRefAzOpDeg
+            RefAzOpDeg = WellboreRefAzOpDeg,
+            UseNubt = SelectedAzimuthMethodMode?.Mode == DspAzimuthMethodMode.ManualNubt
         };
     }
 
@@ -1719,7 +1721,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
 
         var entry = new EventLogEntry(
-            DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+            DateTime.Now.ToString("dd.MM HH:mm:ss", CultureInfo.InvariantCulture),
             string.IsNullOrWhiteSpace(category) ? "СИСТЕМА" : category,
             message);
 
@@ -1900,6 +1902,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 Ncod = Ncod,
                 FrameMaxSearch = FrameMaxSearch,
                 DcpThreshold = DcpThreshold,
+                AzimuthMethodMode = (int)(SelectedAzimuthMethodMode?.Mode ?? DspAzimuthMethodMode.Auto),
+                BitForecastModelMode = (int)(SelectedBitForecastModel?.Mode ?? ProvodkaNG.Core.Witsml.BitForecastModelMode.Auto),
+                RmContextMode = (int)(SelectedRmContextMode?.Mode ?? DspRmContextMode.Off),
+                FieldDiagnosticsEnabled = FieldDiagnosticsEnabled,
                 CorrectorEnabled = CorrectorEnabled,
                 EnableStepTrack = EnableStepTrack,
                 RateModeIndex = rateIdx,
@@ -1983,6 +1989,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Ncod = s.Ncod == 1 ? 1 : 0;
         _frameMaxSearch = s.FrameMaxSearch;
         DcpThreshold = Math.Clamp(s.DcpThreshold, 20, 95);
+        ApplySavedAzimuthSettings(s);
+        ApplySavedTrajectorySettings(s);
         CorrectorEnabled = s.CorrectorEnabled;
         EnableStepTrack = true;
 
@@ -2172,6 +2180,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void NotifyPanelOpenFlags()
     {
         OnPropertyChanged(nameof(IsSurveyTablePanelOpen));
+        OnPropertyChanged(nameof(IsTrajectoryPanelOpen));
         OnPropertyChanged(nameof(IsCurrentMeasurementsPanelOpen));
         OnPropertyChanged(nameof(IsLogChartPanelOpen));
         OnPropertyChanged(nameof(IsWitsmlProjectPanelOpen));
@@ -3058,6 +3067,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return false;
         }
 
+        _engine.SetAzimuthConfig(BuildAzimuthCorrectionConfig());
+        var startUtc = DateTimeOffset.UtcNow;
+        PushAzimuthContextToEngine(_engine, _depthDispatcher.CurrentDepths, startUtc);
+        _engine.SetRmContextConfig(BuildRmContextConfig());
+        PushRmContextFrameContextToEngine(_engine, _depthDispatcher.CurrentDepths, startUtc);
+
         _engine.ToolfaceReceived += OnToolfaceReceived;
         _engine.VectorDecoded += OnVectorDecoded;
         _engine.FrameCompleted += OnFrameCompleted;
@@ -3122,6 +3137,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         try
         {
             eng.Configure(BuildLiveSettings(DetectedPort));
+            eng.SetAzimuthConfig(BuildAzimuthCorrectionConfig());
+            eng.SetRmContextConfig(BuildRmContextConfig());
             StepH = eng.CurrentStepH;
         }
         catch (ObjectDisposedException)
@@ -3388,6 +3405,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void OnVectorDecoded(object? sender, VectorReading reading)
     {
+        ObserveVectorForDiagnostics(reading);
         var binding = Volatile.Read(ref _toolfaceRun);
         _dispatchToUi(() =>
         {
@@ -3419,6 +3437,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         var receiptUtc = DateTimeOffset.UtcNow;
         var receiptDepths = _depthDispatcher.CurrentDepths;
+        AzimuthCorrectionResult? azResult = null;
+        IDspEngineClient? srcEngine = sender as IDspEngineClient ?? _engine;
+        try { azResult = srcEngine?.GetAzimuthResult(); }
+        catch (ObjectDisposedException) { }
+        RmContextResult? rmResult = DrainRmContextResultForFrame(srcEngine, frame.FrameNumber);
         long measurementEpoch = Interlocked.Read(ref _currentMeasurementEpoch);
         var binding = Volatile.Read(ref _toolfaceRun);
         _dispatchToUi(() =>
@@ -3452,11 +3475,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
 
             ZuDeg = frame.ZuDeg;
-            AzimuthDeg = frame.AzTrueDeg > -9000.0
-                ? frame.AzTrueDeg
-                : frame.AzKorrDeg > -9000.0
-                    ? frame.AzKorrDeg
-                    : frame.AzRawDeg;
+            ApplyAzimuthPresentation(frame, azResult);
             GkZts = frame.GkZts;
             RpmZts = frame.RpmZts;
             UpdateGeneratorRpm(frame);
@@ -3494,7 +3513,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             RecordProjectedFrameToProject(frame);
             PublishFrameToRigGateway(frame);
             TryAppendCurrentMeasurement(frame, receiptUtc, receiptDepths,
-                binding.Run as ProvodkaNG.Core.Witsml.RunWorkspace, completedGeomashPackets, measurementEpoch);
+                binding.Run as ProvodkaNG.Core.Witsml.RunWorkspace, completedGeomashPackets, measurementEpoch, azResult);
+            ApplyRmContextPresentation(rmResult);
+            RecordFrameForDiagnostics(frame, receiptUtc, receiptDepths, azResult, rmResult);
         });
     }
 

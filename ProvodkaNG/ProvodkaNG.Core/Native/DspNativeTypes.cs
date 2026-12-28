@@ -16,6 +16,10 @@ public static class DspConstants
     public const int MaxVectors = 128;
     public const int Rm14Codes = 16;
     public const int PathBufferSize = 260;
+    public const uint AzimuthAbiVersion = 1u;
+    public const uint RmContextAbiVersion = 1u;
+    public const int RmCtxMaxCandidates = 4;
+    public const int RmCtxZuWords = 4;
 }
 
 public enum DspSourceType : int
@@ -379,4 +383,461 @@ public struct DspSpSearchStatusNative
     public double AccumMeanPeak;
     public DspSpRejectReason LastRejectReason;
     public int ChannelPhaseDegX10;
+}
+
+public enum DspAzimuthMethodMode : int
+{
+    Auto = 0,
+    ManualStandard = 1,
+    ManualNubt = 2
+}
+
+public enum DspAzimuthMethod : int
+{
+    None = 0,
+    Standard = 1,
+    Nubt = 2
+}
+
+public enum DspAzimuthStatus : int
+{
+    Unavailable = 0,
+    Ambiguous = 1,
+    Reduced = 2,
+    Valid = 3
+}
+
+public enum DspAzimuthRefFrame : int
+{
+    Magnetic = 0,
+    True = 1,
+    Grid = 2
+}
+
+public enum DspAzimuthRefOrigin : int
+{
+    None = 0,
+    Operator = 1,
+    PrevConfirmed = 2
+}
+
+[Flags]
+public enum DspAzimuthReasonFlags : ulong
+{
+    None = 0UL,
+    UnsupportedFormat = 1UL << 0,
+    IncompleteFrame = 1UL << 1,
+    LowReceptionRel = 1UL << 2,
+    SignalDiscontinuity = 1UL << 3,
+    NonStaticMode = 1UL << 4,
+    BadQualStat = 1UL << 5,
+    SensorRangeSat = 1UL << 6,
+    GModulusWarn = 1UL << 7,
+    RefParamsUnconfirmed = 1UL << 8,
+    RefParamsInvalid = 1UL << 9,
+    MagAxialAnomalyWarn = 1UL << 10,
+    MagTransverseExcess = 1UL << 11,
+    NearVertical = 1UL << 12,
+    StdNear90Denom = 1UL << 13,
+    StdUncertaintyHigh = 1UL << 14,
+    NubtQNegative = 1UL << 15,
+    NubtQLowSensitivity = 1UL << 16,
+    NubtUncertaintyHigh = 1UL << 17,
+    NubtNoRef = 1UL << 18,
+    NubtRefStale = 1UL << 19,
+    NubtRefTooFar = 1UL << 20,
+    NubtBranchAmbiguous = 1UL << 21,
+    NubtHzSignCoincident = 1UL << 22,
+    SwitchConfirming = 1UL << 23,
+    SequenceJumpWarn = 1UL << 24,
+    UncertaintyUncalibrated = 1UL << 25
+}
+
+/// <summary>
+/// Blittable 1:1 mirror of C struct DspAzimuthConfig (sizeof = 328 bytes, align = 8).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DspAzimuthConfigNative
+{
+    public uint StructVersion;
+    public DspAzimuthMethodMode MethodMode;
+    public int RequireStaticMode;
+    public int RequireConfirmedWellParams;
+    public int WellParamsConfirmed;
+    public int GridConvergenceSign;
+    public int UncertaintyCalibrated;
+    public int MinRelPct;
+
+    public double RefHopNt;
+    public double RefDipDeg;
+    public double RefDecDeg;
+    public double MeridianConvergenceDeg;
+    public double RefGTotal;
+
+    public int OperatorRefValid;
+    public DspAzimuthRefFrame OperatorRefFrame;
+    public double OperatorRefAzDeg;
+    public double OperatorRefUncertaintyDeg;
+    public double OperatorRefMdM;
+    public long OperatorRefTimeUs;
+
+    public double SigmaHNt;
+    public double SigmaZuDeg;
+    public double SigmaOtkDeg;
+    public double SigmaHopNt;
+    public double SigmaDipDeg;
+    public double SigmaDecDeg;
+    public double SigmaConvDeg;
+    public double InputCorrFactor;
+
+    public double NumDenomEps;
+    public double NumQEpsNt2;
+
+    public double MinInclinationDeg;
+    public double StdWarnInclinationDeg;
+    public double WorkingUncertaintyDeg;
+    public double HardUncertaintyDeg;
+    public double SwitchHysteresisDeg;
+    public int SwitchConfirmFrames;
+    public int ReservedPad0;
+    public double NubtBranchResolveDeg;
+    public double NubtMaxRefDistanceDeg;
+    public double NubtBranchMarginSigma;
+    public double RefMaxAgeSec;
+    public double RefMaxDeltaMdM;
+    public double RefUncertaintyGrowthDegPer30m;
+    public double GWarnTolG;
+    public double GHardTolG;
+    public double MaxDlsAzDegPer30m;
+    public double AxialHWarnNt;
+    public double AxialDipWarnDeg;
+}
+
+/// <summary>
+/// Blittable 1:1 mirror of C struct DspAzimuthObservation (sizeof = 120 bytes, align = 8).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DspAzimuthObservationNative
+{
+    public int FrameNumber;
+    public DspFrameFormat FormatId;
+    public int IsStaticMode;
+    public int QualStat;
+    public int CrcValid;
+    public int FieldsComplete;
+    public int MinInclRelPct;
+    public int SyncCorrPct;
+    public int HadDiscontinuity;
+    public int HSaturated;
+    public int HxDoubled;
+    public int HyDoubled;
+    public int HzDoubled;
+    public int ReservedPad0;
+    public double ZuDeg;
+    public double OtkStatDeg;
+    public double GTotal;
+    public double HxNt;
+    public double HyNt;
+    public double HzNt;
+    public double MeasuredDepthM;
+    public long TimestampUs;
+}
+
+/// <summary>
+/// Blittable 1:1 mirror of C struct DspAzimuthResult (sizeof = 368 bytes, align = 8).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DspAzimuthResultNative
+{
+    public DspAzimuthStatus Status;
+    public DspAzimuthMethod ActiveMethod;
+    public DspAzimuthMethodMode RequestedMode;
+    public int ConfigVersion;
+    public DspAzimuthReasonFlags ReasonFlags;
+    public int FrameNumber;
+    public int UncertaintyCalibrated;
+    public long TimestampUs;
+    public double MeasuredDepthM;
+
+    public double RawMagAzDeg;
+    public double CorrMagAzDeg;
+    public double TrueAzDeg;
+    public double GridAzDeg;
+    public double UncertaintyDeg;
+
+    public int StdAvailable;
+    public int StdSuitable;
+    public double StdMagAzDeg;
+    public double StdUncertaintyDeg;
+    public double StdDenomAbs;
+    public DspAzimuthReasonFlags StdReasonFlags;
+
+    public int NubtAvailable;
+    public int NubtSuitable;
+    public int NubtSelectedSign;
+    public int NubtHzSignDetermined;
+    public double NubtQNt2;
+    public double NubtBranchPosMagDeg;
+    public double NubtBranchNegMagDeg;
+    public double NubtBranchPosTrueDeg;
+    public double NubtBranchNegTrueDeg;
+    public double NubtBranchPosGridDeg;
+    public double NubtBranchNegGridDeg;
+    public double NubtBranchPosUncertDeg;
+    public double NubtBranchNegUncertDeg;
+    public double NubtBranchSeparationDeg;
+    public double NubtUncertaintyDeg;
+    public DspAzimuthReasonFlags NubtReasonFlags;
+
+    public DspAzimuthRefOrigin RefOriginUsed;
+    public DspAzimuthRefFrame RefFrameUsed;
+    public double RefAzUsedMagDeg;
+    public double RefEffectiveUncertaintyDeg;
+    public double RefDeltaMdM;
+    public double RefAgeSec;
+    public double RefDistPosDeg;
+    public double RefDistNegDeg;
+
+    public int HasLastGood;
+    public DspAzimuthMethod LastGoodMethod;
+    public DspAzimuthStatus LastGoodStatus;
+    public int LastGoodFrameNumber;
+    public long LastGoodTimestampUs;
+    public double LastGoodMdM;
+    public double LastGoodMagAzDeg;
+    public double LastGoodTrueAzDeg;
+    public double LastGoodGridAzDeg;
+    public double LastGoodUncertaintyDeg;
+
+    public DspAzimuthMethod PendingSwitchMethod;
+    public int PendingSwitchCount;
+}
+
+public enum DspRmContextMode : int
+{
+    Off = 0,
+    Monitor = 1
+}
+
+public enum DspRmContextStatus : int
+{
+    Direct = 0,
+    Recovered = 1,
+    Ambiguous = 2,
+    Rejected = 3,
+    Predicted = 4
+}
+
+[Flags]
+public enum DspRmContextReasonFlags : ulong
+{
+    None              = 0UL,
+    UnsupportedFormat = 1UL << 0,
+    NoHistory         = 1UL << 1,
+    NoMd              = 1UL << 2,
+    NoCandidates      = 1UL << 3,
+    BadQualStat       = 1UL << 4,
+    SharedBits        = 1UL << 5,
+    WeakSignal        = 1UL << 6,
+    TimingOnly        = 1UL << 7,
+    HistoryConflict   = 1UL << 8,
+    StaleReference    = 1UL << 9,
+    LowGap            = 1UL << 10,
+    Discontinuity     = 1UL << 11,
+    NoCompetitor      = 1UL << 12,
+    ConsecutiveLimit  = 1UL << 13,
+    ShiftReinit       = 1UL << 14,
+    ZuSentinel        = 1UL << 15,
+    HighResidual      = 1UL << 16,
+    IncompleteWords   = 1UL << 17,
+    StdIneligible     = 1UL << 18
+}
+
+/// <summary>
+/// Blittable 1:1 mirror of C struct DspRmContextConfig (sizeof = 176 bytes, align = 8).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DspRmContextConfigNative
+{
+    public uint StructVersion;
+    public DspRmContextMode Mode;
+    public int TopK;
+    public int HistoryCapacity;
+    public int UseTrend;
+    public int AllowSameFrameReprocess;
+    public int ConfirmShiftFrames;
+    public int MaxConsecutiveProposals;
+
+    public double MinSignalB1;
+    public double StrongB1;
+    public double StrongMargin;
+    public double MediumB1;
+    public double MediumMargin;
+    public double MaxDeltaFromLeader;
+    public double SigmaR;
+    public double SigmaZMinDeg;
+    public double SigmaZInitDeg;
+    public double WHist;
+    public double HistoryCap;
+    public double MinGap;
+    public double MaxResidual;
+    public double RefMaxAgeSec;
+    public double RefMaxDeltaMdM;
+    public double MinTrendDmdM;
+    public double SigmaZGrowthDegPer30m;
+    public double SigmaZGrowthDegPerMin;
+}
+
+/// <summary>
+/// Blittable 1:1 mirror of C struct DspRmCandidate (sizeof = 48 bytes, align = 8).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DspRmCandidateNative
+{
+    public int TemplateId;
+    public int Code5Bit;
+    public int ShiftVirt;
+    public int Rank;
+    public double NominalCorr;
+    public double RefinedCorr;
+    public double AbsRefinedCorr;
+    public double GapFromLeader;
+}
+
+/// <summary>
+/// Blittable 1:1 mirror of C struct DspRmWordCandidates (sizeof = 248 bytes, align = 8).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DspRmWordCandidatesNative
+{
+    public int LogicalKod;
+    public int Present;
+    public int StdCode5Bit;
+    public int SignalLeaderCode;
+    public int EffIg;
+    public int CandidateCount;
+    public double Energy;
+    public double B1;
+    public double B2;
+    public double StdRefinedCorr;
+    public DspRmCandidateNative Cand0;
+    public DspRmCandidateNative Cand1;
+    public DspRmCandidateNative Cand2;
+    public DspRmCandidateNative Cand3;
+
+    public readonly DspRmCandidateNative GetCandidate(int index) => index switch
+    {
+        0 => Cand0,
+        1 => Cand1,
+        2 => Cand2,
+        3 => Cand3,
+        _ => throw new ArgumentOutOfRangeException(nameof(index))
+    };
+
+    public void SetCandidate(int index, in DspRmCandidateNative value)
+    {
+        switch (index)
+        {
+            case 0: Cand0 = value; break;
+            case 1: Cand1 = value; break;
+            case 2: Cand2 = value; break;
+            case 3: Cand3 = value; break;
+            default: throw new ArgumentOutOfRangeException(nameof(index));
+        }
+    }
+}
+
+/// <summary>
+/// Blittable 1:1 mirror of C struct DspRmContextObservation (sizeof = 1056 bytes, align = 8).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DspRmContextObservationNative
+{
+    public int FrameNumber;
+    public DspFrameFormat FormatId;
+    public int SegmentId;
+    public int IsStaticMode;
+    public int SyncCorrPct;
+    public int HadDiscontinuity;
+    public int MdValid;
+    public int HasOverridePred;
+    public long TimestampUs;
+    public double MeasuredDepthM;
+    public double OverrideZPredDeg;
+    public double OverrideSigmaZDeg;
+    public DspRmWordCandidatesNative Word0;
+    public DspRmWordCandidatesNative Word1;
+    public DspRmWordCandidatesNative Word2;
+    public DspRmWordCandidatesNative Word3;
+
+    public void SetWord(int index, in DspRmWordCandidatesNative value)
+    {
+        switch (index)
+        {
+            case 0: Word0 = value; break;
+            case 1: Word1 = value; break;
+            case 2: Word2 = value; break;
+            case 3: Word3 = value; break;
+            default: throw new ArgumentOutOfRangeException(nameof(index));
+        }
+    }
+}
+
+/// <summary>
+/// Blittable 1:1 mirror of C struct DspRmContextResult (sizeof = 1216 bytes, align = 8).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct DspRmContextResultNative
+{
+    public DspRmContextStatus Status;
+    public DspRmContextMode Mode;
+    public int Proposed;
+    public int Applied;
+    public int FrameNumber;
+    public DspFrameFormat FormatId;
+    public int SegmentId;
+    public int ConfigVersion;
+    public DspRmContextReasonFlags ReasonFlags;
+    public long TimestampUs;
+    public double MeasuredDepthM;
+    public int MdValid;
+    public int QualStat;
+    public int TimingChangedLeader;
+    public int ValidHypothesesCount;
+    public int ExcludedSharedBitsCount;
+    public int ConsecutiveProposals;
+    public int RefFrameNumber;
+    public int HistoryCount;
+    public double StdZuDeg;
+    public double SignalZuDeg;
+    public double ContextZuDeg;
+    public double ZPredDeg;
+    public double SigmaZDeg;
+    public double RefMdM;
+    public double RefAgeSec;
+    public double JStd;
+    public double JBest;
+    public double JSecond;
+    public double Gap;
+    public double JRmBest;
+    public double JHistBest;
+    public double ResidualZ;
+    public double EffectiveWHist;
+    public fixed byte StdCodes[4];
+    public fixed byte SignalCodes[4];
+    public fixed byte ContextCodes[4];
+    public fixed byte ReservedPad[4];
+    public DspRmWordCandidatesNative Word0;
+    public DspRmWordCandidatesNative Word1;
+    public DspRmWordCandidatesNative Word2;
+    public DspRmWordCandidatesNative Word3;
+
+    public readonly DspRmWordCandidatesNative GetWord(int index) => index switch
+    {
+        0 => Word0,
+        1 => Word1,
+        2 => Word2,
+        3 => Word3,
+        _ => throw new ArgumentOutOfRangeException(nameof(index))
+    };
 }

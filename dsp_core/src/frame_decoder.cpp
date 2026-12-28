@@ -93,7 +93,12 @@ FrameDecoder::FrameDecoder()
       hz_raw_(0),
       servis_raw_(0),
       pause_vecs_per_slot_(0),
-      base_vectors_(39) {
+      base_vectors_(39),
+      decoded_fields_mask_(0),
+      hx_doubled_(0),
+      hy_doubled_(0),
+      hz_doubled_(0),
+      h_saturated_(0) {
     std::memset(&cfg_, 0, sizeof(cfg_));
     std::memset(&frame_, 0, sizeof(frame_));
     dig_.fill(0);
@@ -124,10 +129,15 @@ void FrameDecoder::begin_frame(
     frame_.crc_valid      = -1;
     frame_.vector_count   = 0;
 
-    hx_raw_     = 0;
-    hy_raw_     = 0;
-    hz_raw_     = 0;
-    servis_raw_ = 0;
+    hx_raw_              = 0;
+    hy_raw_              = 0;
+    hz_raw_              = 0;
+    servis_raw_          = 0;
+    decoded_fields_mask_ = 0;
+    hx_doubled_          = 0;
+    hy_doubled_          = 0;
+    hz_doubled_          = 0;
+    h_saturated_         = 0;
 
     dig_.fill(0);
     rel_.fill(0);
@@ -388,6 +398,7 @@ void FrameDecoder::process_logical_vector(
         else if (kod == AZ4_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ4_H, AZ4_L),   pair_rel(AZ4_H, AZ4_L),   decode_latency_ms, toolface_sink);
         else if (kod == OTKu_L) {
             const double ang = static_cast<double>(dig_[static_cast<size_t>(OTKu_H)] * 32 + dig_[static_cast<size_t>(OTKu_L)]) * 0.4;
+            decoded_fields_mask_ |= kFldOtk;
             emit_toolface(DSP_TF_STAT, kod, ang, pair_rel(OTKu_H, OTKu_L), decode_latency_ms, toolface_sink);
         }
         else if (kod == GK1_L)  frame_.gk_zts = decode_gk8(GK1_H, GK1_L);
@@ -398,6 +409,7 @@ void FrameDecoder::process_logical_vector(
             int16_t t = static_cast<int16_t>(dig_[static_cast<size_t>(GMOD_H)] * 32 + dig_[static_cast<size_t>(GMOD_L)]);
             t = static_cast<int16_t>(t << 6) >> 6;
             frame_.g_total = 1.0 + static_cast<double>(t) / 4096.0;
+            decoded_fields_mask_ |= kFldGmod;
         }
         else if (kod == HY_H) {
             uint16_t t = 0;
@@ -406,6 +418,7 @@ void FrameDecoder::process_logical_vector(
             pars_bits(dig_[static_cast<size_t>(HX_L)], 4, 0, &t, 5);
             pars_bits(dig_[static_cast<size_t>(HY_H)], 4, 4, &t, 0);
             hx_raw_ = sign_extend_12(t);
+            decoded_fields_mask_ |= kFldHx;
         }
         else if (kod == HY_L) {
             uint16_t t = 0;
@@ -413,6 +426,7 @@ void FrameDecoder::process_logical_vector(
             pars_bits(dig_[static_cast<size_t>(HY_M)], 4, 0, &t, 7);
             pars_bits(dig_[static_cast<size_t>(HY_L)], 4, 2, &t, 2);
             hy_raw_ = sign_extend_12(t);
+            decoded_fields_mask_ |= kFldHy;
         }
         else if (kod == HZ_L) {
             uint16_t t = 0;
@@ -420,6 +434,7 @@ void FrameDecoder::process_logical_vector(
             pars_bits(dig_[static_cast<size_t>(HZ_H)], 4, 0, &t, 9);
             pars_bits(dig_[static_cast<size_t>(HZ_L)], 4, 0, &t, 4);
             hz_raw_ = sign_extend_12(t);
+            decoded_fields_mask_ |= kFldHz;
         }
         else if (kod == OTK3_H) {
             /* 10-bit OBOR word of formats 1/11: GK1/GK2 slots differ from 12/13. */
@@ -447,10 +462,17 @@ void FrameDecoder::process_logical_vector(
             frame_.zu_deg = raw_zu * kScaleZu / 100.0;
 
             int32_t hx = hx_raw_, hy = hy_raw_, hz = hz_raw_;
-            if ((dig_[static_cast<size_t>(HX_H)] >> 4) & 0x01) hx *= 2;
-            if ((dig_[static_cast<size_t>(HX_H)] >> 3) & 0x01) hy *= 2;
-            if ((dig_[static_cast<size_t>(HX_H)] >> 2) & 0x01) hz *= 2;
+            hx_doubled_ = (dig_[static_cast<size_t>(HX_H)] >> 4) & 0x01;
+            hy_doubled_ = (dig_[static_cast<size_t>(HX_H)] >> 3) & 0x01;
+            hz_doubled_ = (dig_[static_cast<size_t>(HX_H)] >> 2) & 0x01;
+            if (hx_doubled_) hx *= 2;
+            if (hy_doubled_) hy *= 2;
+            if (hz_doubled_) hz *= 2;
+            h_saturated_ = ((hx_doubled_ && std::abs(hx_raw_) >= 2047) ||
+                            (hy_doubled_ && std::abs(hy_raw_) >= 2047) ||
+                            (hz_doubled_ && std::abs(hz_raw_) >= 2047)) ? 1 : 0;
             frame_.qual_stat = (dig_[static_cast<size_t>(HX_H)] >> 1) & 0x01;
+            decoded_fields_mask_ |= (kFldZu | kFldQual);
             compute_surface_inclinometry(hx, hy, hz);
         }
         return;
@@ -490,12 +512,14 @@ void FrameDecoder::process_logical_vector(
         else if (kod == AZ4_L)  emit_toolface(DSP_TF_MAG,  kod, decode_otk8(AZ4_H, AZ4_L),   pair_rel(AZ4_H, AZ4_L),   decode_latency_ms, toolface_sink);
         else if (kod == OTKu_L) {
             const double ang = static_cast<double>(dig_[static_cast<size_t>(OTKu_H)] * 32 + dig_[static_cast<size_t>(OTKu_L)]) * 0.4;
+            decoded_fields_mask_ |= kFldOtk;
             emit_toolface(DSP_TF_STAT, kod, ang, pair_rel(OTKu_H, OTKu_L), decode_latency_ms, toolface_sink);
         }
         else if (kod == GMOD_L) {
             int16_t t = static_cast<int16_t>(dig_[static_cast<size_t>(GMOD_H)] * 32 + dig_[static_cast<size_t>(GMOD_L)]);
             t = static_cast<int16_t>(t << 6) >> 6;
             frame_.g_total = 1.0 + static_cast<double>(t) / 4096.0;
+            decoded_fields_mask_ |= kFldGmod;
         }
         else if (kod == OTK3_H) {
             /* 10-bit OBOR service word (ZBT-AMK grand_zap2.c set_OBOR for formats 12 & 13) */
@@ -515,6 +539,7 @@ void FrameDecoder::process_logical_vector(
             pars_bits(dig_[static_cast<size_t>(HX_L)], 4, 0, &t, 5);
             pars_bits(dig_[static_cast<size_t>(HY_H)], 4, 4, &t, 0);
             hx_raw_ = sign_extend_12(t);
+            decoded_fields_mask_ |= kFldHx;
         }
         else if (kod == HY_L) {
             uint16_t t = 0;
@@ -522,6 +547,7 @@ void FrameDecoder::process_logical_vector(
             pars_bits(dig_[static_cast<size_t>(HY_M)], 4, 0, &t, 7);
             pars_bits(dig_[static_cast<size_t>(HY_L)], 4, 2, &t, 2);
             hy_raw_ = sign_extend_12(t);
+            decoded_fields_mask_ |= kFldHy;
         }
         else if (kod == HZ_L) {
             uint16_t t = 0;
@@ -529,6 +555,7 @@ void FrameDecoder::process_logical_vector(
             pars_bits(dig_[static_cast<size_t>(HZ_H)], 4, 0, &t, 9);
             pars_bits(dig_[static_cast<size_t>(HZ_L)], 4, 0, &t, 4);
             hz_raw_ = sign_extend_12(t);
+            decoded_fields_mask_ |= kFldHz;
         }
         else if (kod == VIBR_L) {
             frame_.vibr_zts = (dig_[static_cast<size_t>(VIBR_H)] & 0x01) * 32 + dig_[static_cast<size_t>(VIBR_L)];
@@ -541,10 +568,17 @@ void FrameDecoder::process_logical_vector(
             frame_.zu_deg = raw_zu * kScaleZu / 100.0;
 
             int32_t hx = hx_raw_, hy = hy_raw_, hz = hz_raw_;
-            if ((dig_[static_cast<size_t>(HX_H)] >> 4) & 0x01) hx *= 2;
-            if ((dig_[static_cast<size_t>(HX_H)] >> 3) & 0x01) hy *= 2;
-            if ((dig_[static_cast<size_t>(HX_H)] >> 2) & 0x01) hz *= 2;
+            hx_doubled_ = (dig_[static_cast<size_t>(HX_H)] >> 4) & 0x01;
+            hy_doubled_ = (dig_[static_cast<size_t>(HX_H)] >> 3) & 0x01;
+            hz_doubled_ = (dig_[static_cast<size_t>(HX_H)] >> 2) & 0x01;
+            if (hx_doubled_) hx *= 2;
+            if (hy_doubled_) hy *= 2;
+            if (hz_doubled_) hz *= 2;
+            h_saturated_ = ((hx_doubled_ && std::abs(hx_raw_) >= 2047) ||
+                            (hy_doubled_ && std::abs(hy_raw_) >= 2047) ||
+                            (hz_doubled_ && std::abs(hz_raw_) >= 2047)) ? 1 : 0;
             frame_.qual_stat = (dig_[static_cast<size_t>(HX_H)] >> 1) & 0x01;
+            decoded_fields_mask_ |= (kFldZu | kFldQual);
             compute_surface_inclinometry(hx, hy, hz);
         }
         return;
@@ -594,17 +628,20 @@ void FrameDecoder::process_logical_vector(
             apply_service_param();
         } else if (kod == 16) { /* OTKu_L_R2 */
             const double ang = static_cast<double>(dig_[15] * 32 + dig_[16]) * 0.4;
+            decoded_fields_mask_ |= kFldOtk;
             emit_toolface(DSP_TF_STAT, kod, ang, pair_rel(15, 16), decode_latency_ms, toolface_sink);
         } else if (kod == 28) { /* GMOD_L_R2 */
             int16_t t = static_cast<int16_t>(dig_[14] * 32 + dig_[28]);
             t = static_cast<int16_t>(t << 6) >> 6;
             frame_.g_total = 1.0 + static_cast<double>(t) / 4096.0;
+            decoded_fields_mask_ |= kFldGmod;
         } else if (kod == 31) { /* HX_L_R2 -> Hx (grand_zap2.c set_mode2) */
             uint16_t t = 0;
             pars_bits(dig_[29], 4, 0, &t, 11);
             pars_bits(dig_[30], 4, 0, &t, 6);
             pars_bits(dig_[31], 4, 3, &t, 1);
             hx_raw_ = sign_extend_12(t);
+            decoded_fields_mask_ |= kFldHx;
         } else if (kod == 34) { /* OTK3_H_R2 -> 6-bit ZTS vibration (grand_zap2.c set_mode2) */
             uint16_t t = 0;
             pars_bits(dig_[24], 4, 3, &t, 5);
@@ -618,6 +655,7 @@ void FrameDecoder::process_logical_vector(
             pars_bits(dig_[36], 4, 3, &t, 3);
             pars_bits(dig_[38], 4, 3, &t, 1);
             hy_raw_ = sign_extend_12(t);
+            decoded_fields_mask_ |= kFldHy;
         } else if (kod == 45) { /* HZ_L_R2 -> Hz + QUAL_STAT (grand_zap2.c set_mode2) */
             uint16_t t = 0;
             pars_bits(dig_[40], 4, 3, &t, 11);
@@ -626,6 +664,7 @@ void FrameDecoder::process_logical_vector(
             pars_bits(dig_[45], 4, 2, &t, 2);
             hz_raw_ = sign_extend_12(t);
             frame_.qual_stat = (dig_[45] >> 1) & 0x01;
+            decoded_fields_mask_ |= (kFldHz | kFldQual);
         } else if (kod == 51) { /* GK4_H_R2 -> 11-bit ZU_NDM (0.1 deg, format2_handler.c) */
             uint16_t t = 0;
             pars_bits(dig_[46], 1, 0, &t, 10);
@@ -698,10 +737,17 @@ void FrameDecoder::process_logical_vector(
             frame_.zu_deg = raw_zu * kScaleZu / 100.0;
 
             int32_t hx = hx_raw_, hy = hy_raw_, hz = hz_raw_;
-            if ((dig_[46] >> 4) & 0x01) hx *= 2;
-            if ((dig_[46] >> 3) & 0x01) hy *= 2;
-            if ((dig_[46] >> 2) & 0x01) hz *= 2;
+            hx_doubled_ = (dig_[46] >> 4) & 0x01;
+            hy_doubled_ = (dig_[46] >> 3) & 0x01;
+            hz_doubled_ = (dig_[46] >> 2) & 0x01;
+            if (hx_doubled_) hx *= 2;
+            if (hy_doubled_) hy *= 2;
+            if (hz_doubled_) hz *= 2;
+            h_saturated_ = ((hx_doubled_ && std::abs(hx_raw_) >= 2047) ||
+                            (hy_doubled_ && std::abs(hy_raw_) >= 2047) ||
+                            (hz_doubled_ && std::abs(hz_raw_) >= 2047)) ? 1 : 0;
             frame_.qual_stat = (dig_[45] >> 1) & 0x01;
+            decoded_fields_mask_ |= (kFldZu | kFldQual);
             compute_surface_inclinometry(hx, hy, hz);
         }
         return;
@@ -729,6 +775,72 @@ void FrameDecoder::process_logical_vector(
 void FrameDecoder::finish_frame() {
     // Geomash/Korvet payload is opaque. RDP CRC32 belongs to the external
     // surface packet, not to the last four bytes of this radio payload.
+}
+
+int32_t FrameDecoder::min_inclinometry_reliability_pct() const {
+    static constexpr int32_t kSlotsR1[15]  = { 5, 6, 37, 7, 16, 10, 11, 17, 18, 21, 22, 27, 28, 31, 32 };
+    static constexpr int32_t kSlotsR11[15] = { 6, 7, 41, 8, 18, 11, 12, 19, 20, 23, 24, 30, 31, 34, 35 };
+    static constexpr int32_t kSlotsR12[15] = { 3, 4, 29, 5, 12, 8, 9, 13, 14, 17, 18, 21, 22, 25, 26 };
+    static constexpr int32_t kSlotsR13[15] = { 4, 5, 33, 6, 14, 9, 10, 15, 16, 19, 20, 24, 25, 28, 29 };
+    static constexpr int32_t kSlotsR2[18]  = { 12, 13, 100, 14, 28, 15, 16, 29, 30, 31, 32, 36, 38, 40, 42, 44, 45, 46 };
+
+    const int32_t* slots = nullptr;
+    int32_t count = 0;
+    switch (cfg_.format_id) {
+        case DSP_FMT_STD_GK:      slots = kSlotsR1;  count = 15; break;
+        case DSP_FMT_GK_RETR:     slots = kSlotsR11; count = 15; break;
+        case DSP_FMT_STD:         slots = kSlotsR12; count = 15; break;
+        case DSP_FMT_STD_RETR:    slots = kSlotsR13; count = 15; break;
+        case DSP_FMT_NDM_GK_RETR: slots = kSlotsR2;  count = 18; break;
+        default:                  return 0;
+    }
+
+    int32_t min_rel = 100;
+    for (int32_t i = 0; i < count; ++i) {
+        const int32_t s = slots[i];
+        if (s < 0 || s >= frame_.vector_count) return 0;
+        min_rel = std::min<int32_t>(min_rel, static_cast<int32_t>(rel_[static_cast<size_t>(s)]));
+    }
+    return min_rel;
+}
+
+void FrameDecoder::build_azimuth_observation(
+    DspAzimuthObservation& out,
+    bool had_discontinuity,
+    double measured_depth_m,
+    int64_t timestamp_us
+) const {
+    std::memset(&out, 0, sizeof(out));
+    out.frame_number      = frame_.frame_number;
+    out.format_id         = frame_.format_id;
+    out.is_static_mode    = frame_.is_static_mode;
+    out.qual_stat         = frame_.qual_stat;
+    out.crc_valid         = frame_.crc_valid;
+    out.fields_complete   = ((decoded_fields_mask_ & kFldAllIncl) == kFldAllIncl) ? 1 : 0;
+    out.min_incl_rel_pct  = min_inclinometry_reliability_pct();
+    out.sync_corr_pct     = frame_.sync_corr_pct;
+    out.had_discontinuity = had_discontinuity ? 1 : 0;
+    out.h_saturated       = h_saturated_;
+    out.hx_doubled        = hx_doubled_;
+    out.hy_doubled        = hy_doubled_;
+    out.hz_doubled        = hz_doubled_;
+    out.zu_deg            = frame_.zu_deg;
+    out.otk_stat_deg      = frame_.otk_stat_deg;
+    out.g_total           = frame_.g_total;
+    out.hx_nt             = static_cast<double>(frame_.hx);
+    out.hy_nt             = static_cast<double>(frame_.hy);
+    out.hz_nt             = static_cast<double>(frame_.hz);
+    out.measured_depth_m  = measured_depth_m;
+    out.timestamp_us      = timestamp_us;
+}
+
+void FrameDecoder::apply_azimuth_result(const DspAzimuthResult& res) {
+    frame_.az_raw_deg = std::isfinite(res.raw_mag_az_deg) ? res.raw_mag_az_deg : -9999.0;
+    const bool has_corr =
+        (res.status == DSP_AZ_STATUS_VALID || res.status == DSP_AZ_STATUS_REDUCED) &&
+        std::isfinite(res.corr_mag_az_deg);
+    frame_.az_korr_deg = has_corr ? res.corr_mag_az_deg : -9999.0;
+    frame_.az_true_deg = (has_corr && std::isfinite(res.true_az_deg)) ? res.true_az_deg : -9999.0;
 }
 
 } // namespace dsp

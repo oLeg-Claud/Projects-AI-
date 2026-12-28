@@ -190,3 +190,18 @@ public sealed class CurrentMeasurementsDocument : Document
         CanFloat = true;
     }
 }
+
+public sealed class TrajectoryDocument : Document
+{
+    public MainWindowViewModel Main { get; }
+
+    public TrajectoryDocument(MainWindowViewModel main)
+    {
+        Main = main;
+        Id = "TrajectoryDoc";
+        Title = "Траектория и прогноз";
+        CanClose = true;
+        CanPin = false;
+        CanFloat = true;
+    }
+}

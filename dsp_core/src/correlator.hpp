@@ -80,6 +80,22 @@ public:
     ) const;
 
     /**
+     * Collect exact unrounded RM(1,4) top-K candidates uniformly refined across [0 .. 2*search_ig]
+     * without altering any standard decoding state (RM_CONTEXT_DECODING_SPEC §3.2).
+     */
+    void collect_vector_candidates_iq(
+        const double* window_ptr,
+        int32_t search_ig,
+        double phase_cos,
+        double phase_sin,
+        int32_t logical_kod,
+        int32_t top_k,
+        uint8_t std_code_5bit,
+        double std_peak_corr,
+        DspRmWordCandidates& out
+    ) const;
+
+    /**
      * Evaluate unrounded I & Q normalized Sync Preamble correlations at a single lag.
      * `seg` must point to at least `DSP_SYNC_SAMPLES` valid double samples.
      */
